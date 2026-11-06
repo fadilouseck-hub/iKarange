@@ -1,7 +1,7 @@
 package sn.assurplus.app.features.card
 
-import android.app.Activity
 import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -372,7 +372,7 @@ private fun WalletGlyph() {
 /** Raises screen brightness while the card is shown so scanners read the QR, then restores it. */
 @Composable
 private fun ScreenBrightnessBoost() {
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = LocalActivity.current ?: return
     DisposableEffect(activity) {
         val window = activity.window
         val previous = window.attributes.screenBrightness

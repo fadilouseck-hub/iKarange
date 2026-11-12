@@ -46,25 +46,45 @@ android {
 
     /*
      * Release signing (Play upload key). The key and its passwords live outside git — the repository is public —
-     * in `android/keystore.properties` (git-ignored): storeFile, storePassword, keyAlias, keyPassword.
-     * Without that file, release builds are produced unsigned.
+     * in `android/keystore.properties` (git-ignored): storeFile, storePassword, keyAlias, keyPassword. A build
+     * machine may instead provide the four ASSUR_ANDROID_* Gradle properties. Without either complete source,
+     * release builds are produced unsigned.
      */
     val keystoreFile = rootProject.file("keystore.properties")
-    if (keystoreFile.exists()) {
-        val keystore = Properties().apply { keystoreFile.inputStream().use { load(it) } }
+    val keystore = if (keystoreFile.exists()) {
+        Properties().apply { keystoreFile.inputStream().use { load(it) } }
+    } else {
+        Properties()
+    }
+    val uploadStoreFile = providers.gradleProperty("ASSUR_ANDROID_KEYSTORE").orNull
+        ?: keystore.getProperty("storeFile")
+    val uploadStorePassword = providers.gradleProperty("ASSUR_ANDROID_STORE_PASSWORD").orNull
+        ?: keystore.getProperty("storePassword")
+    val uploadKeyAlias = providers.gradleProperty("ASSUR_ANDROID_KEY_ALIAS").orNull
+        ?: keystore.getProperty("keyAlias")
+    val uploadKeyPassword = providers.gradleProperty("ASSUR_ANDROID_KEY_PASSWORD").orNull
+        ?: keystore.getProperty("keyPassword")
+    val uploadSigningConfigured = listOf(
+        uploadStoreFile,
+        uploadStorePassword,
+        uploadKeyAlias,
+        uploadKeyPassword,
+    ).all { !it.isNullOrBlank() } && rootProject.file(uploadStoreFile!!).exists()
+
+    if (uploadSigningConfigured) {
         signingConfigs {
             create("upload") {
-                storeFile = rootProject.file(keystore.getProperty("storeFile"))
-                storePassword = keystore.getProperty("storePassword")
-                keyAlias = keystore.getProperty("keyAlias")
-                keyPassword = keystore.getProperty("keyPassword")
+                storeFile = rootProject.file(uploadStoreFile!!)
+                storePassword = uploadStorePassword!!
+                keyAlias = uploadKeyAlias!!
+                keyPassword = uploadKeyPassword!!
             }
         }
     }
 
     buildTypes {
         release {
-            if (keystoreFile.exists()) signingConfig = signingConfigs.getByName("upload")
+            if (uploadSigningConfigured) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

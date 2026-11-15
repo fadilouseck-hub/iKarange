@@ -260,6 +260,22 @@ function app(): App
     return App::getInstance();
 }
 
+/**
+ * Website brand (config/brands.php): brand() = all its settings, brand('name') = one of them.
+ * The brand is APP_BRAND (constant from the brand's entry point, else the environment variable); default ikarange.
+ */
+function brand(?string $key = null): mixed
+{
+    static $brand = null;
+    if ($brand === null) {
+        $brands = require basePath('config/brands.php');
+        $id = defined('APP_BRAND') ? (string)constant('APP_BRAND') : (string)(getenv('APP_BRAND') ?: '');
+        if (!isset($brands[$id])) $id = 'ikarange';
+        $brand = $brands[$id] + ['id' => $id];
+    }
+    return $key === null ? $brand : ($brand[$key] ?? null);
+}
+
 // ── Core Services ───────────────────────────────────────
 require_once $basePath . '/src/core/App.php';
 

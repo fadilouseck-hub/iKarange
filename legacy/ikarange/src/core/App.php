@@ -30,6 +30,6 @@ class App
 
     public function getOrgName(): string
     {
-        return $this->org['name'] ?? "I'KARANGE";
+        return $this->org['name'] ?? brand('name');
     }
 }

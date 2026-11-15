@@ -49,7 +49,7 @@ if (!$pec) {
 // Get org name
 $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
 $stmt->execute([$oid]);
-$orgName = $stmt->fetchColumn() ?: "I'KARANGE";
+$orgName = $stmt->fetchColumn() ?: brand('name');
 
 $typeActeLabels = [
     'consultation' => 'Consultation', 'analyse' => 'Analyse', 'pharmacie' => 'Pharmacie',
@@ -127,7 +127,7 @@ header('Content-Type: text/html; charset=utf-8');
 
 <div class="header">
   <div>
-    <div class="logo">I'KARANG&Eacute;</div>
+    <div class="logo"><?= brand('nameHtml') ?></div>
     <div class="org"><?= e($orgName) ?></div>
     <div class="subtitle">Gestion Assurance &amp; Mutuelle</div>
   </div>
@@ -209,7 +209,7 @@ header('Content-Type: text/html; charset=utf-8');
 </div>
 
 <div class="footer">
-  I'KARANG&Eacute; &mdash; <?= e($orgName) ?> | Gestion Assurance &amp; Mutuelle | Powered by MCE Group | Document g&eacute;n&eacute;r&eacute; le <?= date('d/m/Y \a\\ H:i') ?>
+  <?= brand('nameHtml') ?> &mdash; <?= e($orgName) ?> | <?= brand('tagline') ?> | Powered by MCE Group | Document g&eacute;n&eacute;r&eacute; le <?= date('d/m/Y \a\\ H:i') ?>
 </div>
 
 <script>window.onload = function() { window.print(); };</script>

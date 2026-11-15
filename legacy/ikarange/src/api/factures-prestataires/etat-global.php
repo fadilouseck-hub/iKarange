@@ -156,7 +156,7 @@ header('Content-Type: text/html; charset=utf-8');
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>&Eacute;tat global &mdash; <?= $nbPages ?> prestataire(s) &mdash; I'KARANG&Eacute;</title>
+  <title>&Eacute;tat global &mdash; <?= $nbPages ?> prestataire(s) &mdash; <?= e(brand('name')) ?></title>
   <style>
     @page {
       size: A4 portrait;
@@ -462,7 +462,7 @@ header('Content-Type: text/html; charset=utf-8');
 
     <!-- Header -->
     <div class="doc-header">
-      <h1>I'KARANG&#203;</h1>
+      <h1><?= brand('nameHtml') ?></h1>
       <div class="subtitle">Gestion Assurance &amp; Mutuelle</div>
       <div class="doc-type">&Eacute;TAT DE REMBOURSEMENT PRESTATAIRE</div>
     </div>
@@ -572,7 +572,7 @@ header('Content-Type: text/html; charset=utf-8');
 
     <!-- Footer -->
     <div class="doc-footer">
-      I'KARANG&#203; - Gestion Assurance &amp; Mutuelle<br>
+      <?= brand('nameHtml') ?> - <?= brand('tagline') ?><br>
       Document g&eacute;n&eacute;r&eacute; le <?= $now ?> &mdash; Page <?= $num ?>/<?= $nbPages ?> &mdash; <?= $pg['nbPrestations'] ?> prestation(s)
     </div>
 

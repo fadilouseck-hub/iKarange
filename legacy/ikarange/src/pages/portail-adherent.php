@@ -15,7 +15,7 @@ require basePath('src/views/layout.php');
      x-data="{ login:'', password:'', loading:false, error:'' }">
   <div style="width:100%;max-width:400px;">
     <div style="text-align:center;margin-bottom:2rem;">
-      <img src="/images/logo.png" alt="I'KARANGE" style="height:80px;margin-bottom:1rem;">
+      <img src="<?= e(brand('logoFull')) ?>" alt="<?= e(brand('name')) ?>" style="height:80px;margin-bottom:1rem;">
       <h2 style="font-size:1.3rem;font-weight:700;color:#1a3a3a;">Portail Adh&eacute;rent</h2>
       <p style="color:#888;font-size:0.85rem;">Acc&eacute;dez &agrave; votre espace personnel</p>
     </div>
@@ -78,9 +78,9 @@ document.addEventListener('alpine:init', () => {
 <!-- ── Authenticated Portal ── -->
 <div style="min-height:100vh;background:var(--bg-body);">
   <!-- Header bar -->
-  <div style="background:#1a3a3a;color:#fff;padding:0.75rem 1.5rem;display:flex;align-items:center;justify-content:space-between;">
+  <div style="background:var(--sidebar-bg);color:#fff;padding:0.75rem 1.5rem;display:flex;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:0.75rem;">
-      <img src="/images/logo-icon.png" alt="" style="height:32px;">
+      <img src="<?= e(brand('logoIcon')) ?>" alt="<?= e(brand('name')) ?>" style="height:32px;">
       <span style="font-weight:600;">Portail Adh&eacute;rent</span>
     </div>
     <div style="display:flex;align-items:center;gap:1rem;">
@@ -680,10 +680,10 @@ function adherentPortal() {
         'td{padding:5px 8px;border-bottom:1px solid #eee;}tr:nth-child(even){background:#f9f9f9;}' +
         '.footer{margin-top:20px;text-align:center;font-size:9px;color:#aaa;border-top:1px solid #ddd;padding-top:10px;}' +
         '@media print{body{margin:10px;}@page{size:landscape;margin:10mm;}}</style></head><body>' +
-        '<div class="header"><div><span class="logo">I\'KARANGE</span><h1>' + title + '</h1></div><div class="date">Genere le ' + new Date().toLocaleDateString('fr-FR') + '</div></div>' +
+        '<div class="header"><div><span class="logo">' + <?= json_encode(brand('name'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?> + '</span><h1>' + title + '</h1></div><div class="date">Genere le ' + new Date().toLocaleDateString('fr-FR') + '</div></div>' +
         subtitle +
         '<table><thead><tr>' + ths + '</tr></thead><tbody>' + trs + '</tbody></table>' +
-        '<div class="footer">I\'KARANGE - Portail Adherent | Powered by MCE Group</div>' +
+        '<div class="footer">' + <?= json_encode(brand('nameHtml') . ' - Portail Adh&eacute;rent | Powered by MCE Group', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?> + '</div>' +
         '<script>window.onload=function(){window.print();}<\/script></body></html>';
       const win = window.open('', '_blank');
       win.document.write(html);

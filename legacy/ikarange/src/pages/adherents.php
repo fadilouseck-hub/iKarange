@@ -260,11 +260,11 @@ require basePath('src/views/layout.php');
           <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px 10px;">
             <div style="display:flex;align-items:center;gap:10px;">
               <div style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;">
-                <img src="/images/logo-icon.png" alt="" style="width:36px;height:36px;object-fit:contain;">
+                <img src="<?= e(brand('logoIcon')) ?>" alt="" style="width:36px;height:36px;object-fit:contain;">
               </div>
               <div>
-                <div style="font-weight:700;font-size:0.95rem;letter-spacing:0.5px;">I'KARANG&Eacute;</div>
-                <div style="font-size:0.6rem;opacity:0.8;">Gestion Assurance &amp; Mutuelle</div>
+                <div style="font-weight:700;font-size:0.95rem;letter-spacing:0.5px;"><?= brand('nameHtml') ?></div>
+                <div style="font-size:0.6rem;opacity:0.8;"><?= brand('tagline') ?></div>
               </div>
             </div>
             <div style="background:rgba(255,255,255,0.2);border-radius:6px;padding:4px 10px;font-size:0.65rem;font-weight:600;letter-spacing:0.5px;">

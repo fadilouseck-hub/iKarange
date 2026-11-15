@@ -1,13 +1,13 @@
 <?php
 /**
- * Main layout shell – I'KARANGE custom dark teal sidebar theme.
+ * Main layout shell – dark sidebar theme; names, logos and colours come from the brand (config/brands.php).
  *
  * Variables expected:
  *   $pageTitle  – string
  *   $activeTab  – string
  *   $showNav    – bool (default true)
  */
-$pageTitle  = $pageTitle ?? "I'KARANGE";
+$pageTitle  = $pageTitle ?? brand('name');
 $activeTab  = $activeTab ?? 'dashboard';
 $showNav    = $showNav ?? (bool)authUser();
 $user       = authUser();
@@ -17,13 +17,13 @@ $user       = authUser();
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#2dd4a8">
+  <meta name="theme-color" content="<?= e(brand('themeColor')) ?>">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title><?= e($pageTitle) ?> – I'KARANGE</title>
-  <link rel="manifest" href="/manifest.json">
-  <link rel="icon" href="/icons/icon-192.png">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <title><?= e($pageTitle) ?> – <?= e(brand('name')) ?></title>
+  <link rel="manifest" href="<?= e(brand('manifest')) ?>">
+  <link rel="icon" href="<?= e(brand('appIcon')) ?>">
+  <link rel="apple-touch-icon" href="<?= e(brand('appIcon')) ?>">
 
   <!-- Bootstrap 5.3 -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -51,6 +51,13 @@ $user       = authUser();
       --primary-dark: #25b890;
       --bg-body: #f5f5f9;
     }
+<?php if (brand('colors')): ?>
+    :root {
+<?php foreach (brand('colors') as $cssVar => $cssValue): ?>
+      <?= $cssVar ?>: <?= $cssValue ?>;
+<?php endforeach; ?>
+    }
+<?php endif; ?>
 
     * { box-sizing: border-box; }
 
@@ -819,10 +826,10 @@ $user       = authUser();
   <!-- Sidebar -->
   <aside class="ik-sidebar" id="sidebar">
     <a href="/" class="ik-sidebar-brand">
-      <span class="brand-icon"><img src="/images/logo-icon.png" alt="I'KARANGÉ"></span>
+      <span class="brand-icon"><img src="<?= e(brand('logoIcon')) ?>" alt="<?= e(brand('name')) ?>"></span>
       <span>
-        <span class="brand-text">I'KARANG&Eacute;</span><br>
-        <span class="brand-sub">Gestion Assurance &amp; Mutuelle</span>
+        <span class="brand-text"><?= brand('nameHtml') ?></span><br>
+        <span class="brand-sub"><?= brand('tagline') ?></span>
       </span>
     </a>
 

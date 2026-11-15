@@ -20,9 +20,11 @@ require basePath('src/views/layout.php');
   <div x-data="loginPage()" style="width:100%;max-width:420px;">
 
     <div class="text-center mb-4">
-      <img src="/images/logo-full.png" alt="I'KARANGÉ" style="width:120px;height:auto;margin-bottom:0.75rem;">
-      <h2 style="font-weight:700;color:#1a3a3a;margin-bottom:0.25rem;">I'KARANG&Eacute;</h2>
-      <p style="color:#888;font-size:0.85rem;">Gestion Assurance &amp; Mutuelle</p>
+      <img src="<?= e(brand('logoFull')) ?>" alt="<?= e(brand('name')) ?>" style="width:<?= (int)brand('logoFullWidth') ?>px;max-width:100%;height:auto;margin-bottom:0.75rem;">
+<?php if (!brand('logoHasName')): ?>
+      <h2 style="font-weight:700;color:#1a3a3a;margin-bottom:0.25rem;"><?= brand('nameHtml') ?></h2>
+      <p style="color:#888;font-size:0.85rem;"><?= brand('tagline') ?></p>
+<?php endif; ?>
     </div>
 
     <div class="ik-card" style="padding:2rem;">

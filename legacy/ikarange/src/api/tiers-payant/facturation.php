@@ -82,7 +82,7 @@ if ($format === 'print') {
     // Get org name
     $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
     $stmt->execute([$oid]);
-    $orgName = $stmt->fetchColumn() ?: "I'KARANGE";
+    $orgName = $stmt->fetchColumn() ?: brand('name');
 
     $periodeLabel = '';
     if ($dateDebut && $dateFin) $periodeLabel = 'Du ' . date('d/m/Y', strtotime($dateDebut)) . ' au ' . date('d/m/Y', strtotime($dateFin));
@@ -120,7 +120,7 @@ if ($format === 'print') {
         if ($idx > 0) echo '<div class="page-break"></div>';
 
         echo '<div class="page">';
-        echo '<div class="header"><div><div class="logo">I\'KARANG&Eacute;</div><div class="org">' . e($orgName) . '</div></div>';
+        echo '<div class="header"><div><div class="logo">' . brand('nameHtml') . '</div><div class="org">' . e($orgName) . '</div></div>';
         echo '<div class="right"><strong>FACTURE PRESTATAIRE</strong><br>' . e($prestaName) . '<br>' . $periodeLabel . '<br>Page ' . ($idx + 1) . '/' . count($grouped) . '</div></div>';
 
         echo '<div class="ent-title">' . e($group['entreprise_nom']) . ' (' . $group['nb_pec'] . ' prestation(s))</div>';
@@ -147,14 +147,14 @@ if ($format === 'print') {
         echo '<div>Total Part IPM: <span class="amount ipm">' . number_format($group['total_ipm'], 0, ',', ' ') . ' F</span></div>';
         echo '</div>';
 
-        echo '<div class="footer">I\'KARANG&Eacute; &mdash; ' . e($orgName) . ' | ' . e($prestaName) . ' | Document g&eacute;n&eacute;r&eacute; le ' . date('d/m/Y') . '</div>';
+        echo '<div class="footer">' . brand('nameHtml') . ' &mdash; ' . e($orgName) . ' | ' . e($prestaName) . ' | Document g&eacute;n&eacute;r&eacute; le ' . date('d/m/Y') . '</div>';
         echo '</div>';
     }
 
     // Grand total summary page
     if (count($grouped) > 1) {
         echo '<div class="page-break"></div><div class="page">';
-        echo '<div class="header"><div><div class="logo">I\'KARANG&Eacute;</div><div class="org">' . e($orgName) . '</div></div>';
+        echo '<div class="header"><div><div class="logo">' . brand('nameHtml') . '</div><div class="org">' . e($orgName) . '</div></div>';
         echo '<div class="right"><strong>RECAPITULATIF</strong><br>' . e($prestaName) . '<br>' . $periodeLabel . '</div></div>';
 
         echo '<table><thead><tr><th>Entreprise</th><th style="text-align:right;">Nb PEC</th><th style="text-align:right;">Montant Total</th><th style="text-align:right;">Part IPM (ch&egrave;que)</th></tr></thead><tbody>';
@@ -170,7 +170,7 @@ if ($format === 'print') {
         echo '<td style="text-align:right;font-weight:700;color:#2dd4a8;font-size:14px;">' . number_format($grandTotalIpm, 0, ',', ' ') . ' F</td></tr>';
         echo '</tbody></table>';
 
-        echo '<div class="footer">I\'KARANG&Eacute; | ' . e($prestaName) . ' | ' . date('d/m/Y') . '</div>';
+        echo '<div class="footer">' . brand('nameHtml') . ' | ' . e($prestaName) . ' | ' . date('d/m/Y') . '</div>';
         echo '</div>';
     }
 

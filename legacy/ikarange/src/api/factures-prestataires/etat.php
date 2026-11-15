@@ -104,7 +104,7 @@ header('Content-Type: text/html; charset=utf-8');
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>État <?= htmlspecialchars($facture['numero']) ?> — I'KARANGÉ</title>
+  <title>État <?= htmlspecialchars($facture['numero']) ?> — <?= e(brand('name')) ?></title>
   <style>
     @page {
       size: A4 portrait;
@@ -398,7 +398,7 @@ header('Content-Type: text/html; charset=utf-8');
 
     <!-- Header -->
     <div class="doc-header">
-      <h1>I'KARANGË</h1>
+      <h1><?= brand('nameHtml') ?></h1>
       <div class="subtitle">Gestion Assurance &amp; Mutuelle</div>
       <div class="doc-type">ÉTAT DE REMBOURSEMENT PRESTATAIRE</div>
     </div>
@@ -502,7 +502,7 @@ header('Content-Type: text/html; charset=utf-8');
 
     <!-- Footer -->
     <div class="doc-footer">
-      I'KARANGË - Gestion Assurance &amp; Mutuelle<br>
+      <?= brand('nameHtml') ?> - <?= brand('tagline') ?><br>
       Document généré le <?= $now ?> — <?= $nbPrestations ?> prestation(s)
     </div>
 

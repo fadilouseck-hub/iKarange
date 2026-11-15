@@ -56,8 +56,10 @@ function renderLoginPage(): void {
   <div x-data="tiersPayantLogin()" style="width:100%;max-width:420px;">
 
     <div class="text-center mb-4">
-      <img src="/images/logo-full.png" alt="I'KARANGÉ" style="width:120px;height:auto;margin-bottom:0.75rem;">
-      <h2 style="font-weight:700;color:#1a3a3a;margin-bottom:0.25rem;">I'KARANG&Eacute;</h2>
+      <img src="<?= e(brand('logoFull')) ?>" alt="<?= e(brand('name')) ?>" style="width:<?= (int)brand('logoFullWidth') ?>px;max-width:100%;height:auto;margin-bottom:0.75rem;">
+<?php if (!brand('logoHasName')): ?>
+      <h2 style="font-weight:700;color:#1a3a3a;margin-bottom:0.25rem;"><?= brand('nameHtml') ?></h2>
+<?php endif; ?>
       <p style="color:#888;font-size:0.85rem;">Portail Tiers Payant</p>
     </div>
 
@@ -119,7 +121,7 @@ function renderStandalonePortal(array $presta): void {
 <!-- Standalone Portal Header -->
 <style>
   .tp-topbar {
-    background: #1a3a3a;
+    background: var(--sidebar-bg);
     padding: 0.75rem 1.5rem;
     display: flex;
     align-items: center;
@@ -140,7 +142,7 @@ function renderStandalonePortal(array $presta): void {
   }
   .tp-topbar .tp-brand-icon img { width: 100%; height: 100%; object-fit: contain; }
   .tp-topbar .tp-brand-text { color: #fff; font-weight: 700; font-size: 1.1rem; }
-  .tp-topbar .tp-brand-sub { color: #b0c4c4; font-size: 0.7rem; font-weight: 400; }
+  .tp-topbar .tp-brand-sub { color: var(--sidebar-text); font-size: 0.7rem; font-weight: 400; }
   .tp-topbar .tp-user {
     display: flex; align-items: center; gap: 0.75rem; color: #fff;
   }
@@ -165,9 +167,9 @@ function renderStandalonePortal(array $presta): void {
 
 <div class="tp-topbar">
   <div class="tp-brand">
-    <span class="tp-brand-icon"><img src="/images/logo-icon.png" alt="I'KARANGÉ"></span>
+    <span class="tp-brand-icon"><img src="<?= e(brand('logoIcon')) ?>" alt="<?= e(brand('name')) ?>"></span>
     <span>
-      <span class="tp-brand-text">I'KARANG&Eacute;</span><br>
+      <span class="tp-brand-text"><?= brand('nameHtml') ?></span><br>
       <span class="tp-brand-sub">Portail Tiers Payant</span>
     </span>
   </div>

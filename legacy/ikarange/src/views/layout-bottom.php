@@ -5,7 +5,7 @@
 
     <!-- Footer -->
     <footer class="text-center py-3 text-muted small border-top" style="background:#fff;">
-      Powered by MCE Group &copy; <?= date('Y') ?> I'KARANG&Eacute; &mdash; Gestion Assurance &amp; Mutuelle
+      Powered by MCE Group &copy; <?= date('Y') ?> <?= brand('nameHtml') ?> &mdash; <?= brand('tagline') ?>
     </footer>
 
   </div><!-- /.ik-main -->

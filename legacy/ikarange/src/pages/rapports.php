@@ -535,10 +535,10 @@ function rapportsPage() {
         '.footer{margin-top:20px;text-align:center;font-size:9px;color:#aaa;border-top:1px solid #ddd;padding-top:10px;}' +
         '@media print{body{margin:10px;}@page{size:landscape;margin:10mm;}}' +
         '</style></head><body>' +
-        '<div class="header"><div><span class="logo">I\'KARANGE</span><h1>' + titles[this.tab] + '</h1></div><div class="date">Genere le ' + new Date().toLocaleDateString('fr-FR') + '</div></div>' +
+        '<div class="header"><div><span class="logo">' + <?= json_encode(brand('name'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?> + '</span><h1>' + titles[this.tab] + '</h1></div><div class="date">Genere le ' + new Date().toLocaleDateString('fr-FR') + '</div></div>' +
         summaryHtml +
         '<table><thead><tr>' + ths + '</tr></thead><tbody>' + trs + '</tbody></table>' +
-        '<div class="footer">I\'KARANGE - Gestion Assurance & Mutuelle | Powered by MCE Group</div>' +
+        '<div class="footer">' + <?= json_encode(brand('nameHtml') . ' - ' . brand('tagline') . ' | Powered by MCE Group', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?> + '</div>' +
         '<script>window.onload=function(){window.print();}<\/script>' +
         '</body></html>';
 

@@ -58,7 +58,7 @@ require basePath('src/views/layout.php');
               <td>
                 <div style="display:flex;align-items:center;gap:0.6rem;">
                   <div style="width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-                    <img src="/images/logo-icon.png" alt="" style="width:34px;height:34px;object-fit:contain;">
+                    <img src="<?= e(brand('logoIcon')) ?>" alt="" style="width:34px;height:34px;object-fit:contain;">
                   </div>
                   <div>
                     <div class="row-name" x-text="item.nom"></div>

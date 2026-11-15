@@ -1,0 +1,11 @@
+# Assur Plus website (assurplus.mcedge.sn). This folder is the subdomain's document root; it holds no code:
+# index.php serves the I'KARANGE site (../ikarange) with the Assur Plus brand.
+RewriteEngine On
+
+# Pass the Authorization header (mobile API bearer tokens) through to PHP on CGI/FPM hosting.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Everything goes to index.php (this folder has no other file to serve).
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [L]

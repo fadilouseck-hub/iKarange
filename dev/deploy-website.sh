@@ -75,6 +75,27 @@ FILES=(
   src/api/baremes-cotation/formulas.php
   src/api/baremes-cotation/settings.php
   src/api/baremes-cotation/matrix.php
+  # Website brands (I'KARANGE and Assur Plus, see docs/website/BRANDS.md)
+  config/brands.php
+  src/core/App.php
+  src/views/layout.php
+  src/views/layout-bottom.php
+  src/pages/login.php
+  src/pages/portail-adherent.php
+  src/pages/adherents.php
+  src/pages/prestataires.php
+  src/pages/rapports.php
+  src/api/tiers-payant/facturation.php
+  src/api/tiers-payant/pec-receipt.php
+  src/api/factures-prestataires/etat.php
+  src/api/factures-prestataires/etat-global.php
+  src/api/factures-entreprises/etat.php
+  src/api/factures-entreprises/etat-global.php
+  public/manifest-assurplus.json
+  public/images/assurplus/logo.svg
+  public/images/assurplus/icon.svg
+  public/images/assurplus/icon-192.png
+  public/images/assurplus/icon-512.png
 )
 
 if [ -n "$(git -C "$REPO" status --porcelain -- "${FILES[@]/#/legacy/ikarange/}")" ]; then
@@ -110,13 +131,13 @@ echo "→ Backing up files that will change"
 "${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-website-$STAMP.tgz \$(for f in ${FILES[*]}; do test -f \"\$f\" && echo \"\$f\"; done)"
 
 echo "→ Uploading"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database public/images/assurplus"
 for f in "${FILES[@]}"; do
   scp -o ControlPath="$CONTROL" -q "$LOCAL/$f" "$TARGET:$REMOTE_DIR/$f"
 done
 
-echo "→ Syntax check"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in ${FILES[*]}; do php -l \"\$f\" >/dev/null || { echo \"✗ \$f\"; exit 1; }; done"
+echo "→ Syntax check (PHP files)"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in ${FILES[*]}; do case \"\$f\" in *.php) php -l \"\$f\" >/dev/null || { echo \"✗ \$f\"; exit 1; };; esac; done"
 
 echo "→ Smoke test"
 login=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/login")
@@ -125,8 +146,12 @@ api=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SIT
 subPage=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/souscriptions")
 subApi=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SITE_URL/api/souscriptions")
 echo "  GET /login → $login · GET /applications-mobiles → $page · GET /api/applications-mobiles/feedback → $api"
+brand=$(curl -s "$SITE_URL/login" | grep -c "images/logo-full.png" || true)
+apLogo=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/images/assurplus/logo.svg")
 echo "  GET /souscriptions → $subPage · GET /api/souscriptions → $subApi"
-if [ "$login" = "200" ] && [ "$page" = "302" ] && [ "$api" = "401" ] && [ "$subPage" = "302" ] && [ "$subApi" = "401" ]; then
+echo "  /login shows the I'KARANGE logo → $brand · GET /images/assurplus/logo.svg → $apLogo"
+if [ "$login" = "200" ] && [ "$page" = "302" ] && [ "$api" = "401" ] && [ "$subPage" = "302" ] && [ "$subApi" = "401" ] \
+   && [ "$brand" -ge 1 ] && [ "$apLogo" = "200" ]; then
   echo "✓ Website updated. Backup: $REMOTE_DIR/backups/pre-website-$STAMP.tgz"
 else
   echo "✗ Unexpected answer. Restore with: tar xzf backups/pre-website-$STAMP.tgz (in $REMOTE_DIR)"

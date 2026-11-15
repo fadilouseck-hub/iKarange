@@ -1,25 +1,56 @@
 openapi: 3.1.0
 info:
   title: ASSUR+ API — insured app surface
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Contract between the ASSUR+ iOS/Android insured apps and the platform back end.
-    Kept in sync with `ios/AssurPlus/Core/Networking/AssurAPI.swift` and the in-process `MockServer`.
+    Kept in sync with `ios/AssurPlus/Core/Networking/AssurAPI.swift`, `android/.../core/network/AssurApi.kt`
+    and the in-process `MockServer`s. The online-subscription part mirrors `docs/subscription/DESIGN.md` §5,
+    which is normative for field names, ids, statuses and endpoints.
 
     Conventions
     - JSON, camelCase keys. Timestamps: ISO-8601 (`2026-10-06T10:00:00Z`). Calendar days: `yyyy-MM-dd`.
-    - Amounts are integers in XOF (FCFA, no decimals).
-    - `Accept-Language: fr` — every user-facing message is returned in French.
+    - Amounts are integers in XOF (FCFA, no decimals). Rates are integer percentages.
+    - `Accept-Language: fr` — every user-facing message and label is returned in French (`en` is also served).
     - Errors: `{ "error": { "code", "message", "fields" } }` (see `Error`).
-    - Business rules (premiums, eligibility, coverage, limits, statuses, deadlines) are computed by the
-      server only. The apps display what they receive.
+    - Business rules (premiums, eligibility, coverage, limits, statuses, deadlines, underwriting) are computed by
+      the server only. The apps display what they receive.
 
     Endpoints marked `TODO(backend)` were not in the initial resource list and were added for the app.
 
-    I'KARANGE implementation notes (corporate IPM members): login by member username; SMS OTP, self-registration,
-    password reset, online subscription/payments, termination and dependant requests answer 501 `not_available`;
-    OCR answers `state: failed` (manual entry); providers carry approximate city-level coordinates
-    (`locationApproximate: true`).
+    I'KARANGE implementation notes
+    - Company-plan (IPM) members log in with their portal username. Online-subscription applicants create their
+      account with `POST /auth/register` (no SMS) and log in with their e-mail address.
+    - SMS OTP (`/auth/otp/*`, OTP login), password reset, profile photo, termination requests and dependant
+      add/remove requests answer 501 `not_available`.
+    - OCR answers `state: failed` (manual entry); providers carry approximate city-level coordinates
+      (`locationApproximate: true`).
+
+    Online subscription (November 2026) — application with underwriting approval
+    1. `POST /auth/register` → applicant account (permissions `subscription.create`, `payments.create`,
+       `payments.view`, `profile.edit`; no contract, `memberNumber: null`).
+    2. `GET /products` and `GET /subscription/questionnaire` (both public).
+    3. `PUT /subscription/application` as often as needed (draft; the server returns the estimate),
+       documents through `POST /uploads` (purpose `subscription_document`) then
+       `POST /subscription/application/documents`.
+    4. `POST /subscription/application/submit` → status `submitted`. Staff review it in the back-office and
+       approve (contract `pending_payment`, payment link e-mailed), request information (status
+       `info_requested`: edit and submit again) or reject.
+    5. Payment with `POST /payments {policyId: application.policy.id, purpose: "subscription", …}` or from the
+       e-mail link → activation: members and member numbers, invoice and contract PDFs, card per beneficiary.
+       `GET /me` then returns `memberNumber`, `hasActivePolicy: true` and the active-contract permissions listed in
+       `Me.permissions`; `GET /subscription/application` returns the application with status `active`.
+    Application statuses: `draft` → `submitted` → (`info_requested` → `submitted`)* → `approved` → `active`;
+    `rejected`; `cancelled` (by the applicant, before approval). `approved` means contract `pending_payment`.
+    The legacy test journey (`POST /quotes`, `POST /policies`) answers 410 `app_update_required`.
+
+    Web pages outside this API (not under `/api/mobile/v1`, not called by the apps)
+    - `GET /assurplus/paiement/{token}` — payment page opened from the approval e-mail: amount, contract number,
+      method choice (Wave, Orange Money, card; phone for mobile money). Its form `POST`s to the same URL, which
+      creates the `mobile_payments` row with return URL `{APP_URL}/assurplus/paiement/{token}/retour` and
+      redirects to the checkout page (the test page below while no payment provider is connected).
+    - `GET /assurplus/paiement/{token}/retour` — result page (paid / not paid, retry).
+    - The link is valid `paymentLinkDays` days (15 by default); staff can re-send it from the back-office.
 servers:
   - url: https://ikarange.mcedge.sn/api/mobile/v1
     description: I'KARANGE production — implemented by legacy/ikarange/src/api/mobile/index.php
@@ -57,7 +88,7 @@ paths:
               type: object
               required: [phone, purpose]
               properties:
-                phone: { type: string, description: E.164, e.g. +221770000001 }
+                phone: { type: string, description: "E.164, e.g. +221770000001" }
                 purpose: { type: string, enum: [register, login, reset_password] }
       responses:
         '200':
@@ -99,7 +130,14 @@ paths:
   /auth/register:
     post:
       tags: [auth]
-      summary: Create an account (phone verified beforehand)
+      summary: Create an online-subscription applicant account (e-mail + password, no SMS code)
+      description: >
+        Creates the applicant in the organization's online-subscription company (`adherents` row, login = the e-mail
+        in lower case, `adherent_contacts`, `mobile_online_subscribers`) and signs them in. The returned `Me` has the
+        permissions `subscription.create`, `payments.create`, `payments.view`, `profile.edit`,
+        `hasActivePolicy: false` and `memberNumber: null` (no contract yet). `verificationToken` is accepted and
+        ignored. Errors: 409 `email_taken`; 422 `invalid_request` with `fields` (`email`, `phone`, `password`
+        (at least 8 characters), `birthDate`, `firstName`, `lastName`); 429 too many attempts.
       security: []
       requestBody:
         required: true
@@ -108,12 +146,14 @@ paths:
         '201':
           description: Account created and signed in
           content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } }
+        '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
 
   /auth/login:
     post:
       tags: [auth]
-      summary: Log in with phone or username + password, or phone + verificationToken (OTP login)
+      summary: Log in with phone, username or e-mail + password, or phone + verificationToken (OTP login)
       security: []
       requestBody:
         required: true
@@ -123,7 +163,7 @@ paths:
               type: object
               properties:
                 phone: { type: string, description: E.164 (phone-login tenants) }
-                identifier: { type: string, description: member username (username-login tenants) }
+                identifier: { type: string, description: 'member username (username-login tenants), or the e-mail address of an online-subscription applicant' }
                 password: { type: string }
                 verificationToken: { type: string }
       responses:
@@ -209,6 +249,10 @@ paths:
     patch:
       tags: [me]
       summary: Update contact details
+      description: |
+        Online-subscription members (`profile.edit`): `email`, `address` and `city` are stored; a new e-mail also
+        becomes the sign-in login (lower case) and must be unique. Absent or null keys are left unchanged; an empty
+        address or city clears it. Company-plan members: only `preferredLanguage` is stored.
       requestBody:
         required: true
         content:
@@ -224,6 +268,9 @@ paths:
         '200':
           description: Updated user
           content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '409':
+          description: '`email_taken` (`fields.email`): another account already uses this e-mail.'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '422': { $ref: '#/components/responses/Error' }
 
   /me/photo:
@@ -310,6 +357,9 @@ paths:
     get:
       tags: [card]
       summary: Tiers-payant card data, one entry per beneficiary the user may display
+      description: >
+        Online contracts: available once the contract is active (403 `no_contract` before), one entry per member
+        of the contract (principal and each dependant), each with its own member number.
       responses:
         '200':
           description: Card
@@ -373,7 +423,10 @@ paths:
   /products:
     get:
       tags: [subscription]
-      summary: Products / formulas available for online subscription
+      summary: Formulas (barèmes de cotation) available for online subscription
+      description: >
+        Public (no bearer token needed). Ids are `frm_<id>`. `provisional: true` means the insurer's barème has
+        not been entered yet: the apps show "Tarif provisoire".
       security: []
       responses:
         '200':
@@ -382,10 +435,154 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/Product' } }
 
+  /subscription/questionnaire:
+    get:
+      tags: [subscription]
+      summary: Public medical questionnaire of the bulletin d'adhésion, required documents and age / waiting-period rules
+      description: >
+        Public (no bearer token needed). Answered once per beneficiary (`sections`) plus once per application
+        (`general`). A question applies to a beneficiary when `sex` (if set) matches and their age is at least
+        `minAge` (if set); `required` questions must be answered for every beneficiary they apply to. The
+        confidential underwriting matrix (levels, rates, exclusions) is never sent to the apps.
+      security: []
+      responses:
+        '200':
+          description: Questionnaire
+          content: { application/json: { schema: { $ref: '#/components/schemas/SubscriptionQuestionnaire' } } }
+
+  /subscription/application:
+    get:
+      tags: [subscription]
+      summary: The user's latest non-cancelled application, or null
+      description: >
+        Open to every online-subscription member (501 `not_available` for company-plan members), whatever their
+        permissions: after activation it still returns the application, with status `active` and its `policy`, even
+        though the member no longer holds `subscription.create`. Apps must not gate the activated application
+        (member number, card, invoice) on `subscription.create`.
+      responses:
+        '200':
+          description: Application (null when the user has none)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [application]
+                properties:
+                  application: { oneOf: [{ $ref: '#/components/schemas/Application' }, { type: 'null' }] }
+        '401': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [subscription]
+      summary: Create or update the draft application (recomputes the estimate)
+      description: >
+        Creates the draft when the user has none. Partial members and answers are accepted while drafting; what is
+        still needed is listed in `missing`. Members are identified by their client-chosen `ref`. Allowed only while
+        the status is `draft` or `info_requested` (`canEdit`), otherwise 409 `not_editable`. 422 `invalid_request`
+        with `fields` (`members`, `productId`, …) when the body is not acceptable. Member rules: exactly one
+        `principal` (the applicant), at most one `spouse`, at most `product.maxDependents` dependants in total.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationInput' } } }
+      responses:
+        '200':
+          description: The saved application with its estimate
+          content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+
+  /subscription/application/documents:
+    post:
+      tags: [subscription]
+      summary: Attach a completed upload to a beneficiary of the application
+      description: >
+        The file is first sent with `POST /uploads` (purpose `subscription_document`, JPEG, PNG, WebP or PDF).
+        `kind` is one of the `documents[].kind` of the questionnaire (`photo`, `identity`, `birth_certificate`,
+        `vaccination`). For `photo`, `identity` and `birth_certificate` a new document replaces the existing one of
+        the same member and kind. Files are stored encrypted. Errors: 404 `not_found` when the user has no
+        application; 409 `not_editable` when the application can no longer be edited; 422 `upload_missing` when
+        the upload is unknown, belongs to another user, is not completed or was already used; 422 `invalid_type`
+        when the received file is not JPEG, PNG, WebP or PDF; 422 `invalid_request` with `fields` (`memberRef`:
+        unknown beneficiary, `kind`: unknown document type); 422 `too_many_files`; 503 `storage_unavailable` when
+        encrypted storage is not configured on the server. The upload is only consumed when the document is
+        attached, so after an `invalid_request` the same `uploadId` can be sent again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberRef, kind, uploadId]
+              properties:
+                memberRef: { type: string, description: '`ref` of a member of the application, e.g. m1' }
+                kind: { type: string, examples: [photo, identity, birth_certificate, vaccination] }
+                uploadId: { type: string }
+      responses:
+        '201':
+          description: Document attached
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationDocument' } } }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /subscription/application/documents/{id}:
+    delete:
+      tags: [subscription]
+      summary: Remove a document from the application (while it can be edited)
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /subscription/application/submit:
+    post:
+      tags: [subscription]
+      summary: Submit the application for underwriting (declaration CIMA articles 18 and 19)
+      description: >
+        `declarationVersion` is `questionnaire.declaration.version`; `acceptedDeclaration` must be `true`. On success
+        the status becomes `submitted`, the applicant receives the "Demande reçue" e-mail and staff are notified.
+        422 `incomplete` when something is missing (`error.fields.missing` lists the same items as
+        `Application.missing`, one per line, since `Error.fields` values are strings). 422 `invalid_request` when the
+        declaration is not accepted or `declarationVersion` is outdated (re-read the questionnaire and accept again).
+        409 `not_editable` when the status is not `draft` or `info_requested`; 404 when the user has no application.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [declarationVersion, acceptedDeclaration]
+              properties:
+                declarationVersion: { type: string, examples: [DECL-2026-11] }
+                acceptedDeclaration: { type: boolean, const: true }
+      responses:
+        '200':
+          description: Submitted application
+          content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+
+  /subscription/application/cancel:
+    post:
+      tags: [subscription]
+      summary: Cancel the application (only before approval)
+      description: >
+        Allowed only before approval (status `draft`, `submitted` or `info_requested`); otherwise 409
+        `not_cancellable`. 404 when the user has no application. A new application can then be started with
+        `PUT /subscription/application`.
+      responses:
+        '200':
+          description: Cancelled application
+          content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
   /health-questionnaire:
     get:
       tags: [subscription]
-      summary: Health questionnaire (questions, conditional display)
+      deprecated: true
+      summary: Legacy health questionnaire — kept with its old payload for builds released before November 2026
+      description: Replaced by `GET /subscription/questionnaire`.
       parameters:
         - { name: productId, in: query, schema: { type: string } }
       responses:
@@ -396,20 +593,26 @@ paths:
   /quotes:
     post:
       tags: [subscription]
-      summary: Compute a premium (dynamic simulation; called on every change, debounced)
+      deprecated: true
+      summary: Legacy test quote — now always answers 410 app_update_required
+      description: >
+        Answers 410 `app_update_required` ("Mettez à jour l'application pour souscrire"): an application must be
+        approved by staff before any contract exists. Use `PUT /subscription/application` (the estimate is
+        returned in `Application.estimate`).
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/QuoteRequest' } } }
       responses:
-        '201':
-          description: Quote with eligibility messages and surcharges
-          content: { application/json: { schema: { $ref: '#/components/schemas/Quote' } } }
-        '422': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/AppUpdateRequired' }
 
   /policies:
     post:
       tags: [policies]
-      summary: Create a policy from an eligible quote (status pending_payment)
+      deprecated: true
+      summary: Legacy test contract creation — now always answers 410 app_update_required
+      description: >
+        Answers 410 `app_update_required` ("Mettez à jour l'application pour souscrire"). Contracts are created by
+        staff approval of an application (`Application.policy`).
       requestBody:
         required: true
         content:
@@ -421,11 +624,7 @@ paths:
                 quoteId: { type: string }
                 acceptedConditionsVersion: { type: string }
       responses:
-        '201':
-          description: Policy awaiting payment
-          content: { application/json: { schema: { $ref: '#/components/schemas/CreatedPolicy' } } }
-        '410': { $ref: '#/components/responses/Error' }
-        '422': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/AppUpdateRequired' }
 
   /policies/{id}:
     get:
@@ -441,7 +640,11 @@ paths:
   /policies/{id}/conditions.pdf:
     get:
       tags: [policies]
-      summary: Conditions Particulières as PDF
+      summary: Conditions Particulières (contract) as PDF
+      description: >
+        Online contracts: the contract issued at approval — members with their member numbers once active, premium,
+        guarantees, special conditions (exclusions) and the end date of each waiting period. Also attached to the
+        `payment_received` e-mail.
       parameters: [{ $ref: '#/components/parameters/id' }]
       responses:
         '200':
@@ -449,6 +652,21 @@ paths:
           content:
             application/pdf:
               schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /policies/{id}/invoice.pdf:
+    get:
+      tags: [policies]
+      summary: Invoice of a paid online contract (FAC-YYYY-NNNNN) as PDF
+      description: Available after payment (activation); 404 before. Also attached to the `payment_received` e-mail.
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses:
+        '200':
+          description: PDF
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/Error' }
 
   /policies/{id}/termination-requests:
     post:
@@ -474,6 +692,9 @@ paths:
     get:
       tags: [dependents]
       summary: Beneficiaries of the user's contract and pending add/remove requests
+      description: >
+        Company-plan members: managed by the employer (empty list with an `info` text). Online contracts: the
+        dependants created at activation.
       responses:
         '200':
           description: Dependants
@@ -545,6 +766,13 @@ paths:
     post:
       tags: [payments]
       summary: Start a payment. Returns a checkout URL and/or provider app link; the final status comes from the provider webhook.
+      description: >
+        Online subscription: pays the contract of an approved application — `policyId` is
+        `Application.policy.id` (status `pending_payment`), `purpose: "subscription"`. The same contract can also be
+        paid from the e-mailed payment link or recorded manually by staff. A successful payment activates the
+        contract (members and member numbers, invoice and contract PDFs, e-mails, in-app notification, card per
+        beneficiary). While no payment provider is connected, `checkoutURL` is the server's TEST page
+        (`/payments/{id}/checkout`).
       requestBody:
         required: true
         content:
@@ -598,6 +826,10 @@ paths:
     post:
       tags: [claims]
       summary: Create a draft claim
+      description: >
+        Online contracts: `beneficiaryId` is the member's own id or one of their dependants (`adh_<id>`). Claims of
+        type `optique` or `maternite` (and `dentaire` mentioning a prothèse) made during the waiting period are
+        accepted but flagged for staff ("Dans le délai d'attente : …").
       requestBody:
         required: true
         content:
@@ -606,7 +838,7 @@ paths:
               type: object
               required: [beneficiaryId, typeCode]
               properties:
-                beneficiaryId: { type: string }
+                beneficiaryId: { type: string, description: 'card beneficiary id, e.g. adh_123' }
                 typeCode: { type: string }
       responses:
         '201':
@@ -775,6 +1007,11 @@ paths:
     get:
       tags: [notifications]
       summary: In-app notification centre
+      description: >
+        Online-subscription members: their notifications from `sub_notifications` (events of their application and
+        contract, e.g. approval with payment due, rejection, activation). `target` points to the screen to open,
+        `subscription` for an application event (submitted, information requested, approved, rejected), `card` at
+        activation ("Contrat actif").
       responses:
         '200':
           description: Notifications
@@ -826,10 +1063,12 @@ paths:
       tags: [payments]
       summary: Hosted TEST payment page (HTML) opened in a browser sheet. Simulates the provider; nothing is charged.
       description: >
-        Returned as `checkoutURL` by `POST /payments` while online subscription runs in test mode. Authenticated by
-        the one-time `token` of the link, not by the bearer token. The form posts the simulated outcome to the same
-        URL, which confirms or fails the payment server-side (activating the contract on success) and redirects to
-        the app's `returnURL` (`assurplus://payments/return`). A real provider replaces this page and calls a webhook.
+        Returned as `checkoutURL` by `POST /payments` (and reached from the e-mailed payment link) while no payment
+        provider is connected. Authenticated by the one-time `token` of the link, not by the bearer token. The form
+        posts the simulated outcome to the same URL, which confirms or fails the payment server-side (activating the
+        contract on success) and redirects to the payment's return URL (`assurplus://payments/return` from the app,
+        `{APP_URL}/assurplus/paiement/{token}/retour` from the e-mail link). A real provider replaces this page and
+        calls a webhook.
       security: []
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -874,7 +1113,7 @@ paths:
                 platform: { type: string, enum: [ios, android] }
                 appVersion: { type: string }
                 osVersion: { type: string }
-                deviceModel: { type: string, description: Hardware identifier, e.g. "iPhone16,2". }
+                deviceModel: { type: string, description: 'Hardware identifier, e.g. "iPhone16,2".' }
                 locale: { type: string }
       responses:
         '201':
@@ -945,7 +1184,14 @@ paths:
   /uploads:
     post:
       tags: [uploads]
-      summary: TODO(backend) — start a resumable upload (tus-like). Max 15 MB.
+      summary: Start a resumable upload (tus-like). Max 10 MB; JPEG, PNG, WebP or PDF.
+      description: >
+        `purpose: subscription_document` is used for the documents of an online-subscription application (photo,
+        identity document, birth certificate, vaccination booklet), then attached with
+        `POST /subscription/application/documents`. Every endpoint that takes an `uploadId` (claim and vault
+        documents, claim submission, subscription documents) answers 422 `upload_missing` when the upload is unknown,
+        belongs to another user, is not completed or was already used, and 422 `invalid_type` when the received file
+        is not JPEG, PNG, WebP or PDF.
       requestBody:
         required: true
         content:
@@ -955,19 +1201,20 @@ paths:
               required: [fileName, mimeType, size, purpose]
               properties:
                 fileName: { type: string }
-                mimeType: { type: string }
+                mimeType: { type: string, enum: [image/jpeg, image/png, image/webp, application/pdf] }
                 size: { type: integer }
-                purpose: { type: string, enum: [claim_document, vault_document, dependent_document, profile_photo] }
+                purpose: { type: string, enum: [claim_document, vault_document, dependent_document, profile_photo, subscription_document] }
       responses:
         '201':
           description: Upload session
           content: { application/json: { schema: { $ref: '#/components/schemas/UploadSession' } } }
         '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
 
   /uploads/{id}:
     get:
       tags: [uploads]
-      summary: TODO(backend) — committed offset, used to resume after a failure
+      summary: Committed offset, used to resume after a failure
       parameters: [{ $ref: '#/components/parameters/id' }]
       responses:
         '200':
@@ -975,7 +1222,7 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/UploadSession' } } }
     patch:
       tags: [uploads]
-      summary: TODO(backend) — append a chunk at `Upload-Offset`
+      summary: Append a chunk at `Upload-Offset`
       parameters:
         - { $ref: '#/components/parameters/id' }
         - { name: Upload-Offset, in: header, required: true, schema: { type: integer } }
@@ -1010,6 +1257,12 @@ components:
     Error:
       description: Error with a French user-facing message
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    AppUpdateRequired:
+      description: Legacy endpoint of the test journey — the app must be updated to subscribe
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: app_update_required, message: "Mettez à jour l'application pour souscrire", fields: {} } }
 
   schemas:
     AssistantMessage:
@@ -1078,18 +1331,20 @@ components:
 
     RegisterRequest:
       type: object
-      required: [verificationToken, firstName, lastName, birthDate, gender, cguVersion]
+      description: Online-subscription applicant account (first step of the subscription journey). No SMS code.
+      required: [firstName, lastName, birthDate, gender, email, phone, password, cguVersion]
       properties:
-        verificationToken: { type: string }
         firstName: { type: string }
         lastName: { type: string }
         birthDate: { type: string, format: date }
         gender: { type: string, enum: [F, M] }
-        email: { type: [string, 'null'] }
-        address: { type: [string, 'null'] }
+        email: { type: string, format: email, description: 'also the login (stored in lower case); unique — 409 email_taken' }
+        phone: { type: string, examples: ['+221770000001'] }
+        address: { type: [string, 'null'], description: commune / quartier }
         city: { type: [string, 'null'] }
-        password: { type: [string, 'null'], description: omitted for OTP-only accounts }
-        cguVersion: { type: string, description: accepted CGU version, recorded with a timestamp }
+        password: { type: string, minLength: 8 }
+        cguVersion: { type: string, description: "accepted CGU version, recorded with a timestamp" }
+        verificationToken: { type: [string, 'null'], deprecated: true, description: accepted and ignored (no SMS verification) }
 
     LegalDocument:
       type: object
@@ -1113,15 +1368,27 @@ components:
         firstName: { type: string }
         lastName: { type: string }
         phone: { type: string }
-        email: { type: [string, 'null'] }
+        email: { type: [string, 'null'], description: 'online-subscription members: from adherent_contacts' }
         birthDate: { type: [string, 'null'], format: date }
         gender: { type: [string, 'null'], enum: [F, M, null] }
-        address: { type: [string, 'null'] }
-        city: { type: [string, 'null'] }
+        address: { type: [string, 'null'], description: 'online-subscription members: from adherent_contacts' }
+        city: { type: [string, 'null'], description: 'online-subscription members: from adherent_contacts' }
         photoURL: { type: [string, 'null'], format: uri }
         role: { type: string, enum: [principal, dependent] }
-        permissions: { type: array, items: { $ref: '#/components/schemas/Permission' } }
-        memberNumber: { type: [string, 'null'] }
+        permissions:
+          type: array
+          items: { $ref: '#/components/schemas/Permission' }
+          description: >
+            Online applicant without an active contract: `subscription.create`, `payments.create`, `payments.view`,
+            `profile.edit`. Once the contract is active, exactly: `policy.view`, `card.view`, `claims.view`,
+            `claims.create`, `family.view`, `vault.view`, `vault.manage`, `payments.view`, `profile.edit` (no
+            `subscription.create`, `payments.create`, `policy.manage` or `family.manage`). The `/subscription/*`
+            endpoints do not depend on these permissions (see `GET /subscription/application`).
+        memberNumber:
+          type: [string, 'null']
+          description: >
+            Online-subscription members: `null` until activation, then `{memberNumberPrefix}-{6 digits}`
+            (e.g. ASP-000123).
         hasActivePolicy: { type: boolean }
         preferredLanguage: { type: [string, 'null'] }
 
@@ -1224,8 +1491,8 @@ components:
               relationLabel: { type: string }
               birthDate: { type: [string, 'null'], format: date }
         guarantees: { type: array, items: { $ref: '#/components/schemas/Guarantee' } }
-        exclusions: { type: array, items: { type: string } }
-        waitingPeriods: { type: array, items: { type: string } }
+        exclusions: { type: array, items: { type: string }, description: 'online contracts: the special conditions decided at approval (excluded pathologies)' }
+        waitingPeriods: { type: array, items: { type: string }, description: 'online contracts: one line per waiting period, with its end date (start date + months)' }
         deductibleLabel: { type: [string, 'null'] }
         renewal: { oneOf: [{ $ref: '#/components/schemas/RenewalInfo' }, { type: 'null' }] }
         conditionsVersion: { type: [string, 'null'] }
@@ -1250,24 +1517,316 @@ components:
 
     Product:
       type: object
-      required: [id, name, guarantees, coverageRates, territorialities, exclusions, waitingPeriods]
+      description: A formula (barème de cotation) of the organization. Prices are annual, per beneficiary and age band.
+      required: [id, name, guarantees, coverageRates, territorialities, exclusions, waitingPeriods, provisional, prices, feesAmount]
       properties:
-        id: { type: string }
+        id: { type: string, examples: [frm_2], description: '`frm_<id>`' }
         name: { type: string, examples: [Essentiel, Sérénité] }
         tagline: { type: [string, 'null'] }
         description: { type: [string, 'null'] }
         premiumFrom: { type: [integer, 'null'] }
         highlight: { type: [boolean, 'null'] }
         guarantees: { type: array, items: { $ref: '#/components/schemas/Guarantee' } }
-        coverageRates: { type: array, items: { type: integer } }
+        coverageRates: { type: array, items: { type: integer }, description: 'one value: the formula''s coverage rate' }
         territorialities: { type: array, items: { $ref: '#/components/schemas/Option' } }
         exclusions: { type: array, items: { type: string } }
-        waitingPeriods: { type: array, items: { type: string } }
+        waitingPeriods: { type: array, items: { type: string }, examples: [['Lunetterie : 6 mois', 'Maternité : 10 mois']] }
         deductibleLabel: { type: [string, 'null'] }
-        maxDependents: { type: [integer, 'null'] }
+        maxDependents: { type: [integer, 'null'], description: maximum number of dependants (spouse + children) }
+        provisional: { type: boolean, description: 'true until staff enter the insurer''s barème — the apps show "Tarif provisoire"' }
+        annualLimit: { type: [integer, 'null'], description: "annual limit per contract, XOF" }
+        prices:
+          type: array
+          description: Annual premium per beneficiary type and age band (ages inclusive).
+          items:
+            type: object
+            required: [beneficiary, ageMin, ageMax, amount]
+            properties:
+              beneficiary: { type: string, enum: [principal, spouse, child] }
+              ageMin: { type: integer }
+              ageMax: { type: integer }
+              amount: { type: integer, description: "annual amount, XOF" }
+        feesAmount: { type: integer, description: 'membership fees, XOF (0 when none)' }
+
+    SubscriptionQuestionnaire:
+      type: object
+      description: >
+        The bulletin d'adhésion's medical questionnaire (public wording) with the documents to provide and the age
+        and waiting-period rules. Scoring (levels, rates, exclusions) stays on the server.
+      required: [version, declaration, adultAge, sections, general, documents, rules]
+      properties:
+        version: { type: string, examples: [Q-2026-11] }
+        declaration:
+          type: object
+          description: Declaration accepted at submission (CIMA articles 18 and 19).
+          required: [version, text]
+          properties:
+            version: { type: string, examples: [DECL-2026-11] }
+            text: { type: string }
+        adultAge: { type: integer, examples: [18], description: 'age from which documents `appliesTo: adult` apply' }
+        sections:
+          type: array
+          description: Answered for each beneficiary (lifestyle, biometrics, history, diseases, vaccines).
+          items: { $ref: '#/components/schemas/QuestionnaireSection' }
+        general:
+          type: array
+          description: Answered once per application (other insurance, former insured, family doctor).
+          items: { $ref: '#/components/schemas/QuestionnaireQuestion' }
+        documents: { type: array, items: { $ref: '#/components/schemas/DocumentRequirement' } }
+        rules:
+          type: object
+          required: [maxSubscriptionAge, maxRenewalAge, ageSurcharge, waitingPeriods]
+          properties:
+            maxSubscriptionAge: { type: integer, examples: [60], description: a beneficiary older than this is ineligible }
+            maxRenewalAge: { type: integer, examples: [70] }
+            ageSurcharge:
+              type: object
+              required: [fromAge, toAge, rate]
+              properties:
+                fromAge: { type: integer, examples: [56] }
+                toAge: { type: integer, examples: [70] }
+                rate: { type: integer, examples: [25], description: percent }
+            waitingPeriods:
+              type: array
+              items:
+                type: object
+                required: [code, label, months]
+                properties:
+                  code: { type: string, examples: [optique, maternite, prothese, chronique] }
+                  label: { type: string, examples: [Lunetterie] }
+                  months: { type: integer, examples: [6] }
+
+    QuestionnaireSection:
+      type: object
+      required: [id, title, questions]
+      properties:
+        id: { type: string, examples: [lifestyle, biometrics, history, diseases, vaccines] }
+        title: { type: string, examples: [Mode de vie] }
+        questions: { type: array, items: { $ref: '#/components/schemas/QuestionnaireQuestion' } }
+
+    QuestionnaireQuestion:
+      type: object
+      description: >
+        Applies to a beneficiary when `sex` (if set) matches and their age is at least `minAge` (if set).
+        `required` questions must be answered for every beneficiary they apply to.
+      required: [id, label, kind, required]
+      properties:
+        id: { type: string, examples: [tabac, heightCm, bloodPressure, coeur] }
+        label: { type: string }
+        kind:
+          type: string
+          enum: [boolean, text, number, choice, blood_pressure, pathologies]
+          description: >
+            `boolean` → value "true"/"false"; `text` → free text; `number` → the number as a string ("172"), within `min`..`max`, in `unit`;
+            `choice` → one `options[].code`; `blood_pressure` → "sys/dia" (e.g. "120/80"; "12/8" accepted);
+            `pathologies` → "true"/"false" and, when "true", at least one of `items[].id` in `ApplicationAnswer.items`.
+            Forward compatibility: clients MUST treat an unknown kind as `text` (never fail to decode the questionnaire).
+        required: { type: boolean }
+        help: { type: [string, 'null'] }
+        detailLabel: { type: [string, 'null'], description: 'label of the optional free-text detail asked when the answer is "true" (e.g. "Pourquoi et à quelle date ?")' }
+        unit: { type: [string, 'null'], examples: [cm, kg] }
+        min: { type: [number, 'null'] }
+        max: { type: [number, 'null'] }
+        minAge: { type: [integer, 'null'], description: asked only to beneficiaries at least this old }
+        sex: { type: [string, 'null'], enum: [F, M, null], description: asked only to beneficiaries of this sex }
+        options: { type: [array, 'null'], items: { $ref: '#/components/schemas/Option' }, description: '`choice` only' }
+        items: { type: [array, 'null'], items: { $ref: '#/components/schemas/PathologyItem' }, description: '`pathologies` only' }
+
+    PathologyItem:
+      type: object
+      required: [id, label]
+      properties:
+        id: { type: string, examples: [hypertension] }
+        label: { type: string, examples: [Hypertension] }
+
+    DocumentRequirement:
+      type: object
+      required: [kind, label, appliesTo, required]
+      properties:
+        kind: { type: string, examples: [photo, identity, birth_certificate, vaccination] }
+        label: { type: string, examples: [Photo] }
+        appliesTo:
+          type: string
+          enum: [all, adult, minor]
+          description: '`adult` = age ≥ `adultAge`, `minor` = age < `adultAge`'
+        required: { type: boolean }
+
+    ApplicationAnswer:
+      type: object
+      required: [questionId, value]
+      properties:
+        questionId: { type: string, examples: [coeur] }
+        value:
+          type: string
+          description: >
+            Always a string: "true"/"false" (boolean, pathologies), the text, the number ("172"), the option code, or
+            "sys/dia" for blood pressure ("120/80"; "12/8" is accepted and normalized ×10).
+          examples: ['true']
+        items:
+          type: [array, 'null']
+          items: { type: string }
+          description: '`pathologies` answered "true" only: the selected `items[].id` (at least one)'
+          examples: [[hypertension]]
+        detail: { type: [string, 'null'], description: optional free text, examples: [depuis 2019] }
+
+    ApplicationMemberInput:
+      type: object
+      description: >
+        A beneficiary of the application. Partial data is accepted while drafting; everything listed in
+        `Application.missing` must be filled before submitting. Echoed unchanged in `Application.members`.
+      required: [ref, relation]
+      properties:
+        ref: { type: string, examples: [m1], description: 'chosen by the client (m1, m2, …), stable, echoed by the server' }
+        relation:
+          type: string
+          enum: [principal, spouse, child]
+          description: exactly one `principal` (the applicant), at most one `spouse`
+        firstName: { type: [string, 'null'] }
+        lastName: { type: [string, 'null'] }
+        birthDate: { type: [string, 'null'], format: date }
+        gender: { type: [string, 'null'], enum: [F, M, null] }
+        answers: { type: array, items: { $ref: '#/components/schemas/ApplicationAnswer' }, default: [] }
+
+    ApplicationInput:
+      type: object
+      description: Body of `PUT /subscription/application`.
+      required: [productId, members, general]
+      properties:
+        productId: { type: string, examples: [frm_2] }
+        coverageRate: { type: [integer, 'null'], description: defaults to the product's coverage rate }
+        territoriality: { type: [string, 'null'], description: '`Option.code`; defaults to the product''s first territoriality' }
+        members: { type: array, items: { $ref: '#/components/schemas/ApplicationMemberInput' } }
+        general: { type: array, items: { $ref: '#/components/schemas/ApplicationAnswer' } }
+
+    Application:
+      type: object
+      required: [id, number, status, productId, productName, members, general, documents, requiredDocuments, missing, canEdit, canSubmit]
+      properties:
+        id: { type: string, examples: [app_12] }
+        number: { type: string, examples: [DEM-2026-00012] }
+        status:
+          allOf: [{ $ref: '#/components/schemas/ServerStatus' }]
+          description: 'code ∈ draft, submitted, info_requested, approved, active, rejected, cancelled'
+        productId: { type: string, examples: [frm_2] }
+        productName: { type: string, examples: [Sérénité] }
+        coverageRate: { type: [integer, 'null'], examples: [80] }
+        territoriality: { type: [string, 'null'], examples: [SN] }
+        members: { type: array, items: { $ref: '#/components/schemas/ApplicationMemberInput' } }
+        general: { type: array, items: { $ref: '#/components/schemas/ApplicationAnswer' } }
+        documents: { type: array, items: { $ref: '#/components/schemas/ApplicationDocument' } }
+        requiredDocuments: { type: array, items: { $ref: '#/components/schemas/RequiredDocument' } }
+        missing:
+          type: array
+          items: { type: string }
+          description: what still prevents submission, ready to display
+          examples: [['Questionnaire de Awa : Cœur']]
+        estimate: { oneOf: [{ $ref: '#/components/schemas/Estimate' }, { type: 'null' }] }
+        canEdit: { type: boolean, description: true in `draft` and `info_requested` }
+        canSubmit: { type: boolean, description: '`canEdit` and `missing` is empty' }
+        message:
+          oneOf: [{ $ref: '#/components/schemas/Message' }, { type: 'null' }]
+          description: staff's request for information, the rejection reason, or the approval note
+        submittedAt: { type: [string, 'null'], format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        policy:
+          oneOf: [{ $ref: '#/components/schemas/ApplicationPolicy' }, { type: 'null' }]
+          description: the contract, after approval
+
+    ApplicationDocument:
+      type: object
+      required: [id, memberRef, kind, label, fileName, createdAt]
+      properties:
+        id: { type: string, examples: [doc_5] }
+        memberRef: { type: string, examples: [m1] }
+        kind: { type: string, examples: [photo] }
+        label: { type: string, examples: [Photo] }
+        fileName: { type: string, examples: [photo.jpg] }
+        createdAt: { type: string, format: date-time }
+
+    RequiredDocument:
+      type: object
+      description: One document expected for one beneficiary, computed from the questionnaire's `documents` and the member's age.
+      required: [memberRef, kind, label, required, provided]
+      properties:
+        memberRef: { type: string, examples: [m1] }
+        kind: { type: string, examples: [photo] }
+        label: { type: string, examples: [Photo — Awa Diop] }
+        required: { type: boolean }
+        provided: { type: boolean }
+
+    Estimate:
+      type: object
+      description: >
+        Server-computed premium (barème + underwriting matrix). Shown as "Estimation sous réserve de validation par
+        l'assureur" until `final` is true (staff approved: it becomes the contract premium). The per-item levels and
+        the matrix are never sent to the app.
+      required: [final, provisionalPricing, decision, eligible, messages, members, fees, totalPremium, periodLabel, waitingPeriods]
+      properties:
+        final: { type: boolean }
+        provisionalPricing: { type: boolean, description: true while the formula's barème is provisional }
+        decision:
+          type: string
+          enum: [standard, surcharge, review, ineligible]
+          description: >
+            `ineligible` (a beneficiary is ineligible), `review` (the file needs a manual study), `surcharge` (a rate
+            or an exclusion applies), `standard` (otherwise). Staff can always override.
+        eligible: { type: boolean }
+        messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+        members: { type: array, items: { $ref: '#/components/schemas/EstimateMember' } }
+        fees: { type: array, items: { $ref: '#/components/schemas/QuoteLine' }, examples: [[{ label: "Frais d'adhésion", amount: 0 }]] }
+        totalPremium: { type: integer }
+        periodLabel: { type: string, examples: [par an] }
+        waitingPeriods: { type: array, items: { type: string }, examples: [['Lunetterie : 6 mois', 'Maternité : 10 mois']] }
+
+    EstimateMember:
+      type: object
+      required: [ref, fullName, relationLabel, eligible, basePremium, surchargeRate, surchargeAmount, premium, surcharges, exclusions, messages]
+      properties:
+        ref: { type: string, examples: [m1] }
+        fullName: { type: string, examples: [Awa Diop] }
+        relationLabel: { type: string, examples: [Assuré principal] }
+        age: { type: [integer, 'null'], description: age at the subscription date }
+        eligible: { type: boolean }
+        basePremium: { type: [integer, 'null'], description: 'barème price; null when no price row matches this beneficiary ("Tarif manquant"). Apps show "—" for null or 0.' }
+        surchargeRate: { type: integer, description: 'percent: lifestyle + history + pathology families (at most 2) + age surcharge (+ the extra rate staff may set)' }
+        surchargeAmount: { type: integer }
+        premium: { type: [integer, 'null'], description: 'basePremium × (1 + surchargeRate / 100); null when the price is missing (0 for a refused beneficiary)' }
+        surcharges: { type: array, items: { $ref: '#/components/schemas/RateLine' } }
+        exclusions:
+          type: array
+          items: { type: string }
+          description: >
+            Labels of the pathologies excluded for this beneficiary. No example here on purpose: which pathologies
+            the insurer excludes is part of the confidential matrix.
+        messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+
+    RateLine:
+      type: object
+      description: >
+        One surcharge of a beneficiary (lifestyle or history item, pathology family, age surcharge, extra rate set by
+        staff). No example
+        rates here on purpose: the insurer's per-item rates are confidential and never written in the repository.
+      required: [label, rate]
+      properties:
+        label: { type: string, examples: [Tabac, Cœur, Âge (56–70 ans), Majoration complémentaire] }
+        rate: { type: integer, description: integer percentage }
+
+    ApplicationPolicy:
+      type: object
+      description: 'The contract created at approval; pay it with `POST /payments` (`policyId` = this `id`, `purpose: "subscription"`).'
+      required: [id, number, amountDue, status]
+      properties:
+        id: { type: string, examples: [pol_7] }
+        number: { type: string, examples: [ASP-2026-000007] }
+        amountDue: { type: integer, examples: [245000] }
+        status:
+          allOf: [{ $ref: '#/components/schemas/ServerStatus' }]
+          description: 'code ∈ pending_payment (label "En attente de paiement"), active'
+        paymentLinkSentTo: { type: [string, 'null'], description: masked e-mail the payment link was sent to, examples: ['a***@gmail.com'] }
 
     HealthQuestionnaire:
       type: object
+      description: Legacy (builds released before November 2026). See `SubscriptionQuestionnaire`.
       required: [version, questions]
       properties:
         version: { type: string }
@@ -1287,6 +1846,7 @@ components:
 
     QuoteMember:
       type: object
+      description: Legacy test journey (POST /quotes, now 410).
       required: [firstName, lastName, relation, birthDate, gender]
       properties:
         firstName: { type: string }
@@ -1297,6 +1857,7 @@ components:
 
     QuoteRequest:
       type: object
+      description: Legacy test journey (POST /quotes, now 410).
       required: [productId, coverageRate, territoriality, birthDate, gender, dependents, questionnaireVersion, answers]
       properties:
         productId: { type: string }
@@ -1317,6 +1878,7 @@ components:
 
     QuoteLine:
       type: object
+      description: A label and an amount (XOF). Used by `Estimate.fees` and by the legacy `Quote`.
       required: [label, amount]
       properties:
         label: { type: string }
@@ -1324,6 +1886,7 @@ components:
 
     Quote:
       type: object
+      description: Legacy test journey (POST /quotes, now 410). Replaced by `Estimate`.
       required: [id, eligible, messages, basePremium, surcharges, fees, totalPremium, periodLabel, perMember, validUntil, conditionsVersion, specialConditions]
       properties:
         id: { type: string }
@@ -1341,6 +1904,7 @@ components:
 
     CreatedPolicy:
       type: object
+      description: Legacy test journey (POST /policies, now 410). Replaced by `ApplicationPolicy`.
       required: [id, number, status, amountDue, startDate]
       properties:
         id: { type: string }

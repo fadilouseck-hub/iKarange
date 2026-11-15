@@ -68,22 +68,47 @@ class AssurApi(val client: APIClient) {
     suspend fun googleWalletLink(beneficiaryId: String): WalletLink =
         client.send(Endpoint(GET, "me/card/google-wallet", query = listOf("beneficiaryId" to beneficiaryId)))
 
-    // Subscription
+    // Subscription (online, approved by the insurer — docs/subscription/DESIGN.md §5)
 
-    suspend fun products(): List<Product> = client.send(Endpoint(GET, "products"))
+    /** Formulas (barèmes). Public. */
+    suspend fun products(): List<Product> = client.send(Endpoint(GET, "products", requiresAuth = false))
 
-    suspend fun healthQuestionnaire(productId: String?): HealthQuestionnaire =
-        client.send(Endpoint(GET, "health-questionnaire", query = Endpoint.query("productId" to productId)))
+    /** Medical questionnaire, declaration, documents and age rules. Public. */
+    suspend fun subscriptionQuestionnaire(): SubscriptionQuestionnaire =
+        client.send(Endpoint(GET, "subscription/questionnaire", requiresAuth = false))
 
-    suspend fun quote(request: QuoteRequest): Quote = client.send(Endpoint.json(POST, "quotes", request))
+    /** Latest non-cancelled application of the user, or null. */
+    suspend fun currentApplication(): Application? =
+        client.send<ApplicationEnvelope>(Endpoint(GET, "subscription/application")).application
 
-    suspend fun createPolicy(quoteId: String, conditionsVersion: String): CreatedPolicy =
-        client.send(Endpoint.json(POST, "policies", PolicyCreateRequest(quoteId, conditionsVersion)))
+    /** Creates the draft if none and recomputes the estimate. 409 `not_editable` once submitted. */
+    suspend fun saveApplication(update: ApplicationUpdate): Application =
+        client.send(Endpoint.json(PUT, "subscription/application", update))
+
+    /** Attaches an upload (`purpose: "subscription_document"`) to a beneficiary. */
+    suspend fun addApplicationDocument(create: ApplicationDocumentCreate): ApplicationDocument =
+        client.send(Endpoint.json(POST, "subscription/application/documents", create))
+
+    suspend fun deleteApplicationDocument(id: String) {
+        client.send<EmptyResponse>(Endpoint(DELETE, "subscription/application/documents/$id"))
+    }
+
+    /** 422 `incomplete` with `fields.missing` when something is still missing. */
+    suspend fun submitApplication(declarationVersion: String): Application =
+        client.send(Endpoint.json(POST, "subscription/application/submit", ApplicationSubmit(declarationVersion, acceptedDeclaration = true)))
+
+    /** Only before approval. */
+    suspend fun cancelApplication(): Application =
+        client.send(Endpoint.json(POST, "subscription/application/cancel", EmptyResponse()))
 
     suspend fun policy(id: String): PolicyDetail = client.send(Endpoint(GET, "policies/$id"))
 
     suspend fun conditionsPDF(policyId: String): ByteArray =
         client.sendRaw(Endpoint(GET, "policies/$policyId/conditions.pdf", headers = mapOf("Accept" to "application/pdf")))
+
+    /** Invoice of an online contract, available after payment. */
+    suspend fun invoicePDF(policyId: String): ByteArray =
+        client.sendRaw(Endpoint(GET, "policies/$policyId/invoice.pdf", headers = mapOf("Accept" to "application/pdf")))
 
     suspend fun requestTermination(policyId: String, reason: String): ServerStatus =
         client.send(Endpoint.json(POST, "policies/$policyId/termination-requests", TerminationRequest(reason)))

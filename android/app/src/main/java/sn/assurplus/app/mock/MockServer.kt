@@ -18,11 +18,9 @@ import sn.assurplus.app.core.network.HttpTransport
 import sn.assurplus.app.core.network.WalletLink
 import java.time.Instant
 import java.time.LocalDate
-import java.time.Period
 import java.util.UUID
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -58,8 +56,11 @@ data class MockCatalogFixture(
 data class MockProvidersFixture(val providers: List<Provider>)
 
 object MockFixtures {
-    inline fun <reified T> load(context: Context, name: String): T =
-        JsonCoding.json.decodeFromString(context.assets.open("mock/$name.json").bufferedReader().use { it.readText() })
+    inline fun <reified T> load(context: Context, name: String): T = decode(asset(context, name))
+
+    inline fun <reified T> decode(text: String): T = JsonCoding.json.decodeFromString(text)
+
+    fun asset(context: Context, name: String): String = context.assets.open("mock/$name.json").bufferedReader().use { it.readText() }
 }
 
 /**
@@ -69,10 +70,14 @@ object MockFixtures {
  * Test credentials: see `android/README.md`. OTP code is always `123456`.
  */
 class MockServer(
-    context: Context,
+    /** Returns the text of `assets/mock/<name>.json` (a file reader in JVM unit tests). */
+    fixtures: (String) -> String,
     private val latencyMs: Long = 350,
     private val qrLifetimeSeconds: Long = 60,
 ) : HttpTransport {
+    constructor(context: Context, latencyMs: Long = 350, qrLifetimeSeconds: Long = 60) :
+        this({ name -> MockFixtures.asset(context, name) }, latencyMs, qrLifetimeSeconds)
+
     companion object {
         const val BASE_URL = "https://mock.assurplus.local/v1"
         const val OTP_CODE = "123456"
@@ -95,8 +100,9 @@ class MockServer(
     private data class Reply(val status: Int = 200, val body: ByteArray, val contentType: String = "application/json")
     private class Failure(val status: Int, val code: String, override val message: String, val fields: Map<String, String> = emptyMap()) : Exception()
 
-    private val catalog: MockCatalogFixture = MockFixtures.load(context, "mock-catalog")
-    private val providers: List<Provider> = runCatching { MockFixtures.load<MockProvidersFixture>(context, "mock-providers").providers }.getOrDefault(emptyList())
+    private val catalog: MockCatalogFixture = MockFixtures.decode(fixtures("mock-catalog"))
+    private val providers: List<Provider> = runCatching { MockFixtures.decode<MockProvidersFixture>(fixtures("mock-providers")).providers }.getOrDefault(emptyList())
+    private val engine = SubscriptionEngine(MockFixtures.decode(fixtures("mock-subscription")))
 
     private val accounts = mutableMapOf<String, Account>()
     private val households = mutableMapOf<String, Household>()
@@ -104,10 +110,32 @@ class MockServer(
     private val refreshTokens = mutableMapOf<String, String>()
     private val otpRequests = mutableMapOf<String, Pair<String, OTPPurpose>>()
     private val verifications = mutableMapOf<String, String>()
-    private val quotes = mutableMapOf<String, Pair<QuoteRequest, Quote>>()
-    private data class PendingPolicy(val userId: String, val quoteId: String, val number: String)
-    private val pendingPolicies = mutableMapOf<String, PendingPolicy>()
+    /** One online-subscription application (`sub_applications`), kept for the session. */
+    private class ApplicationRecord(
+        val id: String,
+        val number: String,
+        val userId: String,
+        var status: String,
+        var productId: String,
+        var coverageRate: Int?,
+        var territoriality: String?,
+        var members: List<ApplicationMember>,
+        var general: List<SubscriptionAnswer>,
+        val documents: MutableList<ApplicationDocument> = mutableListOf(),
+        var message: Message? = null,
+        var submittedAt: Instant? = null,
+        var decidedAt: Instant? = null,
+        var policy: ApplicationPolicy? = null,
+        var finalEstimate: Estimate? = null,
+        /** Mock auto-approval: set at submission, applied on the next `GET subscription/application`. */
+        var reviewPending: Boolean = false,
+        var invoiceNumber: String? = null,
+        var paidAt: LocalDay? = null,
+    )
+    private val applications = mutableListOf<ApplicationRecord>()
+    private val uploadNames = mutableMapOf<String, String>()
     private val pendingPaymentPolicy = mutableMapOf<String, String>()
+    private var memberSequence = 184
     private val paymentPolls = mutableMapOf<String, Int>()
     private val ocrPolls = mutableMapOf<String, Int>()
     private val claimPolls = mutableMapOf<String, Int>()
@@ -116,7 +144,7 @@ class MockServer(
     private val lock = Any()
 
     init {
-        val account: MockAccountFixture = MockFixtures.load(context, "mock-account")
+        val account: MockAccountFixture = MockFixtures.decode(fixtures("mock-account"))
         households["hh_demo"] = Household(
             account.policy, account.limits, account.card, account.dependents, account.claims.toMutableList(),
             account.payments.toMutableList(), account.vault.toMutableList(), account.notifications.toMutableList(),
@@ -173,7 +201,8 @@ class MockServer(
 
     private val staticSegments = setOf(
         "me", "dashboard", "card", "qr-token", "wallet-pass", "google-wallet", "photo", "password", "notification-preferences",
-        "deletion-request", "products", "health-questionnaire", "quotes", "policies", "conditions.pdf",
+        "deletion-request", "products", "health-questionnaire", "quotes", "policies", "conditions.pdf", "invoice.pdf",
+        "subscription", "questionnaire", "application", "cancel",
         "termination-requests", "dependents", "requests", "payment-methods", "payments", "claim-types", "claims",
         "documents", "ocr", "submit", "vault", "file", "providers", "network.pdf", "notifications", "read-all",
         "read", "devices", "uploads", "feedback", "assistant", "messages",
@@ -205,6 +234,9 @@ class MockServer(
     private fun route(method: String, parts: List<String>, query: Map<String, String>, request: HttpRequest): Reply {
         if (parts.firstOrNull() == "auth") return routeAuth(method, parts.drop(1).joinToString("/"), request)
         if (method == "GET" && parts.firstOrNull() == "legal") return json(catalog.legal)
+        // Public catalogue of the online subscription (§5.2, §5.3).
+        if (method == "GET" && parts == listOf("products")) return json(engine.products())
+        if (method == "GET" && parts == listOf("subscription", "questionnaire")) return json(engine.questionnaire)
 
         val userId = authenticate(request)
         val (path, ids) = template(parts)
@@ -246,10 +278,24 @@ class MockServer(
             }
             "GET me/card/google-wallet" -> json(WalletLink("https://pay.google.com/gp/v/save/mock-${query["beneficiaryId"]}"))
 
-            "GET products" -> json(catalog.products)
             "GET health-questionnaire" -> json(catalog.questionnaire)
-            "POST quotes" -> json(makeQuote(body(request)), 201)
-            "POST policies" -> json(createPolicy(userId, body(request)), 201)
+            // Legacy instant subscription: an application must now be approved by staff before any contract.
+            "POST quotes", "POST policies" -> throw Failure(410, "app_update_required", "Mettez à jour l'application pour souscrire.")
+            "GET subscription/application" -> json(ApplicationEnvelope(currentApplication(userId)?.let { reviewIfDue(it); applicationJson(it) }))
+            "PUT subscription/application" -> json(saveApplication(userId, body(request)))
+            "POST subscription/application/documents" -> json(addApplicationDocument(userId, body(request)), 201)
+            "DELETE subscription/application/documents/:id" -> {
+                val record = editableApplication(userId)
+                if (!record.documents.removeAll { it.id == ids[0] }) throw notFound
+                empty
+            }
+            "POST subscription/application/submit" -> json(submitApplication(userId, body(request)))
+            "POST subscription/application/cancel" -> json(cancelApplication(userId))
+            "GET policies/:id/invoice.pdf" -> {
+                val record = applications.firstOrNull { it.userId == userId && it.policy?.id == ids[0] && it.invoiceNumber != null }
+                    ?: throw Failure(404, "not_found", "La facture est disponible après le paiement.")
+                Reply(body = invoicePDF(record), contentType = "application/pdf")
+            }
             "GET policies/:id" -> json(household(userId).policy ?: throw notFound)
             "GET policies/:id/conditions.pdf" -> {
                 val policy = household(userId).policy ?: throw notFound
@@ -367,6 +413,7 @@ class MockServer(
                 if (create.size > 15_000_000) throw Failure(413, "too_large", "Le fichier dépasse 15 Mo.")
                 val id = nextId("upl")
                 uploads[id] = create.size to java.io.ByteArrayOutputStream()
+                uploadNames[id] = create.fileName
                 json(UploadSession(id, 256 * 1024, 0), 201)
             }
             "GET uploads/:id" -> {
@@ -409,19 +456,34 @@ class MockServer(
         }
         "POST login" -> {
             val login = body<LoginRequest>(request)
-            val raw = login.phone ?: login.identifier ?: ""
+            val raw = (login.phone ?: login.identifier ?: "").trim()
             val phone = PhoneNumber.e164(raw) ?: raw
             val match = if (login.verificationToken != null) {
                 if (verifications[login.verificationToken] == phone) accounts.values.firstOrNull { it.me.phone == phone } else null
             } else {
-                accounts.values.firstOrNull { it.me.phone == phone && it.password == login.password }
-            } ?: throw Failure(401, "invalid_credentials", "Numéro ou mot de passe incorrect.")
+                // Phone number, or the e-mail address of an online applicant (case-insensitive).
+                accounts.values.firstOrNull {
+                    (it.me.phone == phone || (raw.contains("@") && it.me.email.equals(raw, ignoreCase = true))) && it.password == login.password
+                }
+            } ?: throw Failure(401, "invalid_credentials", "Identifiant ou mot de passe incorrect.")
             json(issueTokens(match))
         }
         "POST register" -> {
+            // DESIGN §5.1: no SMS verification; the applicant logs in with the e-mail (or phone) and password.
             val register = body<RegisterRequest>(request)
-            val phone = verifications[register.verificationToken]
-                ?: throw Failure(422, "verification_required", "Vérifiez d'abord votre numéro de téléphone.")
+            val email = register.email.trim().lowercase()
+            val fields = mutableMapOf<String, String>()
+            if (register.firstName.isBlank()) fields["firstName"] = "Prénom obligatoire."
+            if (register.lastName.isBlank()) fields["lastName"] = "Nom obligatoire."
+            if (!email.contains("@") || !email.substringAfter("@").contains(".")) fields["email"] = "Adresse e-mail invalide."
+            val phone = PhoneNumber.e164(register.phone)
+            if (phone == null) fields["phone"] = "Numéro sénégalais à 9 chiffres attendu."
+            if (register.password.length < 8) fields["password"] = "8 caractères minimum."
+            if (register.birthDate > LocalDay.today()) fields["birthDate"] = "Date de naissance invalide."
+            if (fields.isNotEmpty()) throw Failure(422, "invalid_request", "Vérifiez les informations saisies.", fields)
+            if (accounts.values.any { it.me.email.equals(email, ignoreCase = true) }) {
+                throw Failure(409, "email_taken", "Un compte existe déjà avec cette adresse e-mail. Connectez-vous.")
+            }
             val userId = nextId("usr")
             val householdId = nextId("hh")
             households[householdId] = Household(
@@ -429,16 +491,16 @@ class MockServer(
                 mutableListOf(), mutableListOf(), mutableListOf(),
                 mutableListOf(
                     AppNotification(
-                        nextId("ntf"), "welcome", "Bienvenue sur ASSUR+", "Votre compte est créé. Souscrivez une formule pour obtenir votre carte.",
+                        nextId("ntf"), "welcome", "Bienvenue sur ASSUR+", "Votre compte est créé. Complétez votre demande de souscription.",
                         Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
                     )
                 ),
                 catalog.notificationPreferences,
             )
             val me = Me(
-                id = userId, firstName = register.firstName, lastName = register.lastName, phone = phone, email = register.email,
+                id = userId, firstName = register.firstName.trim(), lastName = register.lastName.trim(), phone = phone!!, email = email,
                 birthDate = register.birthDate, gender = register.gender, address = register.address, city = register.city,
-                role = AccountRole.principal, permissions = Permission.entries.map { it.raw }, memberNumber = null,
+                role = AccountRole.principal, permissions = applicantPermissions, memberNumber = null,
                 hasActivePolicy = false, preferredLanguage = "fr",
             )
             val account = Account(me, register.password, householdId, nextId("ben"))
@@ -485,6 +547,20 @@ class MockServer(
     private fun mutateAccount(userId: String, change: (Account) -> Unit) = change(account(userId))
     private fun isPrincipal(userId: String) = accounts[userId]?.me?.role == AccountRole.principal
 
+    /** An applicant (no contract yet) may only subscribe, pay and edit the profile (§5.1). */
+    private val applicantPermissions = listOf(
+        Permission.subscriptionCreate, Permission.paymentsCreate, Permission.paymentsView, Permission.profileEdit,
+    ).map { it.raw }
+
+    /**
+     * An online member once the contract is active: the server's member set (`subPermissions`), without
+     * `subscription.create`, `payments.create`, `policy.manage` or `family.manage`.
+     */
+    private val onlineMemberPermissions = listOf(
+        Permission.policyView, Permission.cardView, Permission.claimsView, Permission.claimsCreate, Permission.familyView,
+        Permission.vaultView, Permission.vaultManage, Permission.paymentsView, Permission.profileEdit,
+    ).map { it.raw }
+
     // Dashboard & card
 
     private fun dashboard(userId: String): Dashboard {
@@ -492,7 +568,9 @@ class MockServer(
         val household = household(userId)
         val claims = visibleClaims(userId)
         val alerts = mutableListOf<Message>()
-        if (household.policy == null) alerts += Message(Message.Level.info, "Vous n'avez pas encore de contrat actif. Souscrivez en moins de 3 minutes.")
+        if (household.policy == null && currentApplication(userId) == null) {
+            alerts += Message(Message.Level.info, "Vous n'avez pas encore de contrat actif. Souscrivez en ligne.")
+        }
         if (claims.any { it.status == ClaimStatus.documentsRequested }) alerts += Message(Message.Level.warning, "Un document complémentaire est demandé pour l'un de vos sinistres.")
         val dependents = if (isPrincipal(userId)) household.dependents.dependents.map { DependentSummary(it.id, it.fullName, it.relationLabel, it.status) } else emptyList()
         val limits = if (isPrincipal(userId)) household.limits
@@ -510,114 +588,269 @@ class MockServer(
         return MemberCard(card.beneficiaries.filter { it.id == account.beneficiaryId })
     }
 
-    // Subscription (fake pricing — the real rules live on the server)
+    // Online subscription (DESIGN §1, §5) — the in-process engine stands in for the server; mock auto-approval
 
-    private fun makeQuote(request: QuoteRequest): Quote {
-        val product = catalog.products.firstOrNull { it.id == request.productId } ?: throw notFound
-        val base = (product.premiumFrom ?: 100_000).toDouble()
-        val rateFactor = 1 + (request.coverageRate - 70).toDouble() / 100 * 1.5
-        val zoneFactor = if (request.territoriality == "CIMA") 1.2 else 1.0
-        val age = Period.between(request.birthDate.date, LocalDate.now()).years
-        val ageFactor = if (age < 30) 1.0 else if (age < 45) 1.15 else if (age < 60) 1.4 else 1.8
-        fun round(value: Double): Long = (value / 500).roundToLong() * 500
+    private fun statusLabel(code: String) = when (code) {
+        Application.Status.draft -> "Brouillon"
+        Application.Status.submitted -> "Envoyée — en cours d'étude"
+        Application.Status.infoRequested -> "Informations demandées"
+        Application.Status.approved -> "Acceptée — en attente de paiement"
+        Application.Status.active -> "Contrat actif"
+        Application.Status.rejected -> "Refusée"
+        Application.Status.cancelled -> "Annulée"
+        else -> code
+    }
 
-        val principal = round(base * rateFactor * zoneFactor * ageFactor)
-        val perMember = mutableListOf(Quote.Line("Assuré principal", principal))
-        for (member in request.dependents) {
-            val factor = if (member.relation == Relation.child) 0.35 else 0.8
-            perMember += Quote.Line("${member.firstName} (${member.relation.label})", round(base * rateFactor * zoneFactor * factor))
+    /** Latest non-cancelled application of the user. */
+    private fun currentApplication(userId: String): ApplicationRecord? =
+        applications.lastOrNull { it.userId == userId && it.status != Application.Status.cancelled }
+
+    private fun editableApplication(userId: String): ApplicationRecord {
+        val record = currentApplication(userId) ?: throw notFound
+        if (record.status != Application.Status.draft && record.status != Application.Status.infoRequested) {
+            throw Failure(409, "not_editable", "Cette demande ne peut plus être modifiée.")
         }
-        val basePremium = perMember.sumOf { it.amount }
-        val answers = request.answers.associate { it.questionId to it.value }
-        val messages = mutableListOf<Message>()
-        val surcharges = mutableListOf<Quote.Line>()
-        var eligible = true
-        if (answers["q_chronic"] == "true") {
-            surcharges += Quote.Line("Surprime santé (fictive)", round(basePremium * 0.15))
-            messages += Message(Message.Level.warning, "Une surprime s'applique selon vos réponses au questionnaire de santé.")
+        return record
+    }
+
+    private fun providedDocuments(record: ApplicationRecord) = record.documents.map { it.memberRef to it.kind }.toSet()
+
+    private fun applicationJson(record: ApplicationRecord): Application {
+        val formula = engine.formula(record.productId)
+        val estimate = record.finalEstimate ?: formula?.let { engine.estimate(it, record.members) }
+        val provided = providedDocuments(record)
+        val required = record.members.flatMap { member ->
+            SubscriptionRules.documentRules(engine.questionnaire, SubscriptionRules.age(member.birthDate)).map { rule ->
+                RequiredDocument(member.ref, rule.kind, "${rule.label} — ${member.fullName}", rule.required, (member.ref to rule.kind) in provided)
+            }
         }
-        if (answers["q_incurable"] == "true") {
-            eligible = false
-            messages += Message(Message.Level.error, "Selon vos réponses, une étude médicale est nécessaire avant toute souscription. Un conseiller vous contactera.")
+        val canEdit = record.status == Application.Status.draft || record.status == Application.Status.infoRequested
+        val missing = if (canEdit) engine.missing(record.members, record.general, provided) else emptyList()
+        return Application(
+            id = record.id, number = record.number, status = ServerStatus(record.status, statusLabel(record.status)),
+            productId = record.productId, productName = formula?.name, coverageRate = record.coverageRate ?: formula?.coverageRate,
+            territoriality = record.territoriality, members = record.members, general = record.general,
+            documents = record.documents.toList(), requiredDocuments = required, missing = missing, estimate = estimate,
+            canEdit = canEdit, canSubmit = canEdit && missing.isEmpty(), message = record.message,
+            submittedAt = record.submittedAt, decidedAt = record.decidedAt, policy = record.policy,
+        )
+    }
+
+    private fun saveApplication(userId: String, update: ApplicationUpdate): Application {
+        val formula = engine.formula(update.productId)
+            ?: throw Failure(422, "invalid_request", "Formule inconnue.", mapOf("productId" to "Choisissez une formule."))
+        val members = update.members
+        val dependants = members.count { it.relation != MemberRelation.principal }
+        val problem = when {
+            members.count { it.relation == MemberRelation.principal } != 1 -> "Un seul assuré principal."
+            members.count { it.relation == MemberRelation.spouse } > 1 -> "Un seul conjoint."
+            members.any { it.relation == MemberRelation.unknown } -> "Lien de parenté invalide."
+            dependants > formula.maxDependents -> "${formula.maxDependents} ayants droit au maximum pour cette formule."
+            members.map { it.ref }.toSet().size != members.size -> "Références de bénéficiaires en double."
+            else -> null
         }
-        if (age > 70) {
-            eligible = false
-            messages += Message(Message.Level.error, "L'âge limite de souscription en ligne est dépassé (règle fictive).")
+        if (problem != null) throw Failure(422, "invalid_request", problem, mapOf("members" to problem))
+        val existing = currentApplication(userId)
+        val record = if (existing == null || existing.status == Application.Status.rejected) {
+            val sequence = applications.size + 12
+            ApplicationRecord(
+                id = "app_$sequence", number = "DEM-%d-%05d".format(LocalDate.now().year, sequence), userId = userId,
+                status = Application.Status.draft, productId = formula.id, coverageRate = null, territoriality = null,
+                members = emptyList(), general = emptyList(),
+            ).also { applications += it }
+        } else {
+            editableApplication(userId)
         }
-        if (eligible && messages.isEmpty()) messages += Message(Message.Level.success, "Vous êtes éligible à cette formule.")
-        val fees = listOf(Quote.Line("Frais de dossier (fictifs)", 5_000))
-        val total = basePremium + surcharges.sumOf { it.amount } + fees.sumOf { it.amount }
-        val quote = Quote(
-            nextId("qte"), eligible, messages, basePremium, surcharges, fees, total, "par an", perMember,
-            Instant.now().plusSeconds(7 * 86_400), "CP-SN-1",
-            listOf(
-                "Formule ${product.name}, taux de couverture ${request.coverageRate} %.",
-                "Territorialité : ${product.territorialities.firstOrNull { it.code == request.territoriality }?.label ?: request.territoriality}.",
-                "Conditions particulières de démonstration — le texte réel est fourni par l'assureur.",
+        record.productId = formula.id
+        record.coverageRate = update.coverageRate ?: formula.coverageRate
+        record.territoriality = update.territoriality ?: formula.territorialities.firstOrNull()?.code
+        record.members = members
+        record.general = update.general
+        // Documents of removed beneficiaries go with them.
+        val refs = members.map { it.ref }.toSet()
+        record.documents.removeAll { it.memberRef !in refs }
+        return applicationJson(record)
+    }
+
+    private fun addApplicationDocument(userId: String, create: ApplicationDocumentCreate): ApplicationDocument {
+        val record = editableApplication(userId)
+        val member = record.members.firstOrNull { it.ref == create.memberRef }
+            ?: throw Failure(422, "invalid_request", "Bénéficiaire inconnu.", mapOf("memberRef" to "Bénéficiaire inconnu."))
+        if (uploads[create.uploadId] == null) throw Failure(422, "upload_missing", "Fichier introuvable, veuillez réessayer.")
+        val rule = engine.questionnaire.documents.firstOrNull { it.kind == create.kind }
+            ?: throw Failure(422, "invalid_request", "Type de document inconnu.", mapOf("kind" to "Type de document inconnu."))
+        if (create.kind in setOf("photo", "identity", "birth_certificate")) {
+            record.documents.removeAll { it.memberRef == member.ref && it.kind == create.kind }
+        }
+        val document = ApplicationDocument(
+            nextId("doc"), member.ref, create.kind, rule.label, uploadNames[create.uploadId] ?: "document.jpg", Instant.now(),
+        )
+        record.documents += document
+        return document
+    }
+
+    private fun submitApplication(userId: String, submit: ApplicationSubmit): Application {
+        val record = editableApplication(userId)
+        if (!submit.acceptedDeclaration || submit.declarationVersion != engine.questionnaire.declaration.version) {
+            throw Failure(422, "invalid_request", "Acceptez la déclaration pour envoyer votre demande.", mapOf("acceptedDeclaration" to "Obligatoire."))
+        }
+        val missing = engine.missing(record.members, record.general, providedDocuments(record))
+        if (missing.isNotEmpty()) {
+            throw Failure(422, "incomplete", "Votre demande est incomplète.", mapOf("missing" to missing.joinToString("\n")))
+        }
+        record.status = Application.Status.submitted
+        record.submittedAt = Instant.now()
+        record.message = null
+        record.reviewPending = true
+        household(userId).notifications.add(
+            0,
+            AppNotification(
+                nextId("ntf"), "subscription", "Demande reçue",
+                "Votre demande ${record.number} a bien été reçue. L'assureur l'étudie et vous informera de sa décision.",
+                Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
             ),
         )
-        quotes[quote.id] = request to quote
-        return quote
+        return applicationJson(record)
     }
 
-    private fun createPolicy(userId: String, create: PolicyCreateRequest): CreatedPolicy {
-        val entry = quotes[create.quoteId] ?: throw Failure(410, "quote_expired", "Ce devis a expiré, veuillez recalculer.")
-        if (!entry.second.eligible) throw Failure(422, "not_eligible", "Ce devis ne permet pas la souscription.")
-        val id = nextId("pol")
-        val number = "POL-2026-%06d".format(counter)
-        pendingPolicies[id] = PendingPolicy(userId, create.quoteId, number)
-        return CreatedPolicy(id, number, ServerStatus("pending_payment", "En attente de paiement"), entry.second.totalPremium, LocalDay.of(LocalDate.now().plusDays(1)))
+    /**
+     * Mock auto-approval (stands in for staff in the back-office): a submitted application is approved on the next
+     * read, unless the engine sends it to review or a beneficiary is ineligible. Approval creates the contract
+     * `pending_payment` with the final estimate as premium.
+     */
+    private fun reviewIfDue(record: ApplicationRecord) {
+        if (record.status != Application.Status.submitted || !record.reviewPending) return
+        record.reviewPending = false
+        val formula = engine.formula(record.productId) ?: return
+        val estimate = engine.estimate(formula, record.members)
+        if (estimate.decision == SubscriptionEngine.Decision.review || estimate.decision == SubscriptionEngine.Decision.ineligible) return
+        val final = engine.estimate(formula, record.members, final = true)
+        val account = account(record.userId)
+        val sequence = counter + 1
+        counter += 1
+        record.finalEstimate = final
+        record.status = Application.Status.approved
+        record.decidedAt = Instant.now()
+        record.message = Message(Message.Level.success, "Votre demande est acceptée. Réglez votre prime pour activer votre contrat.")
+        record.policy = ApplicationPolicy(
+            id = "pol_$sequence", number = "ASP-%d-%06d".format(LocalDate.now().year, sequence), amountDue = final.totalPremium,
+            status = ServerStatus("pending_payment", "En attente de paiement"), paymentLinkSentTo = account.me.email?.let(::maskEmail),
+        )
+        household(record.userId).notifications.add(
+            0,
+            AppNotification(
+                nextId("ntf"), "subscription", "Demande acceptée",
+                "Votre demande ${record.number} est acceptée. Prime : ${Money.format(final.totalPremium)}. Payez-la pour activer votre contrat.",
+                Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
+            ),
+        )
     }
 
-    private fun activatePolicy(policyId: String) {
-        val pending = pendingPolicies.remove(policyId) ?: return
-        val entry = quotes[pending.quoteId] ?: return
-        val request = entry.first
-        val product = catalog.products.firstOrNull { it.id == request.productId } ?: return
-        val account = accounts[pending.userId] ?: return
-        val start = LocalDay.of(LocalDate.now().plusDays(1))
-        val end = LocalDay(start.year + 1, start.month, maxOf(start.day - 1, 1))
+    private fun maskEmail(email: String): String {
+        val name = email.substringBefore("@")
+        return name.take(1) + "***@" + email.substringAfter("@")
+    }
+
+    private fun cancelApplication(userId: String): Application {
+        val record = currentApplication(userId) ?: throw notFound
+        if (record.status !in setOf(Application.Status.draft, Application.Status.submitted, Application.Status.infoRequested)) {
+            throw Failure(409, "not_cancellable", "Cette demande ne peut plus être annulée.")
+        }
+        record.status = Application.Status.cancelled
+        record.reviewPending = false
+        return applicationJson(record)
+    }
+
+    /**
+     * Payment received: members created with member numbers (principal and dependants), contract active, card for
+     * every beneficiary, invoice, in-app notification (the server also e-mails the member and the insurer).
+     */
+    private fun activateApplication(policyId: String) {
+        val record = applications.firstOrNull { it.policy?.id == policyId } ?: return
+        val due = record.policy ?: return
+        if (due.status.code != "pending_payment") return
+        val formula = engine.formula(record.productId) ?: return
+        val account = accounts[record.userId] ?: return
+        val household = households[account.householdId] ?: return
+        val estimate = record.finalEstimate ?: engine.estimate(formula, record.members, final = true)
+        val prefix = engine.fixture.settings.memberNumberPrefix
+        fun memberNumber(): String {
+            memberSequence += 1
+            return "$prefix-%06d".format(memberSequence)
+        }
+
+        val today = LocalDay.today()
+        val end = LocalDay.of(today.date.plusYears(1).minusDays(1))
         val active = ServerStatus("active", "Actif")
-        val territory = product.territorialities.firstOrNull { it.code == request.territoriality }?.label
-        val summary = PolicySummary(policyId, pending.number, "Santé", product.name, start, end, active, request.coverageRate, territory)
-        account.me = account.me.copy(hasActivePolicy = true, memberNumber = "ASP-%06d".format(counter))
+        val territory = formula.territorialities.firstOrNull { it.code == record.territoriality }?.label
+        val coverage = record.coverageRate ?: formula.coverageRate
+        val principal = record.members.first { it.relation == MemberRelation.principal }
+        val principalNumber = memberNumber()
+        account.me = account.me.copy(
+            hasActivePolicy = true, memberNumber = principalNumber, permissions = onlineMemberPermissions,
+        )
 
-        val members = mutableListOf(PolicyMember(account.beneficiaryId, account.me.fullName, "Assuré(e) principal(e)", account.me.birthDate))
+        val members = mutableListOf(PolicyMember(account.beneficiaryId, principal.fullName, engine.relationLabel(principal.relation), principal.birthDate))
         val beneficiaries = mutableListOf(
             CardBeneficiary(
-                account.beneficiaryId, account.me.fullName, "Assuré(e) principal(e)", account.me.memberNumber.orEmpty(), pending.number,
-                "Assur Plus", product.name, request.coverageRate, end, null, active, account.me.birthDate,
+                account.beneficiaryId, principal.fullName, engine.relationLabel(principal.relation), principalNumber, due.number,
+                "Assur Plus", formula.name, coverage, end, null, active, principal.birthDate,
             )
         )
         val dependents = mutableListOf<Dependent>()
-        for (member in request.dependents) {
-            val id = nextId("ben")
-            val name = "${member.firstName} ${member.lastName}"
-            members += PolicyMember(id, name, member.relation.label, member.birthDate)
+        for (member in record.members.filter { it.relation != MemberRelation.principal }) {
+            val id = "adh_" + nextId("m").substringAfter("_")
+            val relation = if (member.relation == MemberRelation.spouse) Relation.spouse else Relation.child
+            val label = engine.relationLabel(member.relation)
+            members += PolicyMember(id, member.fullName, label, member.birthDate)
             beneficiaries += CardBeneficiary(
-                id, name, member.relation.label, "ASP-%06d".format(counter + 1), pending.number, "Assur Plus",
-                product.name, request.coverageRate, end, null, active, member.birthDate,
+                id, member.fullName, label, memberNumber(), due.number, "Assur Plus", formula.name, coverage, end, null, active, member.birthDate,
             )
-            dependents += Dependent(id, member.firstName, member.lastName, member.relation, member.relation.label, member.birthDate, active, product.guarantees.map { it.label })
+            dependents += Dependent(id, member.firstName, member.lastName, relation, label, member.birthDate, active, formula.guarantees.map { it.label })
         }
-        val detail = PolicyDetail(
-            summary, "Assur Plus", Money.format(entry.second.totalPremium) + " / an", members, product.guarantees,
-            product.exclusions, product.waitingPeriods, product.deductibleLabel,
-            RenewalInfo(end, true, null, false, "Contrat à tacite reconduction."), entry.second.conditionsVersion, null,
+        val waiting = engine.questionnaire.rules?.waitingPeriods.orEmpty().map {
+            "${it.label} : délai d'attente jusqu'au ${DateText.day(LocalDay.of(today.date.plusMonths(it.months.toLong())))}"
+        }
+        val exclusions = estimate.members.flatMap { member -> member.exclusions.map { "$it — ${member.fullName}" } }
+        val summary = PolicySummary(due.id, due.number, "Santé — souscription en ligne", formula.name, today, end, active, coverage, territory)
+        household.policy = PolicyDetail(
+            summary, "Assur Plus", Money.format(estimate.totalPremium) + " / an", members, formula.guarantees,
+            exclusions, waiting, null, RenewalInfo(end, true, null, false, "Contrat annuel à tacite reconduction."), null, null,
         )
-        val limit = 1_500_000L
-        val household = households[account.householdId] ?: return
-        household.policy = detail
+        val limit = formula.annualLimit ?: 1_500_000L
         household.limits = Limits(limit, 0, 0, limit)
         household.card = MemberCard(beneficiaries)
         household.dependents = DependentsResponse(dependents, emptyList(), true, null)
+
+        record.status = Application.Status.active
+        record.paidAt = today
+        record.invoiceNumber = "FAC-%d-%05d".format(today.year, applications.indexOf(record) + 1)
+        record.policy = due.copy(status = active)
+        record.message = null
         household.notifications.add(
             0,
             AppNotification(
-                "ntf_act_$policyId", "contract", "Contrat activé", "Votre contrat ${pending.number} est actif. Votre carte tiers-payant est disponible.",
+                "ntf_act_$policyId", "contract", "Contrat activé",
+                "Votre contrat ${due.number} est actif. N° d'adhérent : $principalNumber. Votre carte et votre facture sont disponibles.",
                 Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.card),
             ),
         )
+    }
+
+    private fun invoicePDF(record: ApplicationRecord): ByteArray {
+        val estimate = record.finalEstimate
+        val policy = record.policy
+        val lines = mutableListOf(
+            "Facture n° ${record.invoiceNumber}",
+            "Contrat n° ${policy?.number.orEmpty()}",
+            "Demande n° ${record.number}",
+            "Payée le ${record.paidAt?.let { DateText.day(it) }.orEmpty()}",
+            "",
+        )
+        estimate?.members?.forEach { lines += "${it.fullName} — ${it.relationLabel} : ${Money.format(it.premium ?: 0)}" }
+        estimate?.fees?.forEach { lines += "${it.label} : ${Money.format(it.amount)}" }
+        lines += listOf("", "Total payé : ${Money.format(policy?.amountDue ?: 0)}")
+        return MockDocuments.pdf("Facture", lines)
     }
 
     // Payments
@@ -627,10 +860,14 @@ class MockServer(
         if (method.requiresPhone && create.phone?.let(PhoneNumber::e164) == null) {
             throw Failure(422, "invalid_phone", "Numéro de téléphone invalide.", mapOf("phone" to "Numéro invalide."))
         }
-        val pending = pendingPolicies[create.policyId]
+        val application = applications.firstOrNull { it.userId == userId && it.policy?.id == create.policyId }
         val policy = household(userId).policy
         val (amount, policyNumber) = when {
-            pending != null && quotes[pending.quoteId] != null -> quotes[pending.quoteId]!!.second.totalPremium to pending.number
+            application != null -> {
+                val due = application.policy!!
+                if (due.status.code != "pending_payment") throw Failure(409, "already_paid", "Ce contrat est déjà réglé.")
+                due.amountDue to due.number
+            }
             policy != null && policy.summary.id == create.policyId -> 245_000L to policy.summary.number
             else -> throw notFound
         }
@@ -656,7 +893,7 @@ class MockServer(
         val status = if (polls >= 3) ServerStatus("succeeded", "Réussi") else ServerStatus("processing", "En cours de confirmation")
         val updated = payment.copy(status = status)
         household.payments = household.payments.map { if (it.id == id) updated else it }.toMutableList()
-        if (updated.isSuccessful) pendingPaymentPolicy.remove(id)?.let(::activatePolicy)
+        if (updated.isSuccessful) pendingPaymentPolicy.remove(id)?.let(::activateApplication)
         return updated
     }
 

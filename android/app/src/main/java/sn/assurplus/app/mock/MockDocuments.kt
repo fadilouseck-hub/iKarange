@@ -71,5 +71,20 @@ object MockDocuments {
         return bitmap
     }
 
+    /** A fictitious identity document / photo for the subscription documents step in the mock flavor. */
+    fun sampleDocument(title: String): Bitmap {
+        val bitmap = Bitmap.createBitmap(1000, 640, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(236, 244, 241))
+        val frame = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.rgb(0, 61, 46); isAntiAlias = true }
+        canvas.drawRoundRect(24f, 24f, 976f, 616f, 32f, 32f, frame)
+        val bold = Paint().apply { typeface = Typeface.DEFAULT_BOLD; textSize = 46f; color = Color.BLACK; isAntiAlias = true }
+        val body = Paint().apply { textSize = 34f; color = Color.DKGRAY; isAntiAlias = true }
+        canvas.drawText("DOCUMENT D'EXEMPLE", 80f, 140f, bold)
+        canvas.drawText(title.take(40), 80f, 230f, body)
+        canvas.drawText("*** FICTIF — SANS VALEUR ***", 80f, 520f, body)
+        return bitmap
+    }
+
     fun sampleInvoiceJpeg(): ByteArray = ByteArrayOutputStream().also { sampleInvoice().compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
 }

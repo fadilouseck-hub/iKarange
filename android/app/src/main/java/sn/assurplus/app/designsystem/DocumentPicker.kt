@@ -136,6 +136,9 @@ fun DocumentPicker(
     title: String,
     baseName: String,
     allowsPDF: Boolean = true,
+    /** Mock flavor only: label and generator of the sample offered instead of a real file. */
+    sampleTitle: String = t("Utiliser une facture d'exemple"),
+    sample: () -> Bitmap = { MockDocuments.sampleInvoice() },
     onPick: (PickedDocument) -> Unit,
 ) {
     val context = LocalContext.current
@@ -172,8 +175,8 @@ fun DocumentPicker(
             files.launch(if (allowsPDF) arrayOf("image/*", "application/pdf") else arrayOf("image/*"))
         })
         if (env.isMock) {
-            add(SheetAction(t("Utiliser une facture d'exemple"), tag = "picker.sample") {
-                DocumentSource.fromImages(listOf(MockDocuments.sampleInvoice()), baseName)?.let(onPick)
+            add(SheetAction(sampleTitle, tag = "picker.sample") {
+                DocumentSource.fromImages(listOf(sample()), baseName)?.let(onPick)
             })
         }
     }

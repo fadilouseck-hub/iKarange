@@ -3,6 +3,11 @@ package sn.assurplus.app.core.network
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import sn.assurplus.app.core.l10n.t
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -61,6 +66,22 @@ sealed class APIError : Exception() {
 /** Wire format of API errors. */
 @Serializable
 data class APIErrorEnvelope(val error: Body) {
+    /**
+     * `fields` is a map of messages; a value may also be a list (e.g. `fields.missing` of an incomplete
+     * application), joined one per line. An empty PHP array (`[]`) means no fields.
+     */
     @Serializable
-    data class Body(val code: String, val message: String, val fields: Map<String, String>? = null)
+    data class Body(val code: String, val message: String, val fields: JsonElement? = null) {
+        val fieldMessages: Map<String, String>
+            get() = (fields as? JsonObject)?.mapValues { flatten(it.value) }.orEmpty()
+    }
+
+    companion object {
+        fun flatten(element: JsonElement): String = when (element) {
+            is JsonNull -> ""
+            is JsonPrimitive -> element.content
+            is JsonArray -> element.joinToString("\n") { flatten(it) }
+            is JsonObject -> element.values.joinToString("\n") { flatten(it) }
+        }
+    }
 }

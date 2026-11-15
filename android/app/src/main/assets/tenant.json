@@ -12,7 +12,7 @@
   "features" : {
     "otpLogin" : false,
     "passwordReset" : false,
-    "selfRegistration" : false
+    "selfRegistration" : true
   },
   "id" : "assurplus",
   "loginIdentifier" : "username",

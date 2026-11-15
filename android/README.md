@@ -35,8 +35,10 @@ cd android && ./gradlew :app:connectedMockDebugAndroidTest
 ```
 
 Demo accounts (mock flavor, fake data) are the same as iOS: **77 000 00 01** / `assur1234` (Awa Diop, principal) and
-**77 000 00 02** / `assur1234` (Moussa Diop, dependant with restricted rights). OTP code: `123456`. On the emulator,
-the claim and vault pickers offer *Utiliser une facture d'exemple*.
+**77 000 00 02** / `assur1234` (Moussa Diop, dependant with restricted rights). OTP code: `123456` (OTP login).
+Welcome › **Nouvelle souscription** (`welcome.subscribe`) or **Créer un compte** (`welcome.register`) starts the online
+application with any new e-mail address; the mock approves submitted applications by itself (see *Online
+subscription* below). On the emulator, the claim and vault pickers offer *Utiliser une facture d'exemple*.
 
 Launch extras (debug / mock — the counterpart of the iOS launch arguments), e.g.
 `adb shell am start -n sn.assurplus.app.mock/sn.assurplus.app.app.MainActivity --ez ResetState true --es MockSignIn principal`:
@@ -55,6 +57,66 @@ Launch extras (debug / mock — the counterpart of the iOS launch arguments), e.
 `app/src/main/assets/tenant.json` is the iOS `Tenant.plist` converted to JSON (same keys): name, wordmark, brand
 colours, API URL, login identifier, backend feature flags, support contacts, legal links, languages. Regenerate with
 `plutil -convert json -r -o android/app/src/main/assets/tenant.json ios/AssurPlus/Tenant/Tenant.plist`.
+
+Assur Plus has `selfRegistration: true` (as on iOS): the Welcome screen shows **Nouvelle souscription** and **Créer un
+compte**, which both open the online application at its account step. `otpLogin` and `passwordReset` stay `false` (no
+SMS provider). The login field accepts the portal username of company members or the e-mail of online applicants.
+
+## Online subscription
+
+Same journey and contract as iOS — see [`ios/README.md`](../ios/README.md) (*Online subscription*),
+[`docs/subscription/DESIGN.md`](../docs/subscription/DESIGN.md) (normative) and
+[`docs/subscription/OPERATIONS.md`](../docs/subscription/OPERATIONS.md) (staff, server, deployment):
+
+1. account step: `POST /auth/register` (identity, e-mail, phone, address, password, CGU — no SMS code);
+2. formula (`GET /products`, "Tarif provisoire" while the insurer's barèmes are not entered), beneficiaries (principal,
+   at most one spouse, children up to `maxDependents`);
+3. medical questionnaire of the bulletin for each beneficiary (`GET /subscription/questionnaire`; a question kind the
+   app does not know is shown as a text field), general questions once;
+4. documents per beneficiary (`POST /uploads` with purpose `subscription_document`, then
+   `POST /subscription/application/documents`);
+5. the server's estimate ("Estimation sous réserve de validation par l'assureur"), the declaration, then submit
+   (`PUT /subscription/application` saves the draft, `POST /subscription/application/submit`);
+6. staff approve, request information (the application opens again for changes) or reject it in the back-office;
+7. after approval: pay the contract with `POST /payments` (`purpose: "subscription"`) — or from the link in the
+   approval e-mail — which activates it: member numbers, a card for every beneficiary, invoice and contract PDFs.
+
+Checkout is still the server's test page ("MODE TEST — aucun débit réel") until real Wave / Orange Money / card
+accounts and their webhooks are connected. Company-plan members are unaffected.
+
+**Mock flavor**: the same journey on `assets/mock/mock-subscription.json` — byte-identical copy of the iOS fixture
+(public questionnaire, **sample** matrix rates — not the insurer's — and the provisional formulas) — with
+`mock/SubscriptionEngine.kt`, a port of the server engine. Any new e-mail address can register; the applicant then
+logs in with that e-mail. **Mock auto-approval** stands in for staff: after submission the application is `submitted`,
+and the next read (`GET /subscription/application`, e.g. back on Home) returns it `approved` with the final estimate,
+the contract `pending_payment` and a notification — unless the estimate's decision is `review` or `ineligible`, in
+which case it stays `submitted` (as it would wait for staff). Paying it (simulated checkout) activates the contract:
+member numbers, a card for every beneficiary, notifications. There is no mock for *information requested* or
+*rejected* (staff actions on a real server).
+
+Test tags — the same identifiers as the iOS app (`AcceptanceTests.createAccountSubscribeAndPay` walks the whole
+journey on the mock flavor, like the iOS `SubscriptionAcceptanceTests`): Welcome `welcome.subscribe`,
+`welcome.register`, `welcome.login`; account step `register.firstName`, `register.lastName`, `register.birthDate`,
+`register.gender`, `register.email`, `auth.phone`, `register.address`, `register.city`, `register.password`,
+`register.passwordConfirmation`, `register.cgu`; application steps `subscription.next`, `subscription.back`,
+`subscription.close`, `subscription.error`, `subscription.staffMessage`, `subscription.product.<productId>`,
+`subscription.provisional.<productId>`, `subscription.rate`, `subscription.addSpouse`, `subscription.addChild`,
+`subscription.member.<ref>` (`.remove`), dependant form `member.firstName`, `member.lastName`, `member.save`;
+questionnaire `subscription.questionnaire.title`, `subscription.questionnaire.missing`, `question.<ref|general>.<id>`
+(Oui/Non; `.field`, `.choice`, `.detail`, `.item.<itemId>`); documents `subscription.document.<ref>.<kind>`
+(`.status` once received), `subscription.documents.missing`, sample `picker.sample`; estimate
+`subscription.estimate.total`, `subscription.estimate.disclaimer`, `subscription.estimate.member.<ref>`,
+`subscription.missing`; `subscription.declaration.text`, `subscription.acceptDeclaration`,
+`subscription.applicationNumber`, `subscription.cancelApplication`, `subscription.done`; Home `home.subscribe`,
+`home.application`, `home.application.status`, `home.application.continue`, `home.application.complete`,
+`home.application.amount`, `home.application.pay`, `home.application.reason`, `home.application.cancel`; after
+activation `subscription.memberNumber`, `subscription.policyNumber`, `subscription.showCard`, `subscription.invoice`,
+`subscription.home`, Home `home.application.active`, `home.application.card`, `home.application.invoice`; closed
+application `subscription.closed.status`, `subscription.restart`.
+
+**Live debug against a local server**: `dev/serve.sh`, then the `live` debug build with the extra
+`APIBaseURL http://10.0.2.2:8080/api/mobile/v1`; approve the application in the local back-office
+(`http://localhost:8080/souscriptions`) and pay on the test page.
 
 ## Languages
 

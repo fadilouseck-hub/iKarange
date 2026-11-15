@@ -194,7 +194,7 @@ class APIClient(
         fun error(data: ByteArray, status: Int): APIError {
             val envelope = runCatching { JsonCoding.json.decodeFromString<APIErrorEnvelope>(data.decodeToString()) }.getOrNull()
             if (envelope != null) {
-                return APIError.Server(status, envelope.error.code, envelope.error.message, envelope.error.fields.orEmpty())
+                return APIError.Server(status, envelope.error.code, envelope.error.message, envelope.error.fieldMessages)
             }
             return APIError.Server(status, "http_$status", t("Le service est momentanément indisponible. Veuillez réessayer."), emptyMap())
         }

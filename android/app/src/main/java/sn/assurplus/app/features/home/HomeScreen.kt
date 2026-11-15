@@ -42,17 +42,28 @@ import sn.assurplus.app.core.model.StatusTone
 import sn.assurplus.app.core.persist.CacheKey
 import sn.assurplus.app.core.persist.RemoteResource
 import sn.assurplus.app.designsystem.*
+import sn.assurplus.app.core.model.Application
+import sn.assurplus.app.features.subscription.ActivatedApplicationCard
+import sn.assurplus.app.features.subscription.ApplicationStatusCard
+import sn.assurplus.app.features.subscription.ApplicationStatusModel
 
 @Composable
 fun HomeScreen() {
     val env = LocalEnv.current
     val dashboard = remember { RemoteResource(env.cache, CacheKey.dashboard, Dashboard.serializer()) { env.api.dashboard() } }
+    val application = remember { ApplicationStatusModel(env) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { dashboard.load() }
-    // Back from a flow that changed data (claim, subscription): refresh.
+    LaunchedEffect(Unit) {
+        launch { application.load() }
+        dashboard.load()
+    }
+    // Back from a flow that changed data (claim, subscription, payment): refresh.
     var previousSheet by remember { mutableStateOf(env.router.presentedSheet) }
     LaunchedEffect(env.router.presentedSheet) {
-        if (previousSheet != null && env.router.presentedSheet == null) dashboard.load()
+        if (previousSheet != null && env.router.presentedSheet == null) {
+            launch { application.load() }
+            dashboard.load()
+        }
         previousSheet = env.router.presentedSheet
     }
 
@@ -60,7 +71,10 @@ fun HomeScreen() {
     val unread = dashboard.value?.unreadNotifications ?: 0
     Screen(
         title = t("Bonjour %@", name),
-        onRefresh = { dashboard.refresh() },
+        onRefresh = {
+            application.load()
+            dashboard.refresh()
+        },
         actions = {
             GlassButton(
                 "bell", { env.router.homePath.add(Route.Notifications) },
@@ -78,23 +92,38 @@ fun HomeScreen() {
                     SkeletonCard(lines = 3)
                 }
             },
-        ) { data -> DashboardSections(data) }
+        ) { data -> DashboardSections(data, application) }
     }
 }
 
 @Composable
-private fun DashboardSections(data: Dashboard) {
+private fun DashboardSections(data: Dashboard, applicationModel: ApplicationStatusModel) {
     val env = LocalEnv.current
     val router = env.router
     Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.l)) {
         data.alerts.forEach { MessageBanner(it) }
 
-        if (data.policy != null) PolicyCard(data.policy, data.memberNumber)
-        else if (env.session.can(Permission.subscriptionCreate)) SubscribeCard()
+        // No active contract yet (none, or approved and waiting for the first payment): the online application.
+        val showsApplication = env.session.can(Permission.subscriptionCreate) &&
+            (data.policy == null || data.policy.status.code == "pending_payment")
+        val application = applicationModel.application
+        if (showsApplication) {
+            when {
+                application != null && application.status.code != Application.Status.active -> ApplicationStatusCard(applicationModel, application)
+                applicationModel.loaded -> SubscribeCard()
+                else -> SkeletonCard(lines = 2)
+            }
+        } else if (data.policy != null) {
+            PolicyCard(data.policy, data.memberNumber)
+            // Online subscriber after payment: member number, card and invoice.
+            if (application?.status?.code == Application.Status.active) {
+                ActivatedApplicationCard(applicationModel, application, data.memberNumber ?: env.session.user?.memberNumber)
+            }
+        }
 
         data.limits?.let { LimitsCard(it) }
 
-        QuickActions(hasPolicy = data.policy != null)
+        QuickActions(hasPolicy = data.policy != null && !showsApplication)
 
         if (data.dependents.isNotEmpty() && env.session.can(Permission.familyView)) {
             Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.m)) {
@@ -187,10 +216,10 @@ private fun SubscribeCard() {
             Icon(sym("shield.lefthalf.filled.badge.checkmark"), null, tint = DS.Palette.accent, modifier = Modifier.size(36.dp))
             Text(t("Protégez-vous et votre famille"), style = DS.Typography.title3.copy(fontWeight = FontWeight.Bold), color = DS.Palette.textPrimary)
             Text(
-                t("Choisissez une formule, obtenez votre devis et payez par Wave, Orange Money ou carte. Moins de 3 minutes."),
+                t("Choisissez une formule, répondez au questionnaire médical et envoyez votre demande. Après validation par l'assureur, payez par Wave, Orange Money ou carte."),
                 style = DS.Typography.callout, color = DS.Palette.textSecondary,
             )
-            PrimaryButton(t("Souscrire maintenant"), { env.router.presentedSheet = Sheet.subscription }, tag = "home.subscribe")
+            PrimaryButton(t("Nouvelle souscription"), { env.router.presentedSheet = Sheet.subscription }, tag = "home.subscribe")
         }
     }
 }

@@ -84,16 +84,29 @@ fun RootView() {
     LaunchedEffect(env.session.state) {
         if (env.session.state == AuthSession.State.signedOut) env.router.reset()
     }
-    AnimatedContent(
-        targetState = env.session.state,
-        transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(250)) },
-        label = "root",
-    ) { state ->
-        when (state) {
-            AuthSession.State.launching -> LaunchView()
-            AuthSession.State.signedOut -> AuthFlow()
-            AuthSession.State.locked -> LockView()
-            AuthSession.State.signedIn -> MainTabView()
+    Box(Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = env.session.state,
+            transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(250)) },
+            label = "root",
+        ) { state ->
+            when (state) {
+                AuthSession.State.launching -> LaunchView()
+                AuthSession.State.signedOut -> AuthFlow()
+                AuthSession.State.locked -> LockView()
+                AuthSession.State.signedIn -> MainTabView()
+            }
+        }
+        // The online subscription starts signed out (its first step creates the account) and continues signed in:
+        // it is presented above both the welcome screen and the tabs, so signing in does not interrupt it.
+        val state = env.session.state
+        AnimatedVisibility(
+            env.router.presentedSheet == Sheet.subscription && (state == AuthSession.State.signedOut || state == AuthSession.State.signedIn),
+            enter = slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
+            exit = slideOutVertically(tween(250)) { it } + fadeOut(),
+        ) {
+            val dismiss = { env.router.presentedSheet = null }
+            SheetContainer(onDismiss = dismiss) { SubscriptionFlow(onDismiss = dismiss) }
         }
     }
 }
@@ -232,8 +245,9 @@ fun MainTabView() {
             onClick = { router.presentedSheet = Sheet.assistant },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = DS.Spacing.xl, bottom = navBarInset + 72.dp + DS.Spacing.l),
         )
+        // The subscription sheet is presented by `RootView` (it spans sign-in).
         AnimatedVisibility(
-            router.presentedSheet != null,
+            router.presentedSheet != null && router.presentedSheet != Sheet.subscription,
             enter = slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
             exit = slideOutVertically(tween(250)) { it } + fadeOut(),
         ) {
@@ -242,7 +256,7 @@ fun MainTabView() {
             val dismiss = { router.presentedSheet = null }
             SheetContainer(onDismiss = dismiss) {
                 when (sheet.value) {
-                    Sheet.subscription -> SubscriptionFlow(onDismiss = dismiss)
+                    Sheet.subscription -> Unit
                     Sheet.newClaim -> NewClaimFlow(onDismiss = dismiss)
                     Sheet.assistant -> AssistantScreen(onDismiss = dismiss, openFeedback = { router.presentedSheet = Sheet.feedback })
                     Sheet.feedback -> FeedbackScreen(onDismiss = dismiss)

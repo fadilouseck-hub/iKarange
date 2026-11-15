@@ -12,15 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDefaults
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,7 +21,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -45,9 +37,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sn.assurplus.app.app.AuthSession
 import sn.assurplus.app.app.BrandMark
-import sn.assurplus.app.app.Documents
 import sn.assurplus.app.app.LocalEnv
-import sn.assurplus.app.core.format.DateText
+import sn.assurplus.app.app.Sheet
 import sn.assurplus.app.core.format.PhoneNumber
 import sn.assurplus.app.core.l10n.t
 import sn.assurplus.app.core.model.*
@@ -56,8 +47,6 @@ import sn.assurplus.app.core.network.AssurApi
 import sn.assurplus.app.designsystem.*
 import sn.assurplus.app.tenant.Tenant
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneOffset
 import kotlin.math.ceil
 
 // MARK: - View models (iOS AuthViewModels.swift)
@@ -203,93 +192,6 @@ class LoginViewModel(private val api: AssurApi, private val session: AuthSession
     }
 }
 
-class RegisterViewModel(private val api: AssurApi, private val session: AuthSession) {
-    enum class Step { phone, otp, details }
-
-    val otp = OTPViewModel(OTPPurpose.register, api)
-    var step by mutableStateOf(Step.phone)
-        private set
-    private var verificationToken: String? = null
-
-    var firstName by mutableStateOf("")
-    var lastName by mutableStateOf("")
-    var birthDate by mutableStateOf<LocalDate>(LocalDate.now().minusYears(30))
-    var gender by mutableStateOf(Gender.female)
-    var email by mutableStateOf("")
-    var city by mutableStateOf("")
-    var usePassword by mutableStateOf(true)
-    var password by mutableStateOf("")
-    var passwordConfirmation by mutableStateOf("")
-    var acceptedCGU by mutableStateOf(false)
-    var cgu by mutableStateOf<LegalDocument?>(null)
-        private set
-    var isLoading by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<APIError?>(null)
-
-    val passwordError: String?
-        get() {
-            if (!usePassword || password.isEmpty()) return null
-            if (password.length < 8) return t("8 caractères minimum.")
-            if (passwordConfirmation.isNotEmpty() && password != passwordConfirmation) return t("Les mots de passe ne correspondent pas.")
-            return null
-        }
-
-    val emailError: String?
-        get() {
-            if (email.isEmpty()) return null
-            return if (email.contains("@") && email.contains(".")) null else t("Adresse e-mail invalide.")
-        }
-
-    val canSubmitDetails: Boolean
-        get() = firstName.trim().isNotEmpty() && lastName.trim().isNotEmpty() &&
-            acceptedCGU && cgu != null && emailError == null &&
-            (!usePassword || (password.length >= 8 && password == passwordConfirmation)) &&
-            !isLoading
-
-    suspend fun sendCode() {
-        if (otp.send()) step = Step.otp
-    }
-
-    suspend fun verifyCode() {
-        val token = otp.verify() ?: return
-        verificationToken = token
-        step = Step.details
-        loadCGU()
-    }
-
-    suspend fun loadCGU() {
-        if (cgu != null) return
-        cgu = try {
-            api.legalDocuments().firstOrNull { it.id == "cgu" }
-        } catch (e: Exception) {
-            wrapError(e)
-            null
-        }
-    }
-
-    suspend fun submit() {
-        val token = verificationToken ?: return
-        val cgu = cgu ?: return
-        isLoading = true
-        val request = RegisterRequest(
-            verificationToken = token,
-            firstName = firstName.trim(),
-            lastName = lastName.trim(),
-            birthDate = LocalDay.of(birthDate), gender = gender,
-            email = email.ifEmpty { null }, address = null, city = city.ifEmpty { null },
-            password = if (usePassword) password else null, cguVersion = cgu.version,
-        )
-        try {
-            session.didAuthenticate(api.register(request))
-        } catch (e: Exception) {
-            error = wrapError(e)
-        } finally {
-            isLoading = false
-        }
-    }
-}
-
 class ForgotPasswordViewModel(private val api: AssurApi, private val session: AuthSession) {
     enum class Step { phone, otp, newPassword }
 
@@ -335,7 +237,6 @@ class ForgotPasswordViewModel(private val api: AssurApi, private val session: Au
 private sealed class AuthRoute {
     class Login(val model: LoginViewModel) : AuthRoute()
     class LoginOTP(val model: LoginViewModel) : AuthRoute()
-    class Register(val model: RegisterViewModel) : AuthRoute()
     class Forgot(val model: ForgotPasswordViewModel) : AuthRoute()
 }
 
@@ -357,7 +258,8 @@ fun AuthFlow() {
         when (val top = routes.lastOrNull()) {
             null -> WelcomeView(
                 onLogin = { stack.add(AuthRoute.Login(LoginViewModel(env.api, env.session, env.loginIdentifier))) },
-                onRegister = { stack.add(AuthRoute.Register(RegisterViewModel(env.api, env.session))) },
+                // "Nouvelle souscription" and "Créer un compte" both open the online subscription at its account step.
+                onSubscribe = { env.router.presentedSheet = Sheet.subscription },
             )
             is AuthRoute.Login -> LoginView(
                 model = top.model,
@@ -371,7 +273,6 @@ fun AuthFlow() {
                     OTPEntry(top.model.otp) { scope.launch { top.model.completeOTP() } }
                 }
             }
-            is AuthRoute.Register -> RegisterView(top.model, onBack = pop)
             is AuthRoute.Forgot -> ForgotPasswordView(top.model, onBack = pop)
         }
     }
@@ -383,7 +284,7 @@ private val authPadding = PaddingValues(start = DS.Spacing.xl, end = DS.Spacing.
 // MARK: - Welcome
 
 @Composable
-private fun WelcomeView(onLogin: () -> Unit, onRegister: () -> Unit) {
+private fun WelcomeView(onLogin: () -> Unit, onSubscribe: () -> Unit) {
     val env = LocalEnv.current
     Column(
         Modifier.fillMaxSize().screenBackground().systemBarsPadding().padding(DS.Spacing.xl),
@@ -407,10 +308,13 @@ private fun WelcomeView(onLogin: () -> Unit, onRegister: () -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
-        Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.m)) {
-            PrimaryButton(t("Se connecter"), onLogin, tag = "welcome.login")
+        Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.m), horizontalAlignment = Alignment.CenterHorizontally) {
             if (env.features.selfRegistration) {
-                SecondaryButton(t("Créer un compte"), onRegister, tag = "welcome.register")
+                PrimaryButton(t("Nouvelle souscription"), onSubscribe, symbol = "shield.lefthalf.filled.badge.checkmark", tag = "welcome.subscribe")
+                SecondaryButton(t("Se connecter"), onLogin, tag = "welcome.login")
+                TextLink(t("Créer un compte"), onSubscribe, tag = "welcome.register")
+            } else {
+                PrimaryButton(t("Se connecter"), onLogin, tag = "welcome.login")
             }
         }
         Text("Copyright © ${Tenant.current.copyrightHolder}", style = DS.Typography.caption, color = DS.Palette.textSecondary)
@@ -482,8 +386,8 @@ private fun LoginView(model: LoginViewModel, onBack: () -> Unit, onForgot: () ->
         }
 
         if (model.identifierKind == Tenant.LoginIdentifier.username) {
-            LabeledField(t("Identifiant")) {
-                InputText(model.username, { model.username = it }, t("Votre identifiant"), tag = "auth.username")
+            LabeledField(t("Identifiant ou e-mail")) {
+                InputText(model.username, { model.username = it }, t("Votre identifiant ou votre e-mail"), keyboardType = KeyboardType.Email, tag = "auth.username")
             }
         } else {
             PhoneField(model.otp.phone, { model.otp.phone = it }, model.error?.fieldErrors?.get("phone"))
@@ -589,127 +493,6 @@ private fun CodeBoxes(code: String) {
             ) {
                 Text(digit, style = DS.Typography.title2.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = DS.Palette.textPrimary)
             }
-        }
-    }
-}
-
-// MARK: - Register
-
-@Composable
-private fun RegisterView(model: RegisterViewModel, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    Screen(t("Créer un compte"), largeTitle = false, onBack = onBack, modifier = Modifier.imePadding(), contentPadding = authPadding) {
-        when (model.step) {
-            RegisterViewModel.Step.phone -> {
-                StepProgress(1, 3, t("Votre numéro"))
-                Text(
-                    t("Votre numéro de téléphone servira d'identifiant. Nous allons le vérifier par SMS."),
-                    style = DS.Typography.callout, color = DS.Palette.textSecondary,
-                )
-                PhoneField(model.otp.phone, { model.otp.phone = it }, model.otp.error?.fieldErrors?.get("phone"))
-                model.otp.error?.takeIf { it.fieldErrors.isEmpty() }?.let { MessageBanner(Message(Message.Level.error, it.userMessage)) }
-                PrimaryButton(
-                    t("Recevoir le code"), { scope.launch { model.sendCode() } },
-                    enabled = model.otp.phoneIsValid && !model.otp.isSending, loading = model.otp.isSending, tag = "register.sendCode",
-                )
-            }
-            RegisterViewModel.Step.otp -> OTPEntry(model.otp) { scope.launch { model.verifyCode() } }
-            RegisterViewModel.Step.details -> RegisterDetails(model)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RegisterDetails(model: RegisterViewModel) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var showDatePicker by remember { mutableStateOf(false) }
-
-    StepProgress(3, 3, t("Vos informations"))
-    LabeledField(t("Prénom"), error = model.error?.fieldErrors?.get("firstName")) {
-        InputText(model.firstName, { model.firstName = it }, t("Prénom"), tag = "register.firstName")
-    }
-    LabeledField(t("Nom"), error = model.error?.fieldErrors?.get("lastName")) {
-        InputText(model.lastName, { model.lastName = it }, t("Nom"), tag = "register.lastName")
-    }
-    LabeledField(t("Date de naissance")) {
-        Text(
-            DateText.day(LocalDay.of(model.birthDate)),
-            style = DS.Typography.body, color = DS.Palette.textPrimary,
-            modifier = Modifier.weight(1f).clickable { showDatePicker = true }.padding(vertical = DS.Spacing.m).testTag("register.birthDate"),
-        )
-    }
-    SegmentedPicker(Gender.entries, model.gender, { it.label }, { model.gender = it })
-    LabeledField(t("E-mail (facultatif)"), error = model.emailError) {
-        InputText(model.email, { model.email = it }, "nom@exemple.com", keyboardType = KeyboardType.Email)
-    }
-    LabeledField(t("Ville")) {
-        InputText(model.city, { model.city = it }, "Dakar")
-    }
-
-    ToggleRow(t("Créer un mot de passe"), model.usePassword, { model.usePassword = it }, tag = "register.usePassword")
-    if (model.usePassword) {
-        LabeledField(t("Mot de passe (8 caractères min.)"), error = model.passwordError) {
-            InputText(model.password, { model.password = it }, t("Mot de passe"), secure = true, tag = "register.password")
-        }
-        LabeledField(t("Confirmation")) {
-            InputText(model.passwordConfirmation, { model.passwordConfirmation = it }, t("Confirmez"), secure = true, tag = "register.passwordConfirmation")
-        }
-    } else {
-        Text(t("Vous vous connecterez avec un code reçu par SMS."), style = DS.Typography.footnote, color = DS.Palette.textSecondary)
-    }
-
-    ToggleRow(
-        t("J'accepte les conditions générales d'utilisation"), model.acceptedCGU, { model.acceptedCGU = it }, tag = "register.cgu",
-        subtitle = model.cgu?.let { cgu ->
-            {
-                TextLink(
-                    t("Lire les CGU (version %@)", cgu.version), { Documents.openUrl(context, cgu.url) },
-                    style = DS.Typography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
-        },
-    )
-
-    model.error?.takeIf { it.fieldErrors.isEmpty() }?.let { MessageBanner(Message(Message.Level.error, it.userMessage)) }
-    PrimaryButton(
-        t("Créer mon compte"), { scope.launch { model.submit() } },
-        enabled = model.canSubmitDetails, loading = model.isLoading, tag = "register.submit",
-    )
-
-    if (showDatePicker) {
-        val today = LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = model.birthDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= today
-                override fun isSelectableYear(year: Int) = year <= LocalDate.now().year
-            },
-        )
-        val colors = DatePickerDefaults.colors(
-            containerColor = DS.Palette.surface,
-            selectedDayContainerColor = DS.Palette.accent,
-            selectedDayContentColor = DS.Palette.onPrimary,
-            todayDateBorderColor = DS.Palette.accent,
-            todayContentColor = DS.Palette.accent,
-            selectedYearContainerColor = DS.Palette.accent,
-            selectedYearContentColor = DS.Palette.onPrimary,
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton({
-                    state.selectedDateMillis?.let { model.birthDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-                    showDatePicker = false
-                }) { Text(t("OK"), style = DS.Typography.body.copy(fontWeight = FontWeight.SemiBold), color = DS.Palette.accent) }
-            },
-            dismissButton = {
-                TextButton({ showDatePicker = false }) { Text(t("Annuler"), style = DS.Typography.body, color = DS.Palette.accent) }
-            },
-            colors = colors,
-        ) {
-            DatePicker(state, colors = colors)
         }
     }
 }

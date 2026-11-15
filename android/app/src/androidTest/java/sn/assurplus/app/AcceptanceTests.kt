@@ -3,7 +3,9 @@ package sn.assurplus.app
 import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,47 +61,71 @@ class AcceptanceTests {
         AppEnvironment.resetForTests()
     }
 
-    // Acceptance 1 — subscription: create an account → choose a formula → get a quote → pay → receive the contract.
+    // Acceptance 1 — online subscription (DESIGN §1): account → formula → beneficiaries → medical questionnaire →
+    // documents → estimate → declaration → submit → approval (mock auto-approval) → payment → member number → card.
     @Test fun createAccountSubscribeAndPay() {
         launch()
-        compose.tag("welcome.register").performClick()
-        compose.tag("auth.phone").performTextInput("781112233")
-        assertEquals("78 111 22 33", compose.tag("auth.phone").text())
-        compose.tag("register.sendCode").performClick()
-        compose.tag("auth.otp").performTextInput("123456") // auto-submits at 6 digits
+        compose.tag("welcome.subscribe").performClick()
 
-        compose.tag("register.firstName").performTextInput("Ndeye")
+        // Account, without SMS code.
+        compose.tag("register.firstName", 10_000).performTextInput("Ndeye")
         compose.tag("register.lastName").performTextInput("Fall")
-        compose.tag("register.usePassword").performScrollTo().performClick() // off: OTP-only login
+        compose.tag("register.email").performScrollTo().performTextInput("ndeye.fall@example.com")
+        compose.tag("auth.phone").performScrollTo().performTextInput("781112233")
+        assertEquals("78 111 22 33", compose.tag("auth.phone").text())
+        compose.tag("register.address").performScrollTo().performTextInput("Mermoz")
+        compose.tag("register.city").performScrollTo().performTextInput("Dakar")
+        compose.tag("register.password").performScrollTo().performTextInput("assur1234")
+        compose.tag("register.passwordConfirmation").performScrollTo().performTextInput("assur1234")
         compose.tag("register.cgu").performScrollTo().performClick()
-        compose.tag("register.submit").performScrollTo().performClick()
+        compose.tag("subscription.next").performClick()
 
-        compose.tag("home.subscribe", 10_000).performScrollTo().performClick()
-        compose.tag("subscription.next").performClick() // identification
-        compose.tag("subscription.next").performClick() // personal information
+        // Formula (provisional barème).
+        compose.tag("subscription.product.frm_1", 10_000).performScrollTo().performClick()
+        compose.tag("subscription.provisional.frm_1")
+        compose.tag("subscription.next").performClick()
 
-        for (id in listOf("q_chronic", "q_hospital", "q_incurable")) {
-            compose.waitFor(hasTestTag("question.$id"))
-            compose.onNode(hasText("Non").and(androidx.compose.ui.test.hasAnyAncestor(hasTestTag("question.$id"))), useUnmergedTree = true)
-                .performScrollTo().performClick()
+        // Beneficiaries: the applicant and one child.
+        compose.tag("subscription.addChild", 10_000).performScrollTo().performClick()
+        compose.tag("member.firstName").performTextInput("Moussa")
+        compose.tag("member.lastName").performTextInput("Fall")
+        compose.tag("member.save").performClick()
+        compose.tag("subscription.member.m2")
+        compose.tag("subscription.next").performClick()
+
+        // Medical questionnaire per beneficiary ("Non" everywhere, one "Oui" with an affection), then general questions.
+        answerQuestionnairePage("m1", mapOf("profession" to "Commerçante", "heightCm" to "168", "weightKg" to "64"), yes = "coeur" to "hypertension")
+        compose.tag("subscription.next").performClick()
+        answerQuestionnairePage("m2", mapOf("heightCm" to "110", "weightKg" to "19"))
+        compose.tag("subscription.next").performClick()
+        answerQuestionnairePage("general", emptyMap())
+        compose.tag("subscription.next").performClick()
+
+        // Documents per beneficiary (the mock flavor offers a sample document).
+        for ((ref, kind) in listOf("m1" to "photo", "m1" to "identity", "m2" to "photo", "m2" to "birth_certificate")) {
+            compose.tag("subscription.document.$ref.$kind", 10_000).performScrollTo().performClick()
+            compose.tag("picker.sample").performClick()
+            compose.tag("subscription.document.$ref.$kind.status", 10_000)
         }
         compose.tag("subscription.next").performClick()
 
-        compose.tag("subscription.product.prd_essentiel").performScrollTo().performClick()
-        compose.tag("subscription.total", 10_000)
-        Thread.sleep(1500) // let the debounced quote for Essentiel land
-        compose.waitForIdle()
-        val essentialTotal = compose.tag("subscription.total").text()
-        compose.onNode(hasText("70\u00A0%").and(androidx.compose.ui.test.hasAnyAncestor(hasTestTag("subscription.rate"))), useUnmergedTree = true)
-            .performScrollTo().performClick()
-        compose.waitUntil(5_000) { runCatching { compose.tag("subscription.total").text() != essentialTotal }.getOrDefault(false) }
+        // Server estimate: surcharge on the principal, subject to the insurer's validation.
+        val total = compose.tag("subscription.estimate.total", 10_000).text()
+        assertTrue(total, total.contains("FCFA"))
+        compose.tag("subscription.estimate.disclaimer")
+        compose.tag("subscription.estimate.member.m2")
+        compose.onNode(hasText("Cœur").and(hasAnyAncestor(hasTestTag("subscription.estimate.member.m1"))), useUnmergedTree = true).assertExists()
         compose.tag("subscription.next").performClick()
 
-        compose.waitFor(hasText("Vous êtes éligible à cette formule."))
+        // Declaration and submission.
+        compose.tag("subscription.acceptDeclaration", 10_000).performScrollTo().performClick()
         compose.tag("subscription.next").performClick()
-        compose.tag("subscription.acceptConditions").performScrollTo().performClick()
-        compose.tag("subscription.next").performClick()
+        val number = compose.tag("subscription.applicationNumber", 10_000).text()
+        assertTrue(number, number.contains("DEM-"))
+        compose.tag("subscription.done").performScrollTo().performClick()
 
+        // Home: approved by the insurer (mock auto-approval) → pay the premium.
+        compose.tag("home.application.pay", 15_000).performScrollTo().performClick()
         compose.tag("payment.method.wave", 10_000).performScrollTo().performClick()
         compose.tag("payment.pay").performScrollTo().performClick()
         try {
@@ -109,10 +136,52 @@ class AcceptanceTests {
             throw e
         }
 
+        // Activation: member number and contract number, then the card of each beneficiary.
+        val member = compose.tag("subscription.memberNumber", 10_000).text()
+        assertTrue(member, member.contains("ASP-"))
         val policy = compose.tag("subscription.policyNumber").text()
-        assertTrue(policy, policy.contains("POL-2026-"))
+        assertTrue(policy, policy.contains("ASP-"))
+        compose.tag("subscription.invoice")
+        // The invoice of the paid contract (`GET policies/:id/invoice.pdf`, opened by "Télécharger la facture").
+        val invoice = runBlocking {
+            val api = AppEnvironment.current.api
+            api.invoicePDF(api.currentApplication()!!.policy!!.id)
+        }
+        assertEquals("%PDF", invoice.copyOfRange(0, 4).decodeToString())
         compose.tag("subscription.showCard").performScrollTo().performClick()
         compose.tag("card.qr", 10_000)
+        val beneficiaries = compose.onAllNodes(hasTestTagPrefix("card.beneficiary."), useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals(2, beneficiaries.size)
+
+        // Home after activation, with the server's member permissions (no subscription.create): "Votre adhésion"
+        // (member number, card, invoice) — the invoice is reachable without going back through the payment screen.
+        compose.tag("tab.home").performClick()
+        compose.tag("home.policyCard", 10_000)
+        compose.tag("home.application.active", 10_000).performScrollTo()
+        compose.tag("home.application.invoice").performScrollTo()
+        compose.tag("home.application.card")
+    }
+
+    /** Answers the questionnaire page of [ref]: "Non" to every yes/no question except [yes] (with one affection), [values] in fields. */
+    private fun answerQuestionnairePage(ref: String, values: Map<String, String>, yes: Pair<String, String>? = null) {
+        compose.tag("questionnaire.page.$ref", 10_000)
+        // Tags as on iOS: `question.<ref>.<id>` (Oui/Non), `question.<ref>.<id>.field` (text, number, blood pressure).
+        val tags = compose.onAllNodes(hasTestTagPrefix("question.$ref."), useUnmergedTree = true).fetchSemanticsNodes()
+            .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+        for (tag in tags) {
+            val parts = tag.split(".")
+            when {
+                parts.size == 3 -> {
+                    val answer = if (parts[2] == yes?.first) "Oui" else "Non"
+                    compose.onNode(hasText(answer).and(hasAnyAncestor(hasTestTag(tag))), useUnmergedTree = true).performScrollTo().performClick()
+                    if (parts[2] == yes?.first) compose.tag("$tag.item.${yes!!.second}").performScrollTo().performClick()
+                }
+                parts.size == 4 && parts[3] == "field" -> values[parts[2]]?.let {
+                    compose.onAllNodesWithTag(tag, useUnmergedTree = true).onFirst().performScrollTo().performTextInput(it)
+                }
+            }
+        }
+        assertTrue("questionnaire page $ref incomplete", compose.onAllNodesWithTag("subscription.questionnaire.missing").fetchSemanticsNodes().isEmpty())
     }
 
     // Acceptance 2 — card: open the card → QR code displayed and refreshed → add to Google Wallet.
@@ -223,6 +292,10 @@ private fun SemanticsNodeInteraction.text(): String {
     fun collect(n: androidx.compose.ui.semantics.SemanticsNode): List<String> =
         (n.config.getOrNull(SemanticsProperties.Text)?.map { it.text } ?: emptyList()) + n.children.flatMap(::collect)
     return collect(node).joinToString(" ")
+}
+
+private fun hasTestTagPrefix(prefix: String) = SemanticsMatcher("TestTag starts with $prefix") { node ->
+    node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true
 }
 
 private fun SemanticsNodeInteraction.state(): String =

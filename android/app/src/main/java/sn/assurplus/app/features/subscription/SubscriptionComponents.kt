@@ -127,6 +127,9 @@ internal fun RoundedBorderField(
     modifier: Modifier = Modifier,
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
+    placeholder: String? = null,
+    isError: Boolean = false,
+    tag: String? = null,
 ) {
     val shape = RoundedCornerShape(6.dp)
     BasicTextField(
@@ -139,8 +142,17 @@ internal fun RoundedBorderField(
         modifier = modifier
             .fillMaxWidth()
             .background(DS.Palette.surface, shape)
-            .border(0.5.dp, DS.Palette.border, shape)
-            .padding(horizontal = 7.dp, vertical = 6.dp),
+            .border(if (isError) 1.dp else 0.5.dp, if (isError) DS.Palette.danger else DS.Palette.border, shape)
+            .padding(horizontal = 7.dp, vertical = 6.dp)
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier),
+        decorationBox = { inner ->
+            Box {
+                if (value.isEmpty() && placeholder != null) {
+                    Text(placeholder, style = DS.Typography.body, color = DS.Palette.textSecondary.copy(alpha = 0.6f))
+                }
+                inner()
+            }
+        },
     )
 }
 

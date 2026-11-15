@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -25,8 +26,7 @@ import sn.assurplus.app.core.format.DateText
 import sn.assurplus.app.core.l10n.t
 import sn.assurplus.app.core.model.Gender
 import sn.assurplus.app.core.model.LocalDay
-import sn.assurplus.app.core.model.QuoteMember
-import sn.assurplus.app.core.model.Relation
+import sn.assurplus.app.core.model.MemberRelation
 import sn.assurplus.app.designsystem.DS
 import sn.assurplus.app.designsystem.FormRow
 import sn.assurplus.app.designsystem.FormSection
@@ -36,14 +36,17 @@ import sn.assurplus.app.designsystem.Screen
 import sn.assurplus.app.designsystem.SheetContainer
 import java.time.LocalDate
 
-/** Adds a beneficiary to the quote (identity, relation, birth date). Port of the iOS `DependentFormSheet`. */
+/** Adds a spouse or a child to the application (identity, sex, birth date). Port of the iOS `DependentFormSheet`. */
 @Composable
-internal fun DependentFormSheet(onDismiss: () -> Unit, onSave: (QuoteMember) -> Unit) {
+internal fun DependentFormSheet(
+    relation: MemberRelation,
+    onDismiss: () -> Unit,
+    onSave: (firstName: String, lastName: String, birthDate: LocalDay, gender: Gender) -> Unit,
+) {
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
-    var relation by remember { mutableStateOf(Relation.child) }
-    var gender by remember { mutableStateOf(Gender.female) }
-    var birthDate by remember { mutableStateOf(LocalDay.of(LocalDate.now().minusYears(5))) }
+    var gender by remember { mutableStateOf(if (relation == MemberRelation.spouse) Gender.male else Gender.female) }
+    var birthDate by remember { mutableStateOf(LocalDay.of(LocalDate.now().minusYears(if (relation == MemberRelation.spouse) 30L else 5L))) }
     var showDatePicker by remember { mutableStateOf(false) }
     val canSave = firstName.trim().isNotEmpty() && lastName.trim().isNotEmpty()
 
@@ -51,26 +54,24 @@ internal fun DependentFormSheet(onDismiss: () -> Unit, onSave: (QuoteMember) -> 
         Box(Modifier.fillMaxSize()) {
             SheetContainer(onDismiss = onDismiss) {
                 Screen(
-                    t("Ajouter un ayant droit"),
+                    if (relation == MemberRelation.spouse) t("Ajouter mon conjoint") else t("Ajouter un enfant"),
                     largeTitle = false,
                     leading = { GlassTextButton(t("Annuler"), onDismiss, tint = DS.Palette.accent) },
                     actions = {
                         GlassTextButton(
                             t("Ajouter"),
                             {
-                                onSave(QuoteMember(firstName.trim(), lastName.trim(), relation, birthDate, gender))
+                                onSave(firstName.trim(), lastName.trim(), birthDate, gender)
                                 onDismiss()
                             },
-                            enabled = canSave, tint = DS.Palette.accent,
+                            enabled = canSave, tint = DS.Palette.accent, tag = "member.save",
                         )
                     },
                 ) {
                     FormSection {
-                        FormRow(t("Lien"), divider = false, trailing = {
-                            MenuPicker(Relation.entries, relation, { it.label }, { relation = it })
-                        })
-                        FormTextRow(firstName, { firstName = it }, t("Prénom"))
-                        FormTextRow(lastName, { lastName = it }, t("Nom"))
+                        FormRow(t("Lien"), divider = false, value = relation.label)
+                        FormTextRow(firstName, { firstName = it }, t("Prénom"), "member.firstName")
+                        FormTextRow(lastName, { lastName = it }, t("Nom"), "member.lastName")
                         FormRow(t("Sexe"), trailing = {
                             MenuPicker(Gender.entries, gender, { it.label }, { gender = it })
                         })
@@ -89,7 +90,7 @@ internal fun DependentFormSheet(onDismiss: () -> Unit, onSave: (QuoteMember) -> 
 
 /** A `TextField` row inside a form section (placeholder = label, as in an iOS `Form`). */
 @Composable
-private fun FormTextRow(value: String, onValueChange: (String) -> Unit, placeholder: String) {
+private fun FormTextRow(value: String, onValueChange: (String) -> Unit, placeholder: String, tag: String) {
     Column(Modifier.fillMaxWidth()) {
         Hairline(Modifier.padding(horizontal = DS.Spacing.l))
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = DS.Spacing.l), verticalAlignment = Alignment.CenterVertically) {
@@ -99,7 +100,7 @@ private fun FormTextRow(value: String, onValueChange: (String) -> Unit, placehol
                 singleLine = true,
                 textStyle = DS.Typography.body.copy(color = DS.Palette.textPrimary),
                 cursorBrush = SolidColor(DS.Palette.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag(tag),
                 decorationBox = { inner ->
                     Box {
                         if (value.isEmpty()) {

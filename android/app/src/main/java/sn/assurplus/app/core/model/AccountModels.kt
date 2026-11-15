@@ -38,6 +38,9 @@ enum class Gender {
             female -> t("Femme")
             male -> t("Homme")
         }
+
+    /** Wire value ("F" / "M"), as used by the questionnaire's `sex` filter. */
+    val code: String get() = if (this == female) "F" else "M"
 }
 
 @Serializable
@@ -109,18 +112,25 @@ data class LoginRequest(
     val verificationToken: String? = null,
 )
 
+/**
+ * `POST auth/register` (DESIGN §5.1): the applicant's account, created at the first step of the online
+ * subscription. No SMS verification: `verificationToken` is accepted and ignored by the server.
+ */
 @Serializable
 data class RegisterRequest(
-    val verificationToken: String,
     val firstName: String,
     val lastName: String,
     val birthDate: LocalDay,
     val gender: Gender,
-    val email: String? = null,
+    val email: String,
+    /** E.164. */
+    val phone: String,
+    /** Commune / quartier. */
     val address: String? = null,
     val city: String? = null,
-    val password: String? = null,
+    val password: String,
     val cguVersion: String,
+    val verificationToken: String? = null,
 )
 
 @Serializable

@@ -201,7 +201,7 @@ data class UploadCreateRequest(
     val fileName: String,
     val mimeType: String,
     val size: Long,
-    /** "claim_document", "vault_document", "dependent_document", "profile_photo". */
+    /** "claim_document", "vault_document", "dependent_document", "profile_photo", "subscription_document". */
     val purpose: String,
 )
 

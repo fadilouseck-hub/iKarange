@@ -1,6 +1,11 @@
 package sn.assurplus.app.core.model
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /** A status sent by the server: a stable `code` for styling and a French `label` for display. */
 @Serializable
@@ -19,8 +24,18 @@ enum class StatusTone { success, warning, danger, info, neutral }
 
 @Serializable
 data class Message(val level: Level, val text: String) {
-    @Serializable
+    /** Unknown levels from a newer server are shown as information. */
+    @Serializable(with = MessageLevelSerializer::class)
     enum class Level { info, warning, error, success }
+}
+
+object MessageLevelSerializer : KSerializer<Message.Level> {
+    override val descriptor = PrimitiveSerialDescriptor("MessageLevel", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: Message.Level) = encoder.encodeString(value.name)
+    override fun deserialize(decoder: Decoder): Message.Level {
+        val raw = decoder.decodeString()
+        return Message.Level.entries.firstOrNull { it.name == raw } ?: Message.Level.info
+    }
 }
 
 @Serializable

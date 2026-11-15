@@ -120,6 +120,11 @@ fun sym(name: String): ImageVector = when (name) {
     "xmark.octagon.fill" -> Icons.Rounded.Dangerous
     "photo" -> Icons.Outlined.Image
     "folder" -> Icons.Outlined.Folder
+    "square" -> Icons.Outlined.CheckBoxOutlineBlank
+    "checkmark.square.fill" -> Icons.Rounded.CheckBox
+    "person.crop.rectangle" -> Icons.Outlined.AccountBox
+    "doc.text.below.ecg" -> Icons.Outlined.MedicalInformation
+    "hourglass" -> Icons.Outlined.HourglassEmpty
     "ellipsis" -> Icons.Rounded.MoreHoriz
     else -> Icons.Outlined.Circle
 }

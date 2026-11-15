@@ -5,10 +5,10 @@ choice below was made so the system works. **Every choice can be changed by staf
 settings) or in one place in the code. Please confirm or correct each point.
 
 ## Missing input
-1. **The 3 barèmes de cotation** (Daouda's e-mail "modèles de Barèmes", 11/11) were not among the files received.
-   Three provisional formulas (Essentiel, Sérénité, Premium) with placeholder prices are in place and labelled
-   "Tarif provisoire". Needed: formula names, guarantees (rates, ceilings), premium per beneficiary (principal,
-   spouse, child) and per age band, fees, coverage rate, territoriality, annual limit.
+1. **The 3 barèmes de cotation** — **resolved**: received on 12/11/2026 ("Grille de cotation Assur+") and loaded
+   from the confidential file `config/subscription/formulas.local.json` (git-ignored; the figures are not in this
+   repository). The three formulas are Aar, Karangue and Tawfex; the import retires the provisional formulas
+   (Essentiel, Sérénité, Premium). How the grid was read is in 21–31 below.
 
 ## Medical matrix (Table des Pathologies)
 2. **"Niveau 3 : majoration limitée à maximum 2 familles de pathologies."** Implemented as: at most 2 pathology
@@ -33,7 +33,7 @@ settings) or in one place in the code. Please confirm or correct each point.
 
 ## Age, documents, waiting periods (Infos complémentaires)
 10. **Age limit 60 at subscription** applied to every beneficiary (principal, spouse, children). Is there a
-    maximum age for children (e.g. 21 or 25)? The provisional price tables stop at 25 for children.
+    maximum age for children (e.g. 21 or 25)? Children are priced up to 25 (see 23).
 11. **25 % surcharge for 56–70**: applied per beneficiary on their own premium.
 12. **Adult = 18 years** for the documents rule (ID for adults, birth certificate or CNI for minors).
 13. **Waiting periods** (6 months lunetterie, 10 months maternité and prothèses, 12 months maladies chroniques):
@@ -58,3 +58,50 @@ settings) or in one place in the code. Please confirm or correct each point.
     by a new one.
 20. **Payments recorded by staff**: cash, transfer and cheque. Should Wave / Orange Money received outside the app
     also be recordable by staff once the merchant accounts exist?
+
+## Barèmes de cotation ("Grille de cotation Assur+", 12/11/2026)
+The figures (premiums, limits, ceilings) are confidential and are not repeated here: see *Barèmes de cotation* in
+the back-office. Each point below says what the system does today.
+
+21. **Price basis.** The main sheet gives a net annual premium per adult and per child; a second sheet ("Feuil1", an
+    older Serenity'Care quote) gives "Famille" / "Célibataire" amounts instead. The system prices **per person**:
+    the principal and the spouse at the adult price, each child at the child price. "Feuil1" is not used. Correct?
+22. **Prime TTC.** Only net premiums are given; taxes and accessory fees are not. Today the applicant pays the net
+    premium plus the formula's fees, which are 0. What tax rate and what fixed fees (accessoires, coût de police)
+    apply, and are they per contract or per person?
+23. **Children's age limit.** Children are priced as children from 0 to 25 years inclusive. An older child has no
+    price, so the application goes to staff review ("Tarif manquant"). Confirm the age limit (see also 10).
+24. **Ceiling periods.** Should ceilings run per contract year instead, and are the interpretations right?
+    - Where the grid says nothing, a ceiling is taken **per calendar year**: the claims module counts consumption
+      per calendar year, not per contract year. (The per-person annual limit, each member's plafond annuel, caps
+      only the prises en charge entered on the provider portal, against the consumption of the current calendar
+      year; those entered in the back-office are not capped on it.)
+    - Stated in the grid: optics every 2 calendar years; formula A hospitalisation per hospitalisation.
+    - Interpretations: formula B hospitalisation treatment ceiling per year; deliveries per event (per delivery);
+      pre/post-natal per year, on its own line ("Suivi pré/post-natal" in both prise-en-charge forms, back-office
+      and provider portal; each kind of delivery also has its own line). A maternité prise en charge without a
+      sub-type (sent by an older client) gets no line: the contract's coverage rate, no ceiling.
+25. **Shared ceilings.** The grid shows one ceiling for several lines. Should the hospitalisation block share one
+    budget?
+    - Consultations généraliste / spécialiste / urgence: one line, so they **share one budget**.
+    - Hospitalisation block: hospitalisation and "petite chirurgie" are two types of care in the claims module, so
+      each has the **full ceiling** (they do not share it).
+26. **Not enforced automatically.** Formula A's maximum number of hospitalisations per year (see the back-office) and
+    the daily room caps (all formulas) are shown in the barème; staff check them when they handle a prise en charge.
+    The claims module has no type of care for room charges: for formula B, room charges entered as "Hospitalisation"
+    count against the treatment ceiling unless staff split them. Should room charges get their own type of care?
+27. **Ambulance.** The claims module has no type of care for ambulance; like the company barèmes ("Autre /
+    Transport"), the line is attached to the type `autre`, with its ceiling **per calendar year**. Every prise en
+    charge of type "Autre" of an online member therefore uses the ambulance rate and ceiling. Is the ceiling per year
+    or per transport, and should other "Autre" care be covered differently?
+28. **Family limit.** Shown in the apps (guarantees list) and in the back-office. Providers and staff get an alert at
+    80 % and at 100 % of the family's consumption over the contract year of the care (each renewal starts a new
+    year), but it **does not cap a prise en charge** automatically. The per-person limit is still each member's
+    plafond annuel (see 24). Should reaching the family limit block further prises en charge?
+29. **Number of dependants.** No maximum in the documents (the bulletin has 1 spouse + 4 children per sheet, more on
+    an extra sheet). Set to 10 per formula, editable in the back-office. Is there a maximum?
+30. **Formula names and territoriality.** The grid's header says "Formule Aar / Karangue / Tawfex" and its tariff
+    rows "Formule A / B / C"; read as A = Aar, B = Karangue, C = Tawfex. The apps show Aar, Karangue, Tawfex.
+    Territoriality is not stated: Sénégal. Confirm both.
+31. **Barème changes and running contracts.** An online contract follows the barème frozen in it at approval: a
+    later change of the barème applies to new contracts and to renewals, not to running ones. Confirm.

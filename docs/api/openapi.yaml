@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ASSUR+ API — insured app surface
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Contract between the ASSUR+ iOS/Android insured apps and the platform back end.
     Kept in sync with `ios/AssurPlus/Core/Networking/AssurAPI.swift`, `android/.../core/network/AssurApi.kt`
@@ -43,6 +43,9 @@ info:
     Application statuses: `draft` → `submitted` → (`info_requested` → `submitted`)* → `approved` → `active`;
     `rejected`; `cancelled` (by the applicant, before approval). `approved` means contract `pending_payment`.
     The legacy test journey (`POST /quotes`, `POST /policies`) answers 410 `app_update_required`.
+
+    0.3.0 (November 2026): the insurer's barèmes (formulas Aar, Karangue, Tawfex) replace the provisional formulas;
+    `Product.familyLimit` added. `Product.guarantees` are unchanged (the per-line claim settings stay on the server).
 
     Web pages outside this API (not under `/api/mobile/v1`, not called by the apps)
     - `GET /assurplus/paiement/{token}` — payment page opened from the approval e-mail: amount, contract number,
@@ -426,7 +429,7 @@ paths:
       summary: Formulas (barèmes de cotation) available for online subscription
       description: >
         Public (no bearer token needed). Ids are `frm_<id>`. `provisional: true` means the insurer's barème has
-        not been entered yet: the apps show "Tarif provisoire".
+        not been entered yet for that formula (placeholder prices): the apps show "Tarif provisoire".
       security: []
       responses:
         '200':
@@ -1521,7 +1524,7 @@ components:
       required: [id, name, guarantees, coverageRates, territorialities, exclusions, waitingPeriods, provisional, prices, feesAmount]
       properties:
         id: { type: string, examples: [frm_2], description: '`frm_<id>`' }
-        name: { type: string, examples: [Essentiel, Sérénité] }
+        name: { type: string, examples: [Aar, Karangue, Tawfex] }
         tagline: { type: [string, 'null'] }
         description: { type: [string, 'null'] }
         premiumFrom: { type: [integer, 'null'] }
@@ -1534,7 +1537,12 @@ components:
         deductibleLabel: { type: [string, 'null'] }
         maxDependents: { type: [integer, 'null'], description: maximum number of dependants (spouse + children) }
         provisional: { type: boolean, description: 'true until staff enter the insurer''s barème — the apps show "Tarif provisoire"' }
-        annualLimit: { type: [integer, 'null'], description: "annual limit per contract, XOF" }
+        annualLimit: { type: [integer, 'null'], description: "annual limit per person (each beneficiary), XOF; null = none" }
+        familyLimit:
+          type: [integer, 'null']
+          description: >
+            Annual limit per family (principal + dependants together), XOF per contract year; null = none.
+            Informative for the apps: providers and staff are alerted from 80 % of it; it does not cap a claim by itself.
         prices:
           type: array
           description: Annual premium per beneficiary type and age band (ages inclusive).

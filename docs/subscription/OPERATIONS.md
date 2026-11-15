@@ -6,7 +6,11 @@ are in [`OPEN-QUESTIONS.md`](OPEN-QUESTIONS.md). The mobile API contract is [`do
 
 > The repository is public. The insurer's per-pathology **rates, levels and exclusions are confidential**: they live
 > only in the database (`sub_matrix`) and in the git-ignored file `legacy/ikarange/config/subscription/matrix.local.json`.
-> Never paste them into a commit, an issue, a fixture, a test, a screenshot or this document.
+> The insurer's **barème figures** (premiums, limits, ceilings, per-line rates) live only in the database
+> (`sub_formulas`, `sub_formula_prices`, `sub_formula_guarantees`) and in the git-ignored file
+> `legacy/ikarange/config/subscription/formulas.local.json`.
+> Never paste either into a commit, a commit message, an issue, a fixture, a test, a screenshot or this document:
+> tests and examples use made-up numbers.
 
 Script names marked "(see dev/)" or "(see database/)" are the intended names; check the folder for the exact file.
 
@@ -61,9 +65,10 @@ Who approves: any user with the `souscriptions` permission (see OPEN-QUESTIONS 1
 
 ### 2.2 Barèmes de cotation (`/baremes-cotation`)
 
-Formulas, price tables, guarantees, the *provisoire* flag, the settings (age rules, waiting periods, insurer
-notification e-mails, S/P brackets, payment-link validity, member-number prefix) and the matrix editor
-(levels/rates/exclusions per questionnaire item, JSON import/export). See §5 to enter the real barèmes.
+Formulas (annual limit per person and per family), price tables, guarantees with their claim settings (type of care,
+rate, ceiling, period), the *provisoire* flag, the settings (age rules, waiting periods, insurer notification
+e-mails, S/P brackets, payment-link validity, member-number prefix) and the matrix editor (levels/rates/exclusions
+per questionnaire item, JSON import/export). See §5 to load or update the barèmes.
 
 ### 2.3 Ajustement annuel (`/ajustement-annuel`)
 
@@ -83,6 +88,28 @@ See §7.
 
 Every attempt is logged in `sub_mail_log` (recipient, subject, event, status, error): check it first when someone
 says they received nothing.
+
+### 2.5 Prises en charge of online members
+
+For a member covered by an online contract (principal or dependant), the barème lookup of a prise en charge
+(back-office and provider portal) uses the contract's benefit schedule first: the rate and the ceiling of the line
+for that type of care are applied automatically, as for a company barème (DESIGN §9). Then:
+
+- **Maternité**: both forms (back-office and provider portal) ask for the sub-type: "Accouchement simple" (the
+  default), "Accouchement multiple", "Accouchement chirurgical" or "Suivi pré/post-natal" (pre/post-natal care).
+  Each has its own line. A maternité prise en charge without a sub-type (sent by an older client) gets no line: the
+  contract's coverage rate, without a ceiling.
+- **Per-person annual limit** (plafond annuel): applied automatically only to prises en charge entered on the
+  provider portal (consumption of the current calendar year); those entered in the back-office are not capped on it.
+- **Family limit**: an alert appears from 80 % and at 100 % of the family's annual limit, counted over the contract
+  year of the care (each renewal starts a new year) ("Plafond annuel de la famille bientôt atteint / atteint"). It
+  does not block anything: staff decide.
+- **Waiting periods**: care inside a waiting period is accepted but flagged ("Dans le délai d'attente : …").
+- **Checked by hand**: the daily room caps, formula A's number of hospitalisations per year, and chronic diseases
+  inside their waiting period. For formula B, room charges entered as "Hospitalisation" count against the treatment
+  ceiling unless staff split them (OPEN-QUESTIONS 26). Ambulance is the type "Autre".
+
+Contracts approved before the schedule existed keep using the formula's coverage rate without per-line ceilings.
 
 ---
 
@@ -104,9 +131,13 @@ Set on the server only. `.env` is never committed and its values are never print
 ### 3.1 Organization data
 
 - On first use for an organization, the server seeds what is missing: the settings (defaults of
-  `config/subscription/defaults.php`), the three provisional formulas (`config/subscription/formulas.provisional.json`)
-  and, for the subscription organization only, the matrix from `config/subscription/matrix.local.json` **if that
-  git-ignored file is present and no matrix exists yet** (§4 step 5). Nothing is overwritten afterwards.
+  `config/subscription/defaults.php`), the formulas when the organization has none — for the subscription
+  organization, from the insurer's barème `config/subscription/formulas.local.json` **if that git-ignored file is
+  present** (§5.1) and passes the importer's validation (an invalid file is logged and nothing is written from it),
+  otherwise (and for any other organization) the three provisional formulas of
+  `config/subscription/formulas.provisional.json` — and, for the subscription organization only, the matrix from
+  `config/subscription/matrix.local.json` **if that git-ignored file is present and no matrix exists yet** (§4
+  step 5). Nothing is overwritten afterwards.
 - The online-subscription company ("Particuliers — souscription en ligne") is created once per organization:
   applicants and their dependants are attached to it.
 - `notifyEmails` (Barèmes de cotation › Paramètres): who receives new applications and activations at the
@@ -141,9 +172,13 @@ stored or printed. Each script backs up the files it replaces and prints the res
    ```
    Uploads the mobile API (including the subscription code and the mailer), the migrations (including
    `database/011_subscription_underwriting.sql`), the public questionnaire `config/subscription/questionnaire.json`
-   and the defaults, the public payment-link pages, then runs `php database/install_mobile_api.php` (additive:
-   `CREATE TABLE IF NOT EXISTS` only; existing tables are never altered) and smoke-tests the API. Check that the
-   script's upload list contains every new file (see dev/).
+   and the defaults, the public payment-link pages, the importers (`database/import_subscription_matrix.php`,
+   `database/import_subscription_formulas.php`), then runs `php database/install_mobile_api.php` and smoke-tests
+   the API. The installer is additive: `CREATE TABLE IF NOT EXISTS` from the SQL files, then
+   `SubscriptionSetup::upgradeSchema()` adds the 5 barème columns to `sub_formulas` (`family_limit`) and
+   `sub_formula_guarantees` (`type_acte`, `rate`, `ceiling`, `ceiling_period`) when they are missing and prints
+   which ones it added. No other table is altered and nothing is dropped. Check that the script's upload list
+   contains every new file (see dev/).
 3. **Back-office pages** (Souscriptions, Barèmes de cotation, Ajustement annuel, the link from Applications mobiles):
    ```bash
    dev/deploy-website.sh user@host [remote_site_root]
@@ -163,33 +198,102 @@ stored or printed. Each script backs up the files it replaces and prints the res
    - alternative: the JSON import of the matrix editor in Barèmes de cotation (same file).
    Without an active matrix nothing breaks: no surcharge is computed, every application goes to review and the
    estimate says "Tarification par l'assureur".
-6. **Check**: `GET {APP_URL}/api/mobile/v1/products` and `GET {APP_URL}/api/mobile/v1/subscription/questionnaire`
-   answer 200 without a token; the back-office shows Souscriptions and Barèmes de cotation (with the *provisoire*
-   banner until §5 is done); with `MAIL_TRANSPORT=mail`, submit a synthetic test application and check
+6. **Confidential barème** — same rule, the file is never committed and never uploaded by the deploy scripts:
+   copy `legacy/ikarange/config/subscription/formulas.local.json` to `config/subscription/` on the server, run
+   `php database/import_subscription_formulas.php --dry-run` then `php database/import_subscription_formulas.php`,
+   and check that `{APP_URL}/config/subscription/formulas.local.json` answers 404 (§5.1).
+   Without it the provisional formulas stay in place ("Tarif provisoire").
+7. **Check**: `GET {APP_URL}/api/mobile/v1/products` and `GET {APP_URL}/api/mobile/v1/subscription/questionnaire`
+   answer 200 without a token; `products` lists Aar, Karangue and Tawfex with `provisional: false` once step 6 is
+   done; the back-office shows Souscriptions and Barèmes de cotation (with the *provisoire* banner while a
+   provisional formula is active); with `MAIL_TRANSPORT=mail`, submit a synthetic test application and check
    `sub_mail_log`.
 
 Never run `database/run_seed.php` (demo data) on production.
 
 ---
 
-## 5. Entering the real barèmes
+## 5. Loading and updating the barèmes
 
-Until the insurer's three barèmes de cotation arrive, three **provisional** formulas (Essentiel, Sérénité, Premium,
-placeholder prices from `config/subscription/formulas.provisional.json`) are in place: the apps show "Tarif provisoire"
-and the back-office shows a banner. What is needed from the insurer is listed in OPEN-QUESTIONS 1.
+The insurer's barèmes ("Grille de cotation Assur+", received 12/11/2026: formulas Aar, Karangue and Tawfex) are in
+the git-ignored file `legacy/ikarange/config/subscription/formulas.local.json` (format: DESIGN §3.1). Its figures
+never go into the repository — not in a commit, a commit message, a test, a fixture, an issue, a screenshot or this
+document. Without it, three **provisional** formulas (Essentiel, Sérénité, Premium, placeholder prices from
+`config/subscription/formulas.provisional.json`) are in place: the apps show "Tarif provisoire" and the back-office
+shows a banner. How the grid was read (price per person, periods, shared ceilings, family limit…) is listed in
+OPEN-QUESTIONS 21–31.
 
-In Barèmes de cotation, for each formula:
+### 5.1 Import or update from the file
 
-1. name, tagline/description, coverage rate, territoriality, annual limit, fees, maximum number of dependants;
-2. guarantees: label, rate label, limit label (as printed on the barème);
+The deploy scripts never upload this file. The owner (or the person the owner assigns), with the owner's approval
+for production:
+
+1. copy the file to the server, next to the other configuration (outside the public web root):
+   ```bash
+   scp legacy/ikarange/config/subscription/formulas.local.json user@host:<site root>/config/subscription/
+   ```
+2. on the server, from the site root, validate without writing any formula:
+   ```bash
+   php database/import_subscription_formulas.php --dry-run
+   ```
+   Usage: `php database/import_subscription_formulas.php [path] [--org=ID] [--dry-run]`; `path` defaults to
+   `config/subscription/formulas.local.json`, `--org` to `SUBSCRIPTION_ORG_ID` (else the organization with slug
+   `assurplus`, else the first active one). The script validates the whole file first, without any database
+   access: when a formula is invalid, nothing is written and the message names the formula. `--dry-run` stops
+   there (no connection, no column added). Exit code 1 on any error.
+3. import:
+   ```bash
+   php database/import_subscription_formulas.php
+   ```
+   After the same validation, the script adds the missing barème columns (`SubscriptionSetup::upgradeSchema()`,
+   §4 step 2), then imports. Formulas are matched by `code` within the organization: created, or updated with their
+   prices and guarantees replaced; a field left out of the file goes back to its default, as for a new formula, so
+   an update gives the same result as a fresh import. The organization's other provisional formulas are retired
+   (deleted, or deactivated when an application refers to them); other non-provisional formulas are left as they
+   are. The script prints, per formula, the code, the name and counts (price rows, guarantee lines, claim lines),
+   then the created / updated / retired / kept summary. It never prints an amount, a rate or a ceiling, so its
+   output can be pasted into a report.
+   Running it again with the same file is safe (the formulas are updated in place).
+4. check that `{APP_URL}/config/subscription/formulas.local.json` answers **404**, not the file (the root
+   `.htaccess` rewrites every request into `/public`, where no such file exists). Then delete the copied file from the server, or
+   keep it only in that git-ignored location.
+5. check `GET {APP_URL}/api/mobile/v1/products`: the three formulas with `provisional: false`.
+
+If the file is already on the server when the subscription is first used and the organization has no formula yet,
+the server seeds from it by itself; the script is for every later update.
+
+### 5.2 Edit in the back-office
+
+*Barèmes de cotation › Formules*, for each formula:
+
+1. name, tagline/description, coverage rate, territoriality, annual limit per person ("Plafond annuel par
+   personne") and per family ("Plafond annuel par famille"; empty = none for both), fees, maximum number of
+   dependants;
+2. guarantees: label, rate label, limit label (as printed on the barème) and, for lines that apply to claims:
+   "Type d'acte" ("—" = display only), "Taux %" (empty = the formula's rate), "Plafond (F CFA)" (empty = frais
+   réels) and "Période" (par événement / par an / tous les 2 ans civils). The type of care links the line to the
+   prises en charge of online members: its rate and ceiling are then applied automatically (DESIGN §9). Each type
+   of care can be used once per formula. For maternité, give each sub-type its own line ("Accouchement simple",
+   "Accouchement multiple", "Accouchement chirurgical", "Suivi pré/post-natal"): "Maternité (sans sous-type)" only
+   applies to maternité prises en charge without a sub-type, or whose sub-type has no line;
 3. price table: one row per beneficiary type (`principal`, `spouse`, `child`) and age band (`age_min`..`age_max`,
    inclusive), with the **annual** amount in FCFA. Cover every age that can subscribe (0 to 60) and renew (up to 70)
    for each beneficiary type: a beneficiary without a matching row sends the application to review ("Tarif manquant");
 4. untick **provisoire** — the apps stop showing "Tarif provisoire" and the banner disappears.
 
-Effect on applications: a draft is re-estimated with the new prices the next time it is saved, and staff see the
-current prices when they review; an approved application keeps the premium that was approved (it is the contract
-premium). Make sure no provisional formula that the insurer does not offer stays available to new applicants.
+Back-office edits are stored in the database only: the file is not rewritten. A later import of the file replaces
+the formulas it contains (fields, prices and guarantees; a field left out of the file goes back to its default), so
+report the same change in the local file (and keep it out of git) before importing again.
+
+### 5.3 Effect on applications and contracts
+
+- A draft is re-estimated with the new prices the next time it is saved; staff see the current prices when they
+  review.
+- An approved application keeps the premium that was approved (it is the contract premium).
+- A contract keeps the barème frozen in it at approval (rates, ceilings, per-person and family limits): a change
+  applies to new contracts and renewals, not to running ones (OPEN-QUESTIONS 31).
+- Make sure no formula that the insurer does not offer stays available to new applicants (the import retires the
+  provisional ones; deactivate any other in the back-office).
 
 ---
 
@@ -240,10 +344,18 @@ Local only, on the local MySQL copy, with synthetic data. Never point these tool
 1. **Server**: `dev/serve.sh` — PHP built-in server on `http://localhost:8080` with the local database settings,
    `APP_URL=http://localhost:8080/` and a development `MOBILE_SECRET`. `MAIL_TRANSPORT` is unset, so e-mails are
    written to `legacy/ikarange/storage/mail/*.eml` instead of being sent: open them to check content and links.
-2. **Tables**: run `php legacy/ikarange/database/install_mobile_api.php` once with the same database variables as
-   `dev/serve.sh` (it creates the missing tables only).
+2. **Tables and seeding**: run `php legacy/ikarange/database/install_mobile_api.php` once with the same database
+   variables as `dev/serve.sh`. It creates the missing tables, adds the missing barème columns and seeds what the
+   subscription organization lacks: the settings, the formulas (from `formulas.local.json` when present, else the
+   provisional ones) and the matrix (from `matrix.local.json` when present); it also adds the missing router hooks
+   (and `MOBILE_SECRET` to `.env` when missing). Existing data is not modified.
 3. **Matrix** (optional): `php legacy/ikarange/database/import_subscription_matrix.php` (see database/) imports the
    local git-ignored `matrix.local.json`. Without it, every application goes to review — also worth testing.
+   **Barèmes** (optional): `php legacy/ikarange/database/import_subscription_formulas.php --dry-run`, then without
+   `--dry-run` and with the same database variables as `dev/serve.sh` (otherwise it uses those of `.env`), imports
+   the local git-ignored `formulas.local.json` (and retires the local provisional formulas).
+   Needed only when the organization already had formulas (otherwise step 2 seeded them from the file), or after
+   the file changed. Automated tests use made-up formulas and numbers only, never the values of that file.
 4. **End-to-end API test**: `dev/test-subscription-flow.*` (see dev/; its header lists what it covers) — intended to
    register a synthetic applicant, save an application, upload documents, submit, approve it as staff, pay on the test
    page and check the activation (member numbers, card per beneficiary, invoice, e-mails in `storage/mail`).

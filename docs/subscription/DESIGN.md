@@ -4,16 +4,23 @@ Status: implemented November 2026. Source of the business rules:
 - the bulletin d'adhésion / questionnaire médical (PDF, "Questionnaire médical");
 - the "Table des Pathologies" (Fatou) — levels, surcharge rates and exclusions per pathology;
 - "Infos complémentaires" — annual S/P adjustment, documents per beneficiary, waiting periods, age rules;
-- the procedure Daouda Diagne described (Nov 2026).
+- the procedure Daouda Diagne described (Nov 2026);
+- the "Grille de cotation Assur+" (received 12/11/2026) — the three formulas, their premiums, limits and benefit
+  schedules (§3).
 
 This file is **the contract** between the server (`legacy/ikarange`), the back-office, the iOS app and the Android app.
 Field names, ids, statuses and endpoints below are normative. `docs/api/openapi.yaml` mirrors the mobile part.
 
 > The repository is public. The insurer's per-pathology **rates, levels and exclusions are confidential**: they are
 > never committed. They live in the database (`sub_matrix`), imported from a git-ignored file
-> `legacy/ikarange/config/subscription/matrix.local.json` or edited in the back-office. The committed
-> `config/subscription/questionnaire.json` only holds the public questionnaire (the bulletin's wording).
-> App mock fixtures use **sample** rates.
+> `legacy/ikarange/config/subscription/matrix.local.json` or edited in the back-office. The insurer's **barème
+> figures** (premiums, limits, ceilings, per-line rates) are not committed either: they live in the database
+> (`sub_formulas`, `sub_formula_prices`, `sub_formula_guarantees`), imported from the git-ignored file
+> `legacy/ikarange/config/subscription/formulas.local.json` or edited in the back-office. (The apps receive the
+> published prices and guarantee labels through `GET products`; the source document stays out of the repository.)
+> The committed `config/subscription/questionnaire.json` only holds the public questionnaire (the bulletin's wording)
+> and `config/subscription/formulas.provisional.json` only placeholder formulas.
+> App mock fixtures and tests use **sample** rates, prices and ceilings.
 
 ---
 
@@ -87,14 +94,112 @@ Interpretations to confirm with the insurer are listed in `docs/subscription/OPE
 
 ## 3. Pricing (barèmes de cotation)
 
-Formulas (`sub_formulas`) per organization, each with a coverage rate, territorialities, annual limit, fees,
-max dependants, guarantees (`sub_formula_guarantees`: label, rate label, limit label) and a price table
-(`sub_formula_prices`: beneficiary `principal|spouse|child`, `age_min`..`age_max` inclusive, annual `amount` XOF).
+Formulas (`sub_formulas`) per organization, each with a coverage rate, territorialities, an annual limit per person
+(`annual_limit`), an annual limit per family (`family_limit`), fees, max dependants, guarantees
+(`sub_formula_guarantees`, §3.2) and a price table (`sub_formula_prices`: beneficiary `principal|spouse|child`,
+`age_min`..`age_max` inclusive, annual `amount` XOF).
 A beneficiary without a matching price row → `needsReview` ("Tarif manquant").
 
-The three insurer barèmes had not been received when this was built: three **provisional** formulas
-(`provisional = 1`: Essentiel, Sérénité, Premium) are seeded; the apps show "Tarif provisoire" and the back-office
-shows a banner until staff enter the real barèmes (page *Barèmes de cotation*) and clear "provisoire".
+### 3.1 The insurer's barèmes
+
+The "Grille de cotation Assur+" was received on 12/11/2026. It defines three formulas:
+
+| Code | Name in the apps | In the grid | Coverage rate |
+|---|---|---|---|
+| `aar` | Aar | Formule A | 80 % |
+| `karangue` | Karangue | Formule B | 90 % (some lines have their own rate, §3.2) |
+| `tawfex` | Tawfex | Formule C | 100 % |
+
+For each formula the grid gives an annual limit per person and per family, a net annual premium per adult and per
+child, and a benefit schedule: one line per type of care with a reimbursement rate and a ceiling (an amount, or
+"frais réels" = no ceiling). Some ceilings are per event (per hospitalisation, per delivery), optics every 2 calendar
+years; where the grid gives no period, the ceiling is taken per calendar year (OPEN-QUESTIONS 24).
+
+Loading:
+- `legacy/ikarange/config/subscription/formulas.local.json` (git-ignored by `config/subscription/*.local.json`,
+  never committed): a JSON array of formulas in the format of `formulas.provisional.json` plus `familyLimit`, the
+  four schedule keys of each guarantee (§3.2) and an informative `source` string per formula (ignored by the
+  catalog, printed by the importer).
+- `php database/import_subscription_formulas.php [path] [--org=ID] [--dry-run]` (`SubscriptionCatalog::importFile`):
+  first validates the whole file without any database access (`SubscriptionCatalog::readFile` +
+  `validateImport`: a non-empty list, every formula valid with at least one price row, codes unique after
+  normalization to lower case; errors name the formula, "Formule 2 (karangue) : …"). `--dry-run` stops there: it
+  never connects, adds no column and writes no formula. A real run then connects, runs
+  `SubscriptionSetup::upgradeSchema()` (§4), upserts the formulas by `code` (prices and guarantees replaced; a key
+  left out of the file takes its default, so an update gives the same formula as a fresh import; `sortOrder` from
+  the file, else the position) and retires the organization's other **provisional** formulas
+  (deleted, or deactivated when an application refers to them; one already deactivated by an earlier import is
+  listed as retired again). Non-provisional formulas that are not in the file are kept. Each formula is saved in its
+  own transaction: since everything is validated first, only a database error mid-way can leave an import half
+  done, and running it again completes it. It prints counts (price rows, guarantee lines, claim lines) and the
+  created / updated / retired / kept summary, never an amount, a rate or a ceiling.
+- First use of the subscription organization (`SubscriptionSetup::ensure`, organization = `resolveOrgId`): when the
+  file is present and the organization has no formula yet, it is seeded from that file instead of the provisional one,
+  after the importer's validation (`validateImport`): when the file is invalid nothing is written from it, the error
+  is logged and the provisional formulas are seeded.
+- Staff edit everything afterwards in *Barèmes de cotation* (§7), without a new app build.
+
+Without the file (another organization, or a server where it was not uploaded) the three **provisional** formulas
+(`provisional = 1`: Essentiel, Sérénité, Premium, placeholder prices of `config/subscription/formulas.provisional.json`)
+are seeded as before; the apps show "Tarif provisoire" and the back-office shows a banner until real barèmes are
+entered and "provisoire" is cleared.
+
+How the grid is read (each point is listed in `OPEN-QUESTIONS.md` for the insurer to confirm):
+- **Prices per person**: the principal and the spouse at the adult price (rows `principal` and `spouse`, adult ages up
+  to the renewal age 70), each child at the child price (row `child`, ages 0 to 25 inclusive; an older child has no
+  price → review). The +25 % from 56 to 70 is the engine's age rule (§2), not a separate row.
+- **Net premiums only**: the grid gives no tax rate and no accessory fees, so `feesAmount` is 0 and the applicant
+  pays the net premium.
+- **Dependants**: no maximum in the documents → `maxDependents` 10 (editable).
+- **Territoriality**: not stated → Sénégal (`SN`).
+
+### 3.2 Benefit schedule (guarantee lines)
+
+Every guarantee line keeps its display fields — `code`, `label`, `rateLabel`, `limitLabel`, `description`, as printed
+on the barème — and, when it applies to claims, four schedule fields:
+
+| Field | Column | Meaning |
+|---|---|---|
+| `typeActe` | `type_acte` | type of care of the claims module this line applies to; `null` = display-only line |
+| `rate` | `rate` | reimbursement %, 0–100; `null` = the formula's coverage rate |
+| `ceiling` | `ceiling` | XOF; `null` = frais réels (no ceiling) |
+| `ceilingPeriod` | `ceiling_period` | `par_evenement` \| `par_an` \| `par_2_ans` (two calendar years); required when there is a ceiling, `null` otherwise |
+
+`typeActe` ∈ `consultation`, `analyse`, `pharmacie`, `hospitalisation`, `imagerie`, `dentaire`, `chirurgie`,
+`optique`, `maternite`, `maternite_simple`, `maternite_multiple`, `maternite_chirurgicale`, `maternite_suivi`,
+`autre` (`SubscriptionCatalog::TYPE_ACTES`: the `prises_en_charge.type_acte` values plus the maternité
+`sous_type_acte` values), at most once per formula. The periods are those of the legacy `baremes.periode_plafond`
+(`SubscriptionCatalog::CEILING_PERIODS`). When `typeActe` is null, `rate`, `ceiling` and `ceilingPeriod` are stored
+null. Validation messages are in French ("Garantie : type d'acte inconnu.", "Garantie : taux entre 0 et 100.",
+"Garantie : période du plafond requise (par événement, par an ou tous les 2 ans).", …).
+
+As loaded from the grid, each formula has claim lines for hospitalisation, chirurgie (petite chirurgie), pré/post-natal
+care (`maternite_suivi`), the three kinds of delivery (`maternite_simple`, `maternite_multiple`,
+`maternite_chirurgicale`), consultation (généraliste, spécialiste and urgence share one line, hence one budget),
+pharmacie, imagerie, analyse, optique, dentaire and ambulance (`autre`, as the company barèmes' "Autre / Transport"),
+plus display-only lines (annual limit reminder, daily room caps). The room caps are checked by staff (§9.2).
+
+Maternité care is entered with its sub-type in the back-office prise-en-charge form, and on the provider portal for
+members with an online contract (company-plan members keep the former form, without sub-type):
+"Accouchement simple" (the default), "Accouchement multiple", "Accouchement chirurgical" or "Suivi pré/post-natal";
+each has its own line. The generic `maternite` type ("Maternité (sans sous-type)" in the back-office) stays valid:
+such a line applies to maternité prises en charge without a sub-type, or whose sub-type has no line of its own. The
+grid has none, so a maternité prise en charge without a sub-type (sent by an older client) gets no line: the
+contract's coverage rate, no ceiling (§9.1).
+
+The public `Product.guarantees` (§5.2) keep only the display fields; the schedule fields are used by the claims
+module (§9) and the back-office.
+
+### 3.3 Contracts and barème changes
+
+At approval the contract snapshot (`mobile_policies.snapshot.formula`) records the formula as approved: coverage
+rate, `annualLimit`, `familyLimit`, fees and the guarantee lines with their schedule fields. Claims of that contract
+use the snapshot (§9): a later barème change applies to new applications and to renewals, not to running contracts.
+A draft is re-estimated with the current prices the next time it is saved; an approved application keeps its
+approved premium. Contracts approved before the schedule existed have no schedule lines: their claims use the
+coverage rate, as before.
+
+### 3.4 Settings
 
 Settings (`sub_settings`, per organization, defaults in `config/subscription/defaults.php`):
 `ageRules` {maxSubscriptionAge 60, maxRenewalAge 70, surchargeFromAge 56, surchargeToAge 70, surchargeRate 25},
@@ -111,7 +216,7 @@ All tables carry `org_id` where relevant and are scoped by organization in every
 
 | Table | Purpose |
 |---|---|
-| `sub_formulas`, `sub_formula_prices`, `sub_formula_guarantees` | barèmes de cotation |
+| `sub_formulas`, `sub_formula_prices`, `sub_formula_guarantees` | barèmes de cotation (§3) |
 | `sub_settings` (org_id, setting, value JSON) | rules above |
 | `sub_matrix` (org_id, version, data JSON, is_active, source, created_by) | confidential matrix (rates) |
 | `sub_applications` | one application (`DEM-YYYY-NNNNN`): applicant `adherent_id`, status, formula, `data` JSON (members, general), `estimate` JSON, `assessment` JSON (staff view), `decision` JSON, `ai_review` JSON, `message`, versions, timestamps, `policy_id` |
@@ -123,7 +228,24 @@ All tables carry `org_id` where relevant and are scoped by organization in every
 | `sub_mail_log` | every e-mail attempted (recipient, subject, event, status, error) |
 | `sub_adjustments` | annual S/P adjustment decisions |
 | `adherent_contacts` (adherent_id PK, email, address, city) | e-mail/address for members (no ALTER on `adherents`) |
-| `adherent_links` (dependent_id PK, principal_id, relation) | dependant → principal |
+| `adherent_links` (dependent_id PK, principal_id, relation, policy_id) | dependant → principal (and the contract) |
+
+Columns added for the insurer's barèmes (November 2026):
+
+| Column | Type | Meaning |
+|---|---|---|
+| `sub_formulas.family_limit` (after `annual_limit`) | `int NULL` | XOF per family (principal + dependants) per contract year; NULL = none |
+| `sub_formula_guarantees.type_acte` (after `limit_label`) | `varchar(50) NULL` | `prises_en_charge` type_acte or sous_type_acte the line applies to; NULL = display only |
+| `sub_formula_guarantees.rate` | `int NULL` | reimbursement %; NULL = coverage rate of the formula |
+| `sub_formula_guarantees.ceiling` | `int NULL` | XOF; NULL = frais réels (no ceiling) |
+| `sub_formula_guarantees.ceiling_period` | `varchar(20) NULL` | `par_evenement` \| `par_an` \| `par_2_ans`; NULL when `ceiling` is NULL |
+
+They are in the CREATE TABLE statements of migration 011 (fresh installs). The installer still accepts only
+`CREATE TABLE IF NOT EXISTS` statements from SQL files; installs that already ran 011 get the columns from
+`SubscriptionSetup::upgradeSchema(PDO)`, which `database/install_mobile_api.php` runs right after the migrations (and
+`import_subscription_formulas.php` before importing): for each of these 5 columns, `SHOW COLUMNS FROM <table> LIKE
+'<column>'` then `ALTER TABLE … ADD COLUMN` when it is missing (MySQL and MariaDB). It touches nothing else, skips a
+table that does not exist and returns the list of `table.column` added.
 
 Existing tables reused: `adherents` (applicant at registration; dependants at activation), `entreprises`
 (one company per organization "Particuliers — souscription en ligne"), `mobile_online_subscribers`,
@@ -155,8 +277,11 @@ Errors: 409 `email_taken`; 422 `invalid_request` with `fields` (`email`, `phone`
 ### 5.2 `GET products` (public) → `Product[]`
 Existing `Product` fields kept (`id`, `name`, `tagline`, `description`, `premiumFrom`, `highlight`, `guarantees`,
 `coverageRates` (one value), `territorialities`, `exclusions`, `waitingPeriods` (strings), `deductibleLabel`,
-`maxDependents`) plus: `provisional: Bool`, `annualLimit: Int?`, `prices: [{beneficiary, ageMin, ageMax, amount}]`,
-`feesAmount: Int`. Ids are `frm_<id>`.
+`maxDependents`) plus: `provisional: Bool`, `annualLimit: Int?` (XOF per person per contract year),
+`familyLimit: Int?` (XOF per family — principal + dependants — per contract year; `null` = none),
+`prices: [{beneficiary, ageMin, ageMax, amount}]`, `feesAmount: Int`. Ids are `frm_<id>`.
+`guarantees` items are exactly `{code, label, rateLabel, limitLabel, description}`: the schedule fields of §3.2
+(`typeActe`, `rate`, `ceiling`, `ceilingPeriod`) are not sent to the apps.
 
 ### 5.3 `GET subscription/questionnaire` (public) → `SubscriptionQuestionnaire`
 ```json
@@ -313,8 +438,10 @@ Every attempt is logged in `sub_mail_log`. Events:
   decision editor (accept/refuse member, family levels 1–4, extra rate, exclusions) with live premium
   (`POST /api/souscriptions/{id}/preview`); actions approve / request info / reject; after approval: re-send the
   payment link, record a manual payment (cash/transfer), download invoice/contract.
-- **Barèmes de cotation** (`/baremes-cotation`, permission `souscriptions`): formulas, price tables, guarantees,
-  provisional flag; settings (age rules, waiting periods, notification e-mails, S/P brackets); matrix editor
+- **Barèmes de cotation** (`/baremes-cotation`, permission `souscriptions`): formulas (annual limit per person and
+  per family — "Plafond annuel par famille", empty = none), price tables, guarantees with their schedule columns
+  ("Type d'acte" — "—" = display only —, "Taux %" — empty = rate of the formula —, "Plafond (F CFA)" — empty = frais
+  réels —, "Période": par événement / par an / tous les 2 ans civils), provisional flag; settings (age rules, waiting periods, notification e-mails, S/P brackets); matrix editor
   (rates/levels/exclusions per item, import/export JSON).
 - **Ajustement annuel** (`/ajustement-annuel`, permission `souscriptions`): over a 12-month period, premiums
   collected vs claims of online contracts → S/P ratio → bracket → proposed majoration (or "révision tarifaire");
@@ -331,9 +458,69 @@ consistency note for staff (`ai_review`). It never decides. Off by default; the 
 
 ---
 
-## 9. Waiting periods
+## 9. Claims of online members (waiting periods, benefit schedule, family limit)
+
+Online contracts only. Company-plan members are unchanged: their prises en charge use their company's barème
+(`baremes`) exactly as before. `SubscriptionCoverage` (`src/core/Subscription/Coverage.php`) reads the active online
+contract of a member (principal or dependant) from its snapshot (§3.3): `forMember()` returns, besides the contract
+and its waiting periods, `annualLimit`, `familyLimit`, `schedule` (the snapshot's guarantee lines that have a
+`typeActe`: `{typeActe, label, rate, ceiling, ceilingPeriod}`, `rate` = the contract coverage rate when the line has
+none; `[]` for contracts approved before the schedule existed) and `memberIds` (the principal and the dependants
+linked to the contract in `adherent_links`).
+
+### 9.1 Rate and ceiling of a prise en charge
+
+`lookupBareme()` (`src/bootstrap.php`) — used by `pec/create`, `pec/update`, `tiers-payant/pec` and `baremes/lookup`
+— looks, in this order:
+1. **the member's online contract**: the schedule line for the `sous_type_acte` when there is one, else for the
+   `type_acte` (`SubscriptionCoverage::baremeFor`), returned in the shape of a `baremes` row
+   (`taux_couverture`, `plafond_acte`, `periode_plafond`, `plafond_par: beneficiaire`, `source: contrat_en_ligne`);
+   any error is logged and the lookup goes on as if there were no contract;
+2. **the company's barème** (`baremes`), as before;
+3. **no line**: the contract's coverage rate without a ceiling (provider portal; in the back-office, the rate
+   pre-filled from `baremes/lookup`), or the company's rate for company-plan members, as before.
+
+A sub-type must belong to its type: `pec/create`, `pec/update` and `tiers-payant/pec` keep `sous_type_acte` only when
+`type_acte` is `maternite` and the sub-type is `maternite_simple`, `maternite_multiple`, `maternite_chirurgicale` or
+`maternite_suivi` (any other is dropped), and `baremeFor` ignores a sub-type that does not start with `<type_acte>_`.
+
+The existing code then applies the line's rate and ceiling unchanged: `par_evenement` caps the prise en charge
+itself; `par_an` and `par_2_ans` cap the sum of `part_ipm` of the beneficiary's approved / invoiced / paid prises en
+charge of the same type of care (its sub-type when it has one) over the **calendar year** of the care (`par_an`) or
+that calendar year and the previous one (`par_2_ans`) — per calendar year like the legacy claims module, not per
+contract year. Ceilings are per beneficiary. `pec/update` leaves the prise en charge being edited out of that sum
+(`calculerConsommationActe(…, $excludePecId)`), so saving an approved one again no longer lowers its own part (this
+also fixes company barèmes).
+`baremes/lookup` adds `contrat_en_ligne` (bool) and `source` (`contrat_en_ligne` | `entreprise`) to its answer; it
+reads the online contract only for a member of the caller's organization.
+The member portal (`portail-adherent/baremes`) lists the contract's schedule lines, with consumed / available
+amounts, when the company has no barème rows.
+
+### 9.2 Annual limits
+
+- **Per person**: the formula's `annualLimit` becomes each member's `adherents.plafond_annuel` at activation. The
+  existing code caps the prises en charge entered on the provider portal (`tiers-payant/pec`) on it, against the
+  consumption of the current calendar year; prises en charge entered in the back-office are not capped on it.
+- **Per family**: `familyLimit` covers the principal and the dependants together, per **contract year**.
+  `SubscriptionCoverage::familyConsumption(PDO, cover, date)` sums `part_ipm` of the approved / invoiced / paid
+  prises en charge of `memberIds` with `date_soins` in the contract year that contains `date` (default today): from
+  the start date plus N years (the last anniversary not after `date`) to the day before the next one, so each
+  renewal starts a new year; 0 without a start date. `familyLimitFlag(PDO, cover, date)` returns
+  "Plafond annuel de la famille bientôt atteint : reste … sur …" from 80 % and
+  "Plafond annuel de la famille atteint : … consommés sur …" from 100 % (`null` below 80 %, without a family limit
+  or without a start date). The flag is added to the alerts of `baremes/lookup` (contract year of the date of care)
+  and of the provider eligibility screen (contract year of today). It **does not cap or refuse** a prise en charge:
+  staff decide.
+- **Display-only lines** (daily room caps) and formula A's number of hospitalisations per year are not enforced
+  automatically: staff check them. Room charges have no type of care of their own: for formula B, room charges
+  entered as "Hospitalisation" count against the treatment ceiling unless staff split them (OPEN-QUESTIONS 26).
+
+### 9.3 Waiting periods
 
 The contract stores, for each waiting period, its end date (start date + months). The policy detail, the
 contract PDF and the card show them. Mobile claims of type `optique` or `maternite` (and `dentaire` with
 "prothèse" in the description) during the period are accepted but flagged for staff
 ("Dans le délai d'attente : …"); the provider eligibility screen shows the same warning.
+
+The readings behind §9.1 and §9.2 (periods where the grid says nothing, shared ceilings, family limit as an alert)
+are listed in `OPEN-QUESTIONS.md`.

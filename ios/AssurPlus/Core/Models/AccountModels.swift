@@ -99,17 +99,21 @@ struct LoginRequest: Codable, Sendable {
     var verificationToken: String?
 }
 
+/// `POST /auth/register` (public): creates an applicant account (no SMS verification; the login is the e-mail).
 struct RegisterRequest: Codable, Sendable {
-    var verificationToken: String
     var firstName: String
     var lastName: String
     var birthDate: LocalDay
     var gender: Gender
-    var email: String?
+    var email: String
+    /// E.164 phone number.
+    var phone: String
     var address: String?
     var city: String?
-    var password: String?
+    var password: String
     var cguVersion: String
+    /// Accepted and ignored by the server (older OTP-based clients).
+    var verificationToken: String?
 }
 
 struct PasswordResetRequest: Codable, Sendable {

@@ -1,97 +1,213 @@
 import Foundation
 import Observation
 
-/// Onboarding / subscription in 8 steps (CDC §5.2). Products, questions, premiums, surcharges and
-/// eligibility all come from the API; every change triggers a debounced `POST /quotes`.
+/// Online subscription with underwriting approval (`docs/subscription/DESIGN.md` §1): account (only when signed
+/// out) → formula → beneficiaries → medical questionnaire per beneficiary (+ general questions once) → documents →
+/// estimate → declaration → submit. The draft is saved on the server (`PUT /subscription/application`) as the user
+/// progresses and resumed on reopening. Once staff approved, the same flow pays the premium and confirms the contract.
+/// Premiums, surcharges, exclusions, decisions and statuses all come from the server.
 @MainActor
 @Observable
 final class SubscriptionViewModel {
-    enum Step: Int, CaseIterable, Comparable {
+    enum Step: Int, CaseIterable, Comparable, Sendable {
         static func < (lhs: Step, rhs: Step) -> Bool { lhs.rawValue < rhs.rawValue }
 
-        case identification, personal, health, guarantees, premium, validation, payment, confirmation
+        case account, formula, beneficiaries, questionnaire, documents, estimate, declaration
+        /// Status screens, without the progress bar.
+        case submitted, payment, paid, closed
+
+        static let editing: [Step] = [.account, .formula, .beneficiaries, .questionnaire, .documents, .estimate, .declaration]
+        var isEditing: Bool { self <= .declaration }
 
         var title: String {
             switch self {
-            case .identification: String(localized: "Identification", bundle: .appLanguage)
-            case .personal: String(localized: "Informations personnelles", bundle: .appLanguage)
-            case .health: String(localized: "Questionnaire de santé", bundle: .appLanguage)
-            case .guarantees: String(localized: "Garanties", bundle: .appLanguage)
-            case .premium: String(localized: "Votre prime", bundle: .appLanguage)
-            case .validation: String(localized: "Validation", bundle: .appLanguage)
+            case .account: String(localized: "Votre compte", bundle: .appLanguage)
+            case .formula: String(localized: "Formule", bundle: .appLanguage)
+            case .beneficiaries: String(localized: "Bénéficiaires", bundle: .appLanguage)
+            case .questionnaire: String(localized: "Questionnaire médical", bundle: .appLanguage)
+            case .documents: String(localized: "Documents", bundle: .appLanguage)
+            case .estimate: String(localized: "Estimation", bundle: .appLanguage)
+            case .declaration: String(localized: "Déclaration", bundle: .appLanguage)
+            case .submitted: String(localized: "Demande envoyée", bundle: .appLanguage)
             case .payment: String(localized: "Paiement", bundle: .appLanguage)
-            case .confirmation: String(localized: "Confirmation", bundle: .appLanguage)
+            case .paid: String(localized: "Confirmation", bundle: .appLanguage)
+            case .closed: String(localized: "Votre demande", bundle: .appLanguage)
             }
         }
     }
 
+    /// Upload purpose of the applicant's documents (`POST /uploads`).
+    static let uploadPurpose = "subscription_document"
+
     private let env: AppEnvironment
     private var api: AssurAPI { env.api }
 
-    private(set) var step: Step = .identification
+    /// True when the flow started signed out: the account step counts in the progress.
+    let includesAccount: Bool
+    let account: RegisterViewModel
+
+    private(set) var step: Step
     private(set) var products: [Product] = []
-    private(set) var questionnaire: HealthQuestionnaire?
+    private(set) var questionnaire: SubscriptionQuestionnaire?
+    private(set) var application: Application?
     private(set) var isLoading = false
+    private(set) var isSaving = false
     var error: APIError?
 
-    // Personal information
-    var birthDate: Date
-    var gender: Gender
-    var email: String
-    var city: String
-
-    // Health questionnaire: question id → "true" / "false" / option code / text
-    var answers: [String: String] = [:]
-
-    // Guarantees
-    var productId: String?
+    // Formula
+    private(set) var productId: String?
     var coverageRate: Int?
     var territoriality: String?
-    var dependents: [QuoteMember] = []
 
-    // Quote
-    private(set) var quote: Quote?
-    private(set) var isQuoting = false
-    private(set) var quoteError: APIError?
-    private var quoteTask: Task<Void, Never>?
-    var quoteDebounce: Duration = .milliseconds(400)
+    // Beneficiaries and answers (memberRef → questionId → answer)
+    private(set) var members: [ApplicationMember] = []
+    /// Refs of beneficiaries removed in this session: never reused, since the server keeps their documents until the
+    /// next successful save.
+    private var retiredRefs: Set<String> = []
+    private(set) var answers: [String: [String: QuestionnaireAnswer]] = [:]
+    private(set) var generalAnswers: [String: QuestionnaireAnswer] = [:]
+    /// Questionnaire page: one per beneficiary, then the general questions.
+    private(set) var questionnairePage = 0
 
-    // Validation & payment
-    var acceptedConditions = false
-    private(set) var createdPolicy: CreatedPolicy?
+    // Documents
+    private(set) var documents: [ApplicationDocument] = []
+    private(set) var uploadProgress: [String: Double] = [:]
+
+    // Declaration, submission, payment
+    var acceptedDeclaration = false
+    private(set) var justSubmitted = false
     private(set) var payment: PaymentViewModel?
-    private(set) var isCreatingPolicy = false
+    private(set) var isDownloadingInvoice = false
+    var invoicePreviewURL: URL?
 
     init(env: AppEnvironment) {
         self.env = env
-        let user = env.session.user
-        birthDate = user?.birthDate?.date ?? Calendar.current.date(byAdding: .year, value: -30, to: .now) ?? .now
-        gender = user?.gender ?? .female
-        email = user?.email ?? ""
-        city = user?.city ?? ""
+        account = RegisterViewModel(api: env.api, session: env.session)
+        includesAccount = env.session.user == nil
+        step = includesAccount ? .account : .formula
     }
 
     var user: Me? { env.session.user }
     var product: Product? { products.first { $0.id == productId } }
-    var progressIndex: Int { step.rawValue + 1 }
+    var estimate: Estimate? { application?.estimate }
+    var staffMessage: Message? { application?.state == .infoRequested ? application?.message : nil }
 
-    // MARK: Loading
+    var editingSteps: [Step] { includesAccount ? Step.editing : Array(Step.editing.dropFirst()) }
+    var progressIndex: Int { (editingSteps.firstIndex(of: step) ?? 0) + 1 }
+
+    // MARK: Loading and resume
 
     func load() async {
-        guard products.isEmpty else { return }
+        guard user != nil else {
+            step = .account
+            return
+        }
+        guard questionnaire == nil || products.isEmpty else { return }
         isLoading = true
         defer { isLoading = false }
         do {
             async let products = api.products()
-            async let questionnaire = api.healthQuestionnaire(productId: nil)
+            async let questionnaire = api.subscriptionQuestionnaire()
+            async let application = api.application()
             self.products = try await products
             self.questionnaire = try await questionnaire
-            if productId == nil { select(product: self.products.first { $0.highlight == true } ?? self.products.first) }
+            restore(from: try await application)
             error = nil
         } catch {
             self.error = .wrap(error)
         }
     }
+
+    /// Routes to the screen matching the server state and refills the form from a saved draft.
+    private func restore(from saved: Application?) {
+        application = saved
+        guard let saved, saved.state != .cancelled else {
+            startNewApplication()
+            return
+        }
+        documents = saved.documents
+        switch saved.state {
+        case .draft, .infoRequested:
+            fill(from: saved)
+            step = resumeStep()
+        case .submitted:
+            step = .submitted
+        case .approved:
+            preparePayment()
+            step = saved.policy == nil ? .submitted : .payment
+        case .active:
+            step = .paid
+        case .rejected, .cancelled, .unknown:
+            step = .closed
+        }
+    }
+
+    /// Starts a new draft (first time, or after a cancelled application).
+    func startNewApplication() {
+        application = nil
+        documents = []
+        answers = [:]
+        generalAnswers = [:]
+        questionnairePage = 0
+        members = []
+        retiredRefs = []
+        if let principal = makePrincipal() { members = [principal] }
+        select(product: products.first { $0.highlight == true } ?? products.first)
+        step = .formula
+    }
+
+    private func makePrincipal() -> ApplicationMember? {
+        guard let user else { return nil }
+        return ApplicationMember(
+            ref: "m1", relation: .principal, firstName: user.firstName, lastName: user.lastName,
+            birthDate: user.birthDate ?? LocalDay(date: Calendar.current.date(byAdding: .year, value: -30, to: .now) ?? .now),
+            gender: user.gender ?? .female)
+    }
+
+    private func fill(from saved: Application) {
+        if let id = saved.productId, let product = products.first(where: { $0.id == id }) {
+            select(product: product)
+            if let rate = saved.coverageRate, product.coverageRates.contains(rate) { coverageRate = rate }
+            if let zone = saved.territoriality, product.territorialities.contains(where: { $0.code == zone }) { territoriality = zone }
+        } else {
+            productId = nil
+        }
+        let principal = makePrincipal()
+        members = saved.members.isEmpty ? [principal].compactMap { $0 } : saved.members.map { member in
+            var copy = member
+            copy.answers = []
+            if copy.relation == .principal, let principal {
+                // The principal is the applicant: missing identity fields come from the account, as on the server.
+                if copy.firstName.isEmpty { copy.firstName = principal.firstName }
+                if copy.lastName.isEmpty { copy.lastName = principal.lastName }
+                copy.birthDate = copy.birthDate ?? principal.birthDate
+                copy.gender = copy.gender ?? principal.gender
+            }
+            return copy
+        }
+        answers = Dictionary(saved.members.map { member in
+            (member.ref, Dictionary(member.answers.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 }))
+        }, uniquingKeysWith: { $1 })
+        generalAnswers = Dictionary(saved.general.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 })
+    }
+
+    /// First step where something is missing ("continue where you left off").
+    func resumeStep() -> Step {
+        guard product != nil else { return .formula }
+        if excessDependants > 0 || !incompleteMembers.isEmpty { return .beneficiaries }
+        if let index = members.firstIndex(where: { !missingAnswers(for: $0).isEmpty }) {
+            questionnairePage = index
+            return .questionnaire
+        }
+        if !missingGeneralAnswers.isEmpty {
+            questionnairePage = members.count
+            return .questionnaire
+        }
+        if !missingDocuments.isEmpty { return .documents }
+        return .estimate
+    }
+
+    // MARK: Formula
 
     func select(product: Product?) {
         guard let product else { return }
@@ -100,139 +216,430 @@ final class SubscriptionViewModel {
         if let zone = territoriality, product.territorialities.contains(where: { $0.code == zone }) {} else {
             territoriality = product.territorialities.first?.code
         }
+        // Beneficiaries are never removed here: with a formula that covers fewer dependants, the user chooses whom to
+        // remove at the next step (`excessDependants`), and nothing is deleted before a successful save.
+    }
+
+    // MARK: Beneficiaries
+
+    var principal: ApplicationMember? { members.first { $0.relation == .principal } }
+    var dependants: [ApplicationMember] { members.filter { $0.relation != .principal } }
+    var maxDependents: Int { product?.maxDependents ?? 10 }
+    var canAddDependant: Bool { dependants.count < maxDependents }
+    /// Dependants above what the selected formula covers (after switching to a smaller formula): to remove before
+    /// continuing (the server rejects the draft otherwise).
+    var excessDependants: Int { max(0, dependants.count - maxDependents) }
+    /// Beneficiaries whose identity is incomplete (partial members echoed by the server): to complete before continuing.
+    var incompleteMembers: [ApplicationMember] { members.filter { !$0.isComplete } }
+    var canAddSpouse: Bool { canAddDependant && !members.contains { $0.relation == .spouse } }
+    /// The principal comes from the account; birth date and sex are asked only when the account lacks them.
+    var principalNeedsDetails: Bool { user?.birthDate == nil || user?.gender == nil }
+
+    func addMember(relation: MemberRelation, firstName: String, lastName: String, birthDate: LocalDay, gender: Gender) {
+        guard relation != .principal, relation == .spouse ? canAddSpouse : canAddDependant else { return }
+        members.append(ApplicationMember(
+            ref: nextRef(), relation: relation, firstName: firstName.trimmingCharacters(in: .whitespaces),
+            lastName: lastName.trimmingCharacters(in: .whitespaces), birthDate: birthDate, gender: gender))
+    }
+
+    /// Removes a dependant from the form. Its answers and documents leave the draft with the next successful save
+    /// (the server deletes the documents of removed beneficiaries then): closing the flow before that loses nothing.
+    func removeMember(_ ref: String) {
+        guard let member = members.first(where: { $0.ref == ref }), member.relation != .principal else { return }
+        members.removeAll { $0.ref == ref }
+        retiredRefs.insert(ref)
+        answers[ref] = nil
+        documents.removeAll { $0.memberRef == ref }
+    }
+
+    /// Completes the identity of a dependant (partial member echoed by the server), keeping its ref, answers and documents.
+    func completeMember(_ ref: String, firstName: String, lastName: String, birthDate: LocalDay, gender: Gender) {
+        guard let index = members.firstIndex(where: { $0.ref == ref }), members[index].relation != .principal else { return }
+        members[index].firstName = firstName.trimmingCharacters(in: .whitespaces)
+        members[index].lastName = lastName.trimmingCharacters(in: .whitespaces)
+        members[index].birthDate = birthDate
+        members[index].gender = gender
+    }
+
+    func updatePrincipal(birthDate: LocalDay? = nil, gender: Gender? = nil) {
+        guard let index = members.firstIndex(where: { $0.relation == .principal }) else { return }
+        if let birthDate { members[index].birthDate = birthDate }
+        if let gender { members[index].gender = gender }
+    }
+
+    /// A ref never used by this application (current, saved or removed beneficiaries, documents).
+    private func nextRef() -> String {
+        let refs = members.map(\.ref) + (application?.members.map(\.ref) ?? []) + documents.map(\.memberRef) + retiredRefs
+        let used = refs.compactMap { Int($0.dropFirst()) }
+        return "m\((used.max() ?? 0) + 1)"
     }
 
     // MARK: Questionnaire
 
-    /// Questions to display, honouring `dependsOn` (shown only when the parent answer is "yes").
-    var visibleQuestions: [HealthQuestionnaire.Question] {
-        (questionnaire?.questions ?? []).filter { question in
-            guard let parent = question.dependsOn else { return true }
-            return answers[parent] == "true"
+    struct SectionQuestions: Identifiable {
+        let section: SubscriptionQuestionnaire.Section
+        let questions: [SubscriptionQuestionnaire.Question]
+        var id: String { section.id }
+    }
+
+    /// Sections and the questions that apply to this beneficiary (sex, minimum age).
+    func sections(for member: ApplicationMember) -> [SectionQuestions] {
+        guard let questionnaire else { return [] }
+        return questionnaire.sections.compactMap { section in
+            let questions = section.questions.filter { questionnaire.applies($0, gender: member.gender, birthDate: member.birthDate) }
+            return questions.isEmpty ? nil : SectionQuestions(section: section, questions: questions)
         }
     }
 
-    var questionnaireComplete: Bool {
-        visibleQuestions.allSatisfy { !$0.required || !(answers[$0.id] ?? "").isEmpty }
+    func applicableQuestions(for member: ApplicationMember) -> [SubscriptionQuestionnaire.Question] {
+        sections(for: member).flatMap(\.questions)
     }
 
-    // MARK: Quote (dynamic simulation)
+    var generalQuestions: [SubscriptionQuestionnaire.Question] { questionnaire?.general ?? [] }
 
-    var quoteRequest: QuoteRequest? {
-        guard let productId, let coverageRate, let territoriality, let questionnaire else { return nil }
-        let visible = Set(visibleQuestions.map(\.id))
-        return QuoteRequest(
-            productId: productId, coverageRate: coverageRate, territoriality: territoriality,
-            birthDate: LocalDay(date: birthDate), gender: gender, dependents: dependents,
-            questionnaireVersion: questionnaire.version,
-            answers: answers.filter { visible.contains($0.key) && !$0.value.isEmpty }
-                .map { QuestionnaireAnswer(questionId: $0.key, value: $0.value) }
-                .sorted { $0.questionId < $1.questionId })
+    /// The beneficiary of the current questionnaire page, nil on the general questions page.
+    var questionnaireMember: ApplicationMember? { members.indices.contains(questionnairePage) ? members[questionnairePage] : nil }
+
+    func answer(_ question: SubscriptionQuestionnaire.Question, member ref: String?) -> QuestionnaireAnswer? {
+        guard let ref else { return generalAnswers[question.id] }
+        return answers[ref]?[question.id]
     }
 
-    /// Debounced: rapid changes (slider, toggles) produce a single request for the last state.
-    func scheduleQuote() {
-        quoteTask?.cancel()
-        guard let request = quoteRequest else { return }
-        let delay = quoteDebounce
-        quoteTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            await self?.fetchQuote(request)
+    func setValue(_ value: String, for question: SubscriptionQuestionnaire.Question, member ref: String?) {
+        update(question, member: ref) { $0.value = value }
+    }
+
+    func toggleItem(_ itemId: String, for question: SubscriptionQuestionnaire.Question, member ref: String?) {
+        update(question, member: ref) { answer in
+            var items = answer.items ?? []
+            if let index = items.firstIndex(of: itemId) { items.remove(at: index) } else { items.append(itemId) }
+            answer.items = items
         }
     }
 
-    func fetchQuote(_ request: QuoteRequest) async {
-        isQuoting = true
-        defer { isQuoting = false }
-        do {
-            let fresh = try await api.quote(request)
-            // Ignore a late answer for inputs that have changed since.
-            if request == quoteRequest {
-                quote = fresh
-                quoteError = nil
+    func setDetail(_ detail: String, for question: SubscriptionQuestionnaire.Question, member ref: String?) {
+        update(question, member: ref) { $0.detail = detail }
+    }
+
+    private func update(_ question: SubscriptionQuestionnaire.Question, member ref: String?, _ change: (inout QuestionnaireAnswer) -> Void) {
+        var answer = self.answer(question, member: ref) ?? QuestionnaireAnswer(questionId: question.id, value: "")
+        change(&answer)
+        if let ref {
+            answers[ref, default: [:]][question.id] = answer
+        } else {
+            generalAnswers[question.id] = answer
+        }
+    }
+
+    /// Why an answer is not acceptable yet (nil when valid or still empty).
+    func validationMessage(_ question: SubscriptionQuestionnaire.Question, answer: QuestionnaireAnswer?) -> String? {
+        let value = answer?.value.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !value.isEmpty else { return nil }
+        switch question.kind {
+        case .number:
+            guard let number = Self.number(value) else { return String(localized: "Saisissez un nombre.", bundle: .appLanguage) }
+            let unit = question.unit.map { " \($0)" } ?? ""
+            if let min = question.min, let max = question.max, !(min...max).contains(number) {
+                return String(localized: "Valeur attendue entre \(Self.format(min)) et \(Self.format(max))\(unit).", bundle: .appLanguage)
             }
+            return nil
+        case .bloodPressure:
+            return Self.isBloodPressure(value) ? nil : String(localized: "Format attendu : 12/8 ou 120/80.", bundle: .appLanguage)
+        case .pathologies:
+            return value == "true" && (answer?.items ?? []).isEmpty ? String(localized: "Cochez au moins une affection.", bundle: .appLanguage) : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Answered and valid (required questions must be; optional ones may stay empty).
+    func isAnswered(_ question: SubscriptionQuestionnaire.Question, answer: QuestionnaireAnswer?) -> Bool {
+        let value = answer?.value.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !value.isEmpty, validationMessage(question, answer: answer) == nil else { return false }
+        switch question.kind {
+        case .boolean, .pathologies: return value == "true" || value == "false"
+        case .choice: return question.options?.contains { $0.code == value } ?? true
+        default: return true
+        }
+    }
+
+    private func isMissing(_ question: SubscriptionQuestionnaire.Question, answer: QuestionnaireAnswer?) -> Bool {
+        let empty = (answer?.value.trimmingCharacters(in: .whitespaces) ?? "").isEmpty
+        if empty { return question.required }
+        return !isAnswered(question, answer: answer)
+    }
+
+    func missingAnswers(for member: ApplicationMember) -> [SubscriptionQuestionnaire.Question] {
+        applicableQuestions(for: member).filter { isMissing($0, answer: answers[member.ref]?[$0.id]) }
+    }
+
+    var missingGeneralAnswers: [SubscriptionQuestionnaire.Question] {
+        generalQuestions.filter { isMissing($0, answer: generalAnswers[$0.id]) }
+    }
+
+    var currentPageMissing: [SubscriptionQuestionnaire.Question] {
+        if let member = questionnaireMember { return missingAnswers(for: member) }
+        return missingGeneralAnswers
+    }
+
+    /// Answers sent to the server: applicable, non-empty, items/detail only where they make sense. While a partial
+    /// member's sex or birth date is unknown, its answers are all kept (applicability cannot be decided yet).
+    private func cleanedAnswers(for member: ApplicationMember) -> [QuestionnaireAnswer] {
+        let questions = member.birthDate == nil || member.gender == nil
+            ? questionnaire?.sections.flatMap(\.questions) ?? []
+            : applicableQuestions(for: member)
+        return questions.compactMap { clean(answers[member.ref]?[$0.id], question: $0) }
+    }
+
+    private var cleanedGeneral: [QuestionnaireAnswer] {
+        generalQuestions.compactMap { clean(generalAnswers[$0.id], question: $0) }
+    }
+
+    private func clean(_ answer: QuestionnaireAnswer?, question: SubscriptionQuestionnaire.Question) -> QuestionnaireAnswer? {
+        guard var answer else { return nil }
+        answer.value = answer.value.trimmingCharacters(in: .whitespaces)
+        guard !answer.value.isEmpty else { return nil }
+        if question.kind == .number { answer.value = answer.value.replacingOccurrences(of: ",", with: ".") }
+        let yes = answer.value == "true"
+        if question.kind != .pathologies || !yes || (answer.items ?? []).isEmpty { answer.items = nil }
+        let detail = answer.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        answer.detail = detail.isEmpty || ((question.kind == .boolean || question.kind == .pathologies) && !yes) ? nil : detail
+        return answer
+    }
+
+    static func number(_ text: String) -> Double? { Double(text.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
+
+    static func isBloodPressure(_ text: String) -> Bool {
+        let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { (1...3).contains($0.count) && $0.allSatisfy(\.isNumber) }
+    }
+
+    private static func format(_ value: Double) -> String {
+        value == value.rounded() ? String(Int(value)) : String(value)
+    }
+
+    // MARK: Documents
+
+    func documentRules(for member: ApplicationMember) -> [SubscriptionQuestionnaire.DocumentRule] {
+        questionnaire?.documents(birthDate: member.birthDate) ?? []
+    }
+
+    func document(member ref: String, kind: String) -> ApplicationDocument? {
+        documents.last { $0.memberRef == ref && $0.kind == kind }
+    }
+
+    /// Required documents not provided yet, as "label — beneficiary".
+    var missingDocuments: [String] {
+        members.flatMap { member in
+            documentRules(for: member)
+                .filter { $0.required && document(member: member.ref, kind: $0.kind) == nil }
+                .map { "\($0.label) — \(member.fullName)" }
+        }
+    }
+
+    static func uploadKey(member ref: String, kind: String) -> String { "\(ref)|\(kind)" }
+
+    func isUploading(member ref: String, kind: String) -> Bool { uploadProgress[Self.uploadKey(member: ref, kind: kind)] != nil }
+
+    /// Resumable upload (`subscription_document`), then attached to the application.
+    func upload(_ picked: PickedDocument, member ref: String, kind: String) async {
+        let key = Self.uploadKey(member: ref, kind: kind)
+        uploadProgress[key] = 0
+        defer { uploadProgress[key] = nil }
+        error = nil
+        do {
+            if application == nil { guard await save() else { return } }
+            let uploadId = try await env.uploader.upload(picked.file, purpose: Self.uploadPurpose) { [weak self] progress in
+                Task { @MainActor in if self?.uploadProgress[key] != nil { self?.uploadProgress[key] = progress } }
+            }
+            let added = try await api.addApplicationDocument(ApplicationDocumentCreate(memberRef: ref, kind: kind, uploadId: uploadId))
+            if ["photo", "identity", "birth_certificate"].contains(kind) {
+                documents.removeAll { $0.memberRef == ref && $0.kind == kind }
+            }
+            documents.append(added)
+        } catch {
+            self.error = .wrap(error)
+        }
+    }
+
+    func removeDocument(_ document: ApplicationDocument) async {
+        do {
+            try await api.deleteApplicationDocument(id: document.id)
+            documents.removeAll { $0.id == document.id }
+        } catch {
+            self.error = .wrap(error)
+        }
+    }
+
+    // MARK: Saving the draft
+
+    var update: ApplicationUpdate? {
+        guard let productId else { return nil }
+        return ApplicationUpdate(
+            productId: productId, coverageRate: coverageRate, territoriality: territoriality,
+            members: members.map { member in
+                var copy = member
+                copy.answers = cleanedAnswers(for: member)
+                return copy
+            },
+            general: cleanedGeneral)
+    }
+
+    /// Saves the draft and refreshes the estimate. Returns false (with `error` set) on failure.
+    @discardableResult
+    func save() async -> Bool {
+        guard let update else { return false }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let saved = try await api.saveApplication(update)
+            application = saved
+            documents = saved.documents
+            error = nil
+            return true
         } catch {
             let apiError = APIError.wrap(error)
-            if apiError != .cancelled { quoteError = apiError }
+            self.error = apiError
+            if case .server(409, _, _, _) = apiError { await reloadApplication() }
+            return false
         }
     }
 
-    // MARK: Dependants
-
-    func addDependent(_ member: QuoteMember) {
-        dependents.append(member)
-        scheduleQuote()
+    /// The application changed elsewhere (submitted, approved…): show its current state.
+    func reloadApplication() async {
+        guard let latest = try? await api.application() else { return }
+        restore(from: latest)
     }
-
-    func removeDependent(_ id: UUID) {
-        dependents.removeAll { $0.id == id }
-        scheduleQuote()
-    }
-
-    var canAddDependent: Bool { dependents.count < (product?.maxDependents ?? 10) }
 
     // MARK: Navigation
 
+    var isBusy: Bool { isSaving || isLoading || account.isLoading }
+
     var canContinue: Bool {
+        guard !isBusy else { return false }
         switch step {
-        case .identification: user != nil
-        case .personal: email.isEmpty || (email.contains("@") && email.contains("."))
-        case .health: questionnaireComplete
-        case .guarantees: quoteRequest != nil
-        case .premium: quote?.eligible == true && !isQuoting
-        case .validation: acceptedConditions && !isCreatingPolicy
-        case .payment, .confirmation: false
+        case .account: return account.canSubmit
+        case .formula: return product != nil && coverageRate != nil && territoriality != nil
+        case .beneficiaries: return principal != nil && excessDependants == 0 && incompleteMembers.isEmpty
+        case .questionnaire: return questionnaire != nil && currentPageMissing.isEmpty
+        case .documents: return missingDocuments.isEmpty && uploadProgress.isEmpty
+        case .estimate: return estimate != nil
+        case .declaration: return acceptedDeclaration && application?.canSubmit == true
+        case .submitted, .payment, .paid, .closed: return false
+        }
+    }
+
+    var canGoBack: Bool {
+        switch step {
+        case .formula, .account: false
+        case .beneficiaries, .questionnaire, .documents, .estimate, .declaration: !isBusy
+        default: false
         }
     }
 
     func next() async {
         guard canContinue else { return }
         switch step {
-        case .personal:
-            // Contact details belong to the account; birth date and gender feed the quote only.
-            if email != (user?.email ?? "") || city != (user?.city ?? "") {
-                if let me = try? await api.updateMe(MeUpdate(email: email, address: nil, city: city, preferredLanguage: nil)) {
-                    env.session.updateUser(me)
-                }
+        case .account:
+            if await account.submit() {
+                step = .formula
+                await load()
             }
-            step = .health
-        case .health:
-            step = .guarantees
-            scheduleQuote()
-        case .guarantees:
-            step = .premium
-            if quote == nil { scheduleQuote() }
-        case .validation:
-            await createPolicy()
+        case .formula:
+            if excessDependants > 0 {
+                // The server would reject this draft: remove dependants first (saved at the next step).
+                error = nil
+                step = .beneficiaries
+            } else if await save() {
+                step = .beneficiaries
+            }
+        case .beneficiaries:
+            if await save() {
+                questionnairePage = 0
+                step = .questionnaire
+            }
+        case .questionnaire:
+            guard await save() else { return }
+            if questionnairePage < members.count {
+                questionnairePage += 1
+            } else {
+                step = .documents
+            }
+        case .documents:
+            if await save() { step = .estimate }
+        case .estimate:
+            step = .declaration
+        case .declaration:
+            await submit()
         default:
-            if let following = Step(rawValue: step.rawValue + 1) { step = following }
+            break
         }
     }
 
     func back() {
-        guard step.rawValue > 0, step < .payment, let previous = Step(rawValue: step.rawValue - 1) else { return }
-        step = previous
-    }
-
-    private func createPolicy() async {
-        guard let quote else { return }
-        isCreatingPolicy = true
-        defer { isCreatingPolicy = false }
-        do {
-            let policy = try await api.createPolicy(quoteId: quote.id, conditionsVersion: quote.conditionsVersion)
-            createdPolicy = policy
-            payment = PaymentViewModel(env: env, policyId: policy.id, amount: policy.amountDue, purpose: "subscription")
-            step = .payment
-            error = nil
-        } catch {
-            self.error = .wrap(error)
-            if case .server(410, _, _, _) = self.error { scheduleQuote() } // quote expired → recompute
+        guard canGoBack else { return }
+        if step == .questionnaire, questionnairePage > 0 {
+            questionnairePage -= 1
+            return
+        }
+        if let index = editingSteps.firstIndex(of: step), index > 0, editingSteps[index - 1] != .account {
+            step = editingSteps[index - 1]
+            if step == .questionnaire { questionnairePage = members.count }
         }
     }
 
+    private func submit() async {
+        guard let version = questionnaire?.declaration.version else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            application = try await api.submitApplication(declarationVersion: version)
+            justSubmitted = true
+            step = .submitted
+            error = nil
+        } catch {
+            self.error = .wrap(error)
+        }
+    }
+
+    /// Withdraws the application (allowed before approval).
+    func cancelApplication() async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            application = try await api.cancelApplication()
+            step = .closed
+            error = nil
+        } catch {
+            self.error = .wrap(error)
+        }
+    }
+
+    // MARK: Payment and activation
+
+    private func preparePayment() {
+        guard let policy = application?.policy, payment?.policyId != policy.id else { return }
+        payment = PaymentViewModel(env: env, policyId: policy.id, amount: policy.amountDue, purpose: "subscription")
+    }
+
+    /// The server activated the contract: refresh the account (member number, permissions, card).
     func paymentSucceeded() async {
-        step = .confirmation
+        step = .paid
         await env.session.refreshUser()
+    }
+
+    var memberNumber: String? { user?.memberNumber }
+
+    /// Downloads the invoice into protected storage, then opens QuickLook.
+    func openInvoice() async {
+        guard let policy = application?.policy else { return }
+        isDownloadingInvoice = true
+        defer { isDownloadingInvoice = false }
+        do {
+            let data = try await api.invoicePDF(policyId: policy.id)
+            invoicePreviewURL = try ProtectedStorage.write(data, named: "Facture-\(policy.number).pdf")
+        } catch {
+            self.error = .wrap(error)
+        }
     }
 }

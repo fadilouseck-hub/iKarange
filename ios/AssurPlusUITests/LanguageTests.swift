@@ -15,6 +15,10 @@ final class LanguageTests: XCTestCase {
     func testEnglishDeviceShowsEnglishAndCanSwitchToFrench() {
         let app = launch("en", signedIn: false)
         XCTAssertEqual(app.buttons["welcome.login"].waitToExist().label, "Sign in")
+        // The feature lines of the Welcome screen (entry of the online application) are translated too.
+        XCTAssertTrue(app.staticTexts["Show your digital card to the healthcare provider"].exists)
+        XCTAssertTrue(app.staticTexts["File a claim by taking a photo of the invoice"].exists)
+        XCTAssertTrue(app.staticTexts["Find a partner pharmacy or clinic"].exists)
         screenshot(app, "en-welcome")
         app.buttons["welcome.login"].tap()
         XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 5))

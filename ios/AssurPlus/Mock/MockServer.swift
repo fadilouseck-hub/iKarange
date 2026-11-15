@@ -2,10 +2,15 @@ import CoreLocation
 import Foundation
 
 /// In-process fake backend for the MockAPI configuration and UI tests. It implements the OpenAPI contract
-/// on top of the JSON fixtures and keeps state for the session (registration, quotes, payments, claims…).
+/// on top of the JSON fixtures and keeps state for the session (registration, applications, payments, claims…).
 ///
-/// Everything "business" in here (quote amounts, statuses progressing) is FAKE server behaviour, kept
+/// Everything "business" in here (premiums, underwriting, statuses progressing) is FAKE server behaviour, kept
 /// out of the app on purpose. Test credentials: see `ios/README.md`. OTP code is always `123456`.
+///
+/// Online subscription: `MockUnderwriting` ports the server engine on the SAMPLE matrix of `mock-subscription.json`.
+/// MOCK AUTO-APPROVAL: after `submit` the application is `submitted`; the next `GET subscription/application`
+/// returns it `approved` (final estimate + contract `pending_payment`) unless the decision is `review` or
+/// `ineligible` (then it stays `submitted`). A successful payment activates the contract.
 actor MockServer: HTTPTransport {
     static let baseURL = URL(string: "https://mock.assurplus.local/v1")!
     static let otpCode = "123456"
@@ -29,10 +34,34 @@ actor MockServer: HTTPTransport {
         var beneficiaryId: String
     }
 
+    /// Server-side state of an online application (`sub_applications`).
+    struct ApplicationRecord {
+        var id: String
+        var number: String
+        var status: String
+        var productId: String?
+        var coverageRate: Int?
+        var territoriality: String?
+        var members: [ApplicationMember] = []
+        var general: [QuestionnaireAnswer] = []
+        var documents: [ApplicationDocument] = []
+        var message: Message?
+        var submittedAt: Date?
+        var decidedAt: Date?
+        var policy: ApplicationPolicy?
+        var finalEstimate: Estimate?
+        /// Set at submission: the next read takes the (mock) staff decision.
+        var awaitingDecision = false
+    }
+
+    /// Applicant permissions before activation (DESIGN §5.1).
+    static let applicantPermissions: [Permission] = [.subscriptionCreate, .paymentsCreate, .paymentsView, .profileEdit]
+
     private let latency: Duration
     private let qrLifetime: TimeInterval
     private let catalog: MockCatalogFixture
     private let providers: [Provider]
+    private let underwriting: MockUnderwriting
 
     private var accounts: [String: Account] = [:] // by user id
     private var households: [String: Household] = [:]
@@ -40,8 +69,8 @@ actor MockServer: HTTPTransport {
     private var refreshTokens: [String: String] = [:]
     private var otpRequests: [String: (phone: String, purpose: OTPPurpose)] = [:]
     private var verifications: [String: String] = [:] // token → phone
-    private var quotes: [String: (request: QuoteRequest, quote: Quote)] = [:]
-    private var pendingPolicies: [String: (userId: String, quoteId: String, number: String)] = [:]
+    private var applications: [String: ApplicationRecord] = [:] // by user id
+    private var invoices: [String: String] = [:] // policy id → invoice number
     private var paymentPolls: [String: Int] = [:]
     private var ocrPolls: [String: Int] = [:]
     private var claimPolls: [String: Int] = [:]
@@ -55,6 +84,7 @@ actor MockServer: HTTPTransport {
         let account = try! MockFixtures.account(bundle: bundle)
         catalog = try! MockFixtures.catalog(bundle: bundle)
         providers = (try? MockFixtures.providers(bundle: bundle).providers) ?? []
+        underwriting = MockUnderwriting(fixture: try! MockFixtures.subscription(bundle: bundle))
 
         households["hh_demo"] = Household(
             policy: account.policy, limits: account.limits, card: account.card, dependents: account.dependents,
@@ -125,6 +155,9 @@ actor MockServer: HTTPTransport {
         switch (method, parts.first) {
         case (_, "auth"): return try routeAuth(method: method, parts: Array(parts.dropFirst()), request: request)
         case (.get, "legal"): return try json(catalog.legal)
+        // Public: the formulas and the questionnaire are readable before the account exists.
+        case (.get, "products"): return try json(underwriting.products())
+        case (.get, "subscription") where parts == ["subscription", "questionnaire"]: return try json(underwriting.questionnaire)
         default: break
         }
 
@@ -165,10 +198,30 @@ actor MockServer: HTTPTransport {
         case (.get, "me/card/wallet-pass"):
             return Reply(body: Data("MOCK-PKPASS".utf8), contentType: "application/vnd.apple.pkpass")
 
-        case (.get, "products"): return try json(catalog.products)
-        case (.get, "health-questionnaire"): return try json(catalog.questionnaire)
-        case (.post, "quotes"): return try json(makeQuote(try body(QuoteRequest.self, request)), status: 201)
-        case (.post, "policies"): return try json(createPolicy(userId, try body(PolicyCreateRequest.self, request)), status: 201)
+        case (.get, "subscription/application"):
+            return try json(ApplicationEnvelope(application: readApplication(userId)))
+        case (.put, "subscription/application"):
+            return try json(saveApplication(userId, try body(ApplicationUpdate.self, request)))
+        case (.post, "subscription/application/documents"):
+            return try json(addApplicationDocument(userId, try body(ApplicationDocumentCreate.self, request)), status: 201)
+        case (.delete, "subscription/application/documents/:id"):
+            let id = ids[0]
+            guard var record = applications[userId], record.documents.contains(where: { $0.id == id }) else { throw notFound }
+            guard Self.editable.contains(record.status) else { throw notEditable }
+            record.documents.removeAll { $0.id == id }
+            applications[userId] = record
+            return empty
+        case (.post, "subscription/application/submit"):
+            return try json(submitApplication(userId, try body(ApplicationSubmit.self, request)))
+        case (.post, "subscription/application/cancel"):
+            return try json(cancelApplication(userId))
+        // Instant contracts are gone: an application must be approved by staff first.
+        case (.post, "quotes"), (.post, "policies"):
+            throw Failure(status: 410, code: "app_update_required", message: "Mettez à jour l'application pour souscrire.")
+        case (.get, "policies/:id/invoice.pdf"):
+            let id = ids[0]
+            guard let policy = try household(userId).policy, policy.summary.id == id, let invoice = invoices[id] else { throw notFound }
+            return Reply(body: invoicePDF(policy, number: invoice), contentType: "application/pdf")
         case (.get, "policies/:id"):
             guard let policy = try household(userId).policy else { throw notFound }
             return try json(policy)
@@ -309,7 +362,8 @@ actor MockServer: HTTPTransport {
 
     private static let staticSegments: Set<String> = [
         "me", "dashboard", "card", "qr-token", "wallet-pass", "photo", "password", "notification-preferences",
-        "deletion-request", "products", "health-questionnaire", "quotes", "policies", "conditions.pdf",
+        "deletion-request", "products", "health-questionnaire", "quotes", "policies", "conditions.pdf", "invoice.pdf",
+        "subscription", "questionnaire", "application", "cancel",
         "termination-requests", "dependents", "requests", "payment-methods", "payments", "claim-types", "claims",
         "documents", "ocr", "submit", "vault", "file", "providers", "network.pdf", "notifications", "read-all",
         "read", "devices", "uploads", "feedback", "assistant", "messages",
@@ -376,22 +430,40 @@ actor MockServer: HTTPTransport {
             return try json(OTPVerification(verificationToken: token))
         case (.post, "login"):
             let login = try body(LoginRequest.self, request)
-            let raw = login.phone ?? login.identifier ?? ""
+            let raw = (login.phone ?? login.identifier ?? "").trimmingCharacters(in: .whitespaces)
             let phone = PhoneNumber.e164(raw) ?? raw
             let match: Account?
             if let token = login.verificationToken {
                 match = verifications[token] == phone ? accounts.values.first { $0.me.phone == phone } : nil
             } else {
-                match = accounts.values.first { $0.me.phone == phone && $0.password == login.password }
+                // Phone (demo accounts) or e-mail (online applicants, login = e-mail in lower case).
+                match = accounts.values.first { ($0.me.phone == phone || $0.me.email?.lowercased() == raw.lowercased()) && $0.password == login.password }
             }
             guard let match else {
                 throw Failure(status: 401, code: "invalid_credentials", message: "Numéro ou mot de passe incorrect.")
             }
             return try json(issueTokens(for: match))
         case (.post, "register"):
+            // Applicant account (no SMS verification; `verificationToken` accepted and ignored).
             let register = try body(RegisterRequest.self, request)
-            guard let phone = verifications[register.verificationToken] else {
-                throw Failure(status: 422, code: "verification_required", message: "Vérifiez d'abord votre numéro de téléphone.")
+            let email = register.email.trimmingCharacters(in: .whitespaces).lowercased()
+            var fields: [String: String] = [:]
+            if register.firstName.trimmingCharacters(in: .whitespaces).isEmpty { fields["firstName"] = "Prénom obligatoire." }
+            if register.lastName.trimmingCharacters(in: .whitespaces).isEmpty { fields["lastName"] = "Nom obligatoire." }
+            let emailParts = email.split(separator: "@")
+            if emailParts.count != 2 || !emailParts[1].contains(".") { fields["email"] = "Adresse e-mail invalide." }
+            if PhoneNumber.e164(register.phone) == nil { fields["phone"] = "Numéro de téléphone invalide." }
+            if register.password.count < 8 { fields["password"] = "8 caractères minimum." }
+            if register.birthDate > LocalDay(date: .now) { fields["birthDate"] = "Date de naissance invalide." }
+            guard fields.isEmpty else {
+                throw Failure(status: 422, code: "invalid_request", message: "Vérifiez les informations saisies.", fields: fields)
+            }
+            guard !accounts.values.contains(where: { $0.me.email?.lowercased() == email }) else {
+                throw Failure(status: 409, code: "email_taken", message: "Un compte existe déjà avec cet e-mail. Connectez-vous.", fields: ["email": "E-mail déjà utilisé."])
+            }
+            let phone = PhoneNumber.e164(register.phone) ?? register.phone
+            guard !accounts.values.contains(where: { $0.me.phone == phone }) else {
+                throw Failure(status: 409, code: "phone_taken", message: "Un compte existe déjà avec ce numéro. Connectez-vous.", fields: ["phone": "Numéro déjà utilisé."])
             }
             let userId = nextId("usr")
             let householdId = nextId("hh")
@@ -399,14 +471,15 @@ actor MockServer: HTTPTransport {
                 policy: nil, limits: nil, card: MemberCard(beneficiaries: []),
                 dependents: DependentsResponse(dependents: [], requests: [], canRequestChanges: false, info: nil),
                 claims: [], payments: [], vault: [],
-                notifications: [AppNotification(id: nextId("ntf"), category: "welcome", title: "Bienvenue sur ASSUR+", body: "Votre compte est créé. Souscrivez une formule pour obtenir votre carte.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil))],
+                notifications: [AppNotification(id: nextId("ntf"), category: "welcome", title: "Bienvenue sur Assur Plus", body: "Votre compte est créé. Complétez votre demande d'adhésion pour obtenir votre carte.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil))],
                 preferences: catalog.notificationPreferences)
             let me = Me(
-                id: userId, firstName: register.firstName, lastName: register.lastName, phone: phone, email: register.email,
+                id: userId, firstName: register.firstName.trimmingCharacters(in: .whitespaces),
+                lastName: register.lastName.trimmingCharacters(in: .whitespaces), phone: phone, email: email,
                 birthDate: register.birthDate, gender: register.gender, address: register.address, city: register.city,
-                photoURL: nil, role: .principal, permissions: Permission.allCases.map(\.rawValue), memberNumber: nil,
+                photoURL: nil, role: .principal, permissions: Self.applicantPermissions.map(\.rawValue), memberNumber: nil,
                 hasActivePolicy: false, preferredLanguage: "fr")
-            let account = Account(me: me, password: register.password, householdId: householdId, beneficiaryId: nextId("ben"))
+            let account = Account(me: me, password: register.password, householdId: householdId, beneficiaryId: nextId("adh"))
             accounts[userId] = account
             return try json(issueTokens(for: account), status: 201)
         case (.post, "refresh"):
@@ -480,8 +553,8 @@ actor MockServer: HTTPTransport {
         let household = try household(userId)
         let claims = try visibleClaims(userId)
         var alerts: [Message] = []
-        if household.policy == nil {
-            alerts.append(Message(level: .info, text: "Vous n'avez pas encore de contrat actif. Souscrivez en moins de 3 minutes."))
+        if household.policy == nil, applications[userId] == nil || applications[userId]?.status == "cancelled" {
+            alerts.append(Message(level: .info, text: "Vous n'avez pas encore de contrat actif."))
         }
         if claims.contains(where: { $0.status == .documentsRequested }) {
             alerts.append(Message(level: .warning, text: "Un document complémentaire est demandé pour l'un de vos sinistres."))
@@ -503,117 +576,223 @@ actor MockServer: HTTPTransport {
         return MemberCard(beneficiaries: card.beneficiaries.filter { $0.id == account.beneficiaryId })
     }
 
-    // MARK: Subscription (fake pricing — the real rules live on the server)
+    // MARK: Online subscription (fake underwriting — the real rules live on the server)
 
-    private func makeQuote(_ request: QuoteRequest) throws -> Quote {
-        guard let product = catalog.products.first(where: { $0.id == request.productId }) else { throw notFound }
-        let base = Double(product.premiumFrom ?? 100_000)
-        let rateFactor = 1 + Double(request.coverageRate - 70) / 100 * 1.5
-        let zoneFactor = request.territoriality == "CIMA" ? 1.2 : 1
-        let age = Calendar.current.dateComponents([.year], from: request.birthDate.date, to: .now).year ?? 30
-        let ageFactor = age < 30 ? 1.0 : age < 45 ? 1.15 : age < 60 ? 1.4 : 1.8
-        func round(_ value: Double) -> Int { Int((value / 500).rounded()) * 500 }
+    private static let editable: Set<String> = ["draft", "info_requested"]
+    private static let statusLabels = [
+        "draft": "Brouillon", "submitted": "En cours d'étude", "info_requested": "Informations demandées",
+        "approved": "Acceptée — en attente de paiement", "active": "Contrat actif", "rejected": "Refusée", "cancelled": "Annulée",
+    ]
 
-        let principal = round(base * rateFactor * zoneFactor * ageFactor)
-        var perMember = [Quote.Line(label: "Assuré principal", amount: principal)]
-        for member in request.dependents {
-            let factor = member.relation == .child ? 0.35 : 0.8
-            perMember.append(Quote.Line(label: "\(member.firstName) (\(member.relation.label))", amount: round(base * rateFactor * zoneFactor * factor)))
-        }
-        let basePremium = perMember.reduce(0) { $0 + $1.amount }
-        let answers = Dictionary(request.answers.map { ($0.questionId, $0.value) }, uniquingKeysWith: { $1 })
-        var messages: [Message] = []
-        var surcharges: [Quote.Line] = []
-        var eligible = true
-        if answers["q_chronic"] == "true" {
-            surcharges.append(Quote.Line(label: "Surprime santé (fictive)", amount: round(Double(basePremium) * 0.15)))
-            messages.append(Message(level: .warning, text: "Une surprime s'applique selon vos réponses au questionnaire de santé."))
-        }
-        if answers["q_incurable"] == "true" {
-            eligible = false
-            messages.append(Message(level: .error, text: "Selon vos réponses, une étude médicale est nécessaire avant toute souscription. Un conseiller vous contactera."))
-        }
-        if age > 70 {
-            eligible = false
-            messages.append(Message(level: .error, text: "L'âge limite de souscription en ligne est dépassé (règle fictive)."))
-        }
-        if eligible, messages.isEmpty {
-            messages.append(Message(level: .success, text: "Vous êtes éligible à cette formule."))
-        }
-        let fees = [Quote.Line(label: "Frais de dossier (fictifs)", amount: 5_000)]
-        let total = basePremium + surcharges.reduce(0) { $0 + $1.amount } + fees.reduce(0) { $0 + $1.amount }
-        let quote = Quote(
-            id: nextId("qte"), eligible: eligible, messages: messages, basePremium: basePremium, surcharges: surcharges,
-            fees: fees, totalPremium: total, periodLabel: "par an", perMember: perMember,
-            validUntil: .now.addingTimeInterval(7 * 86_400), conditionsVersion: "CP-SN-1",
-            specialConditions: [
-                "Formule \(product.name), taux de couverture \(request.coverageRate) %.",
-                "Territorialité : \(product.territorialities.first { $0.code == request.territoriality }?.label ?? request.territoriality).",
-                "Conditions particulières de démonstration — le texte réel est fourni par l'assureur.",
-            ])
-        quotes[quote.id] = (request, quote)
-        return quote
+    private var notEditable: Failure {
+        Failure(status: 409, code: "not_editable", message: "Cette demande ne peut plus être modifiée.")
     }
 
-    private func createPolicy(_ userId: String, _ create: PolicyCreateRequest) throws -> CreatedPolicy {
-        guard let entry = quotes[create.quoteId] else { throw Failure(status: 410, code: "quote_expired", message: "Ce devis a expiré, veuillez recalculer.") }
-        guard entry.quote.eligible else { throw Failure(status: 422, code: "not_eligible", message: "Ce devis ne permet pas la souscription.") }
-        let id = nextId("pol")
-        let number = "POL-2026-\(String(format: "%06d", counter))"
-        pendingPolicies[id] = (userId, create.quoteId, number)
-        let start = LocalDay(date: Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now)
-        return CreatedPolicy(id: id, number: number, status: ServerStatus(code: "pending_payment", label: "En attente de paiement"), amountDue: entry.quote.totalPremium, startDate: start)
+    private func render(_ record: ApplicationRecord) -> Application {
+        let formula = underwriting.formula(record.productId)
+        let estimate = record.finalEstimate ?? formula.map { underwriting.estimate(members: record.members, formula: $0) }
+        let missing = underwriting.missing(productId: record.productId, members: record.members, general: record.general, documents: record.documents)
+        let canEdit = Self.editable.contains(record.status)
+        return Application(
+            id: record.id, number: record.number,
+            status: ServerStatus(code: record.status, label: Self.statusLabels[record.status] ?? record.status),
+            productId: record.productId, productName: formula?.name, coverageRate: record.coverageRate,
+            territoriality: record.territoriality, members: record.members, general: record.general, documents: record.documents,
+            requiredDocuments: underwriting.requiredDocuments(members: record.members, documents: record.documents),
+            missing: canEdit ? missing : [], estimate: estimate, canEdit: canEdit, canSubmit: canEdit && missing.isEmpty,
+            message: record.message, submittedAt: record.submittedAt, decidedAt: record.decidedAt, policy: record.policy)
     }
 
-    private func activatePolicy(_ policyId: String) {
-        guard let pending = pendingPolicies.removeValue(forKey: policyId),
-              let entry = quotes[pending.quoteId],
-              let product = catalog.products.first(where: { $0.id == entry.request.productId }),
-              var account = accounts[pending.userId] else { return }
-        let start = LocalDay(date: Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now)
-        let end = LocalDay(year: start.year + 1, month: start.month, day: max(start.day - 1, 1))
-        let summary = PolicySummary(
-            id: policyId, number: pending.number, productName: "Santé", formulaName: product.name, startDate: start, endDate: end,
-            status: ServerStatus(code: "active", label: "Actif"), coverageRate: entry.request.coverageRate,
-            territoriality: product.territorialities.first { $0.code == entry.request.territoriality }?.label)
+    /// Latest non-cancelled application; takes the mock staff decision after a submission.
+    private func readApplication(_ userId: String) throws -> Application? {
+        guard var record = applications[userId], record.status != "cancelled" else { return nil }
+        if record.status == "submitted", record.awaitingDecision {
+            record.awaitingDecision = false
+            if let formula = underwriting.formula(record.productId) {
+                let estimate = underwriting.estimate(members: record.members, formula: formula, final: true)
+                if estimate.decision != .review, estimate.decision != .ineligible {
+                    record.status = "approved"
+                    record.decidedAt = .now
+                    record.finalEstimate = estimate
+                    record.message = Message(level: .success, text: "Votre demande est acceptée. Réglez votre première prime pour activer votre contrat.")
+                    let email = try account(userId).me.email ?? ""
+                    record.policy = ApplicationPolicy(
+                        id: nextId("pol"), number: "ASP-2026-\(String(format: "%06d", counter))", amountDue: estimate.totalPremium,
+                        status: ServerStatus(code: "pending_payment", label: "En attente de paiement"),
+                        paymentLinkSentTo: email.isEmpty ? nil : String(email.prefix(1)) + "***@" + (email.split(separator: "@").last.map(String.init) ?? ""))
+                    try mutateHousehold(userId) {
+                        $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande acceptée", body: "Votre demande \(record.number) est acceptée. Payez votre prime pour activer le contrat.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
+                    }
+                }
+            }
+            applications[userId] = record
+        }
+        return render(record)
+    }
+
+    private func saveApplication(_ userId: String, _ update: ApplicationUpdate) throws -> Application {
+        var record: ApplicationRecord
+        if let existing = applications[userId], existing.status != "cancelled" {
+            guard Self.editable.contains(existing.status) else { throw notEditable }
+            record = existing
+        } else {
+            record = ApplicationRecord(id: nextId("app"), number: "DEM-2026-\(String(format: "%05d", counter))", status: "draft")
+        }
+        guard let formula = underwriting.formula(update.productId) else {
+            throw Failure(status: 422, code: "invalid_request", message: "Formule inconnue.", fields: ["productId": "Choisissez une formule."])
+        }
+        let principals = update.members.filter { $0.relation == .principal }.count
+        let spouses = update.members.filter { $0.relation == .spouse }.count
+        let dependants = update.members.count - principals
+        // Partial members are accepted while drafting (listed in `missing` until completed), as on the server.
+        if principals != 1 || spouses > 1 || dependants > formula.maxDependents {
+            throw Failure(status: 422, code: "invalid_request", message: "Bénéficiaires invalides.",
+                          fields: ["members": "Un assuré principal, un conjoint au plus et \(formula.maxDependents) ayants droit au maximum."])
+        }
+        let me = try account(userId).me
+        record.productId = formula.id
+        record.coverageRate = update.coverageRate ?? formula.coverageRate
+        record.territoriality = update.territoriality ?? formula.territorialities.first?.code
+        record.members = update.members.map { member in
+            var member = member
+            member.firstName = member.firstName.trimmingCharacters(in: .whitespaces)
+            member.lastName = member.lastName.trimmingCharacters(in: .whitespaces)
+            if member.relation == .principal {
+                // The principal is the applicant: missing identity fields come from the account.
+                if member.firstName.isEmpty { member.firstName = me.firstName }
+                if member.lastName.isEmpty { member.lastName = me.lastName }
+                member.birthDate = member.birthDate ?? me.birthDate
+                member.gender = member.gender ?? me.gender
+            }
+            return member
+        }
+        record.general = update.general
+        let refs = Set(update.members.map(\.ref))
+        record.documents.removeAll { !refs.contains($0.memberRef) }
+        applications[userId] = record
+        return render(record)
+    }
+
+    private func addApplicationDocument(_ userId: String, _ create: ApplicationDocumentCreate) throws -> ApplicationDocument {
+        guard var record = applications[userId], record.status != "cancelled" else { throw notFound }
+        guard Self.editable.contains(record.status) else { throw notEditable }
+        guard uploads[create.uploadId] != nil else { throw Failure(status: 422, code: "upload_missing", message: "Fichier introuvable, veuillez réessayer.") }
+        guard record.members.contains(where: { $0.ref == create.memberRef }),
+              let rule = underwriting.questionnaire.documents.first(where: { $0.kind == create.kind }) else {
+            throw Failure(status: 422, code: "invalid_request", message: "Document inattendu.", fields: ["kind": "Type de document inconnu."])
+        }
+        if ["photo", "identity", "birth_certificate"].contains(create.kind) {
+            record.documents.removeAll { $0.memberRef == create.memberRef && $0.kind == create.kind }
+        }
+        let document = ApplicationDocument(id: nextId("doc"), memberRef: create.memberRef, kind: create.kind, label: rule.label, fileName: "\(create.kind).jpg", createdAt: .now)
+        record.documents.append(document)
+        applications[userId] = record
+        return document
+    }
+
+    private func submitApplication(_ userId: String, _ submit: ApplicationSubmit) throws -> Application {
+        guard var record = applications[userId], record.status != "cancelled" else { throw notFound }
+        guard Self.editable.contains(record.status) else { throw notEditable }
+        guard submit.acceptedDeclaration, submit.declarationVersion == underwriting.questionnaire.declaration.version else {
+            throw Failure(status: 422, code: "invalid_request", message: "Acceptez la déclaration pour envoyer votre demande.", fields: ["acceptedDeclaration": "Obligatoire."])
+        }
+        let missing = underwriting.missing(productId: record.productId, members: record.members, general: record.general, documents: record.documents)
+        guard missing.isEmpty else {
+            throw Failure(status: 422, code: "incomplete", message: "Votre demande est incomplète.", fields: ["missing": missing.joined(separator: "\n")])
+        }
+        record.status = "submitted"
+        record.submittedAt = .now
+        record.message = nil
+        record.awaitingDecision = true
+        applications[userId] = record
+        try mutateHousehold(userId) {
+            $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande reçue", body: "Votre demande \(record.number) a bien été reçue. L'assureur l'étudie.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
+        }
+        return render(record)
+    }
+
+    private func cancelApplication(_ userId: String) throws -> Application {
+        guard var record = applications[userId], record.status != "cancelled" else { throw notFound }
+        guard ["draft", "submitted", "info_requested"].contains(record.status) else {
+            throw Failure(status: 409, code: "not_cancellable", message: "Cette demande ne peut plus être annulée.")
+        }
+        record.status = "cancelled"
+        record.awaitingDecision = false
+        applications[userId] = record
+        return render(record)
+    }
+
+    /// Payment confirmed: members with member numbers, active contract, card per beneficiary, invoice, notification.
+    private func activateApplication(_ userId: String, policyId: String) {
+        guard var record = applications[userId], record.status == "approved", let policy = record.policy, policy.id == policyId,
+              let formula = underwriting.formula(record.productId), var account = accounts[userId] else { return }
+        let calendar = Calendar.current
+        let start = LocalDay(date: .now)
+        let endDate = calendar.date(byAdding: DateComponents(year: 1, day: -1), to: start.date) ?? .now
+        let end = LocalDay(date: endDate)
+        let active = ServerStatus(code: "active", label: "Actif")
+        let prefix = underwriting.memberNumberPrefix
+        func memberNumber() -> String {
+            counter += 1
+            return "\(prefix)-\(String(format: "%06d", counter))"
+        }
+
+        account.me.memberNumber = memberNumber()
         account.me.hasActivePolicy = true
-        account.me.memberNumber = "ASP-\(String(format: "%06d", counter))"
-        accounts[pending.userId] = account
+        // Same list as the server's SUB_MEMBER_PERMISSIONS (DESIGN §5.7).
+        account.me.permissions = [Permission.policyView, .cardView, .claimsView, .claimsCreate, .familyView,
+                                  .vaultView, .vaultManage, .paymentsView, .profileEdit].map(\.rawValue)
+        accounts[userId] = account
 
-        var members = [PolicyMember(id: account.beneficiaryId, fullName: account.me.fullName, relationLabel: "Assuré(e) principal(e)", birthDate: account.me.birthDate)]
-        var beneficiaries = [CardBeneficiary(
-            id: account.beneficiaryId, fullName: account.me.fullName, relationLabel: "Assuré(e) principal(e)",
-            memberNumber: account.me.memberNumber ?? "", policyNumber: pending.number, insurerName: "Assur Plus",
-            formulaName: product.name, coverageRate: entry.request.coverageRate, validUntil: end, photoURL: nil,
-            status: ServerStatus(code: "active", label: "Actif"), birthDate: account.me.birthDate)]
+        let territoriality = formula.territorialities.first { $0.code == record.territoriality }?.label
+        let summary = PolicySummary(
+            id: policy.id, number: policy.number, productName: "Santé", formulaName: formula.name, startDate: start, endDate: end,
+            status: active, coverageRate: record.coverageRate ?? formula.coverageRate, territoriality: territoriality)
+        var members: [PolicyMember] = []
+        var beneficiaries: [CardBeneficiary] = []
         var dependents: [Dependent] = []
-        for member in entry.request.dependents {
-            let id = nextId("ben")
-            members.append(PolicyMember(id: id, fullName: "\(member.firstName) \(member.lastName)", relationLabel: member.relation.label, birthDate: member.birthDate))
+        for member in record.members {
+            let isPrincipal = member.relation == .principal
+            let id = isPrincipal ? account.beneficiaryId : nextId("adh")
+            let number = isPrincipal ? (account.me.memberNumber ?? memberNumber()) : memberNumber()
+            let relationLabel = isPrincipal ? "Assuré(e) principal(e)" : member.relation.label
+            members.append(PolicyMember(id: id, fullName: member.fullName, relationLabel: relationLabel, birthDate: member.birthDate))
             beneficiaries.append(CardBeneficiary(
-                id: id, fullName: "\(member.firstName) \(member.lastName)", relationLabel: member.relation.label,
-                memberNumber: "ASP-\(String(format: "%06d", counter + 1))", policyNumber: pending.number, insurerName: "Assur Plus",
-                formulaName: product.name, coverageRate: entry.request.coverageRate, validUntil: end, photoURL: nil,
-                status: ServerStatus(code: "active", label: "Actif"), birthDate: member.birthDate))
-            dependents.append(Dependent(
-                id: id, firstName: member.firstName, lastName: member.lastName, relation: member.relation,
-                relationLabel: member.relation.label, birthDate: member.birthDate, status: ServerStatus(code: "active", label: "Actif"),
-                guarantees: product.guarantees.map(\.label), limits: nil, pendingRequest: nil))
+                id: id, fullName: member.fullName, relationLabel: relationLabel, memberNumber: number, policyNumber: policy.number,
+                insurerName: "Assur Plus", formulaName: formula.name, coverageRate: summary.coverageRate, validUntil: end,
+                photoURL: nil, status: active, birthDate: member.birthDate))
+            if !isPrincipal {
+                dependents.append(Dependent(
+                    id: id, firstName: member.firstName, lastName: member.lastName,
+                    relation: member.relation == .spouse ? .spouse : member.relation == .child ? .child : .other,
+                    relationLabel: relationLabel, birthDate: member.birthDate ?? start, status: active,
+                    guarantees: formula.guarantees.map(\.label), limits: nil, pendingRequest: nil))
+            }
+        }
+        let estimate = record.finalEstimate
+        let exclusions = (estimate?.members ?? []).flatMap { member in member.exclusions.map { "\($0) (\(member.fullName))" } }
+        let waiting = (underwriting.questionnaire.rules?.waitingPeriods ?? []).map { period in
+            let until = calendar.date(byAdding: .month, value: period.months, to: start.date) ?? start.date
+            return "\(period.label) : \(period.months) mois (jusqu'au \(DateText.day(until)))"
         }
         let detail = PolicyDetail(
-            summary: summary, insurerName: "Assur Plus", premiumLabel: Money.format(entry.quote.totalPremium) + " / an",
-            members: members, guarantees: product.guarantees, exclusions: product.exclusions, waitingPeriods: product.waitingPeriods,
-            deductibleLabel: product.deductibleLabel,
-            renewal: RenewalInfo(renewalDate: LocalDay(year: end.year, month: end.month, day: end.day), tacitRenewal: true, terminationDeadline: nil, canRequestTermination: false, info: "Contrat à tacite reconduction."),
-            conditionsVersion: entry.quote.conditionsVersion, pendingTermination: nil)
-        let limit = 1_500_000
-        try? mutateHousehold(pending.userId) {
+            summary: summary, insurerName: "Assur Plus", premiumLabel: Money.format(policy.amountDue) + " / an",
+            members: members, guarantees: formula.guarantees, exclusions: exclusions, waitingPeriods: waiting, deductibleLabel: nil,
+            renewal: RenewalInfo(renewalDate: LocalDay(date: calendar.date(byAdding: .day, value: 1, to: endDate) ?? endDate), tacitRenewal: true, terminationDeadline: nil, canRequestTermination: false, info: "Contrat à tacite reconduction."),
+            conditionsVersion: underwriting.questionnaire.declaration.version, pendingTermination: nil)
+        invoices[policy.id] = "FAC-2026-\(String(format: "%05d", counter))"
+        let limit = formula.annualLimit ?? 0
+        let principalNumber = account.me.memberNumber ?? ""
+        try? mutateHousehold(userId) {
             $0.policy = detail
             $0.limits = Limits(annualLimit: limit, consumed: 0, reimbursed: 0, remaining: limit)
             $0.card = MemberCard(beneficiaries: beneficiaries)
             $0.dependents = DependentsResponse(dependents: dependents, requests: [], canRequestChanges: true, info: nil)
-            $0.notifications.insert(AppNotification(id: "ntf_act_\(policyId)", category: "contract", title: "Contrat activé", body: "Votre contrat \(pending.number) est actif. Votre carte tiers-payant est disponible.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .card, id: nil)), at: 0)
+            $0.notifications.insert(AppNotification(id: "ntf_act_\(policy.id)", category: "contract", title: "Contrat activé", body: "Votre contrat \(policy.number) est actif (adhérent \(principalNumber)). La carte tiers-payant de chaque bénéficiaire est disponible.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .card, id: nil)), at: 0)
         }
+        record.status = "active"
+        record.policy = ApplicationPolicy(id: policy.id, number: policy.number, amountDue: policy.amountDue, status: active, paymentLinkSentTo: policy.paymentLinkSentTo)
+        applications[userId] = record
     }
 
     // MARK: Payments
@@ -627,9 +806,9 @@ actor MockServer: HTTPTransport {
         }
         let amount: Int
         let policyNumber: String?
-        if let pending = pendingPolicies[create.policyId], let quote = quotes[pending.quoteId]?.quote {
-            amount = quote.totalPremium
-            policyNumber = pending.number
+        if let record = applications[userId], record.status == "approved", let policy = record.policy, policy.id == create.policyId {
+            amount = policy.amountDue
+            policyNumber = policy.number
         } else if let policy = try household(userId).policy, policy.summary.id == create.policyId {
             amount = 245_000
             policyNumber = policy.summary.number
@@ -665,7 +844,7 @@ actor MockServer: HTTPTransport {
         let updated = payment
         try mutateHousehold(userId) { $0.payments = $0.payments.map { $0.id == id ? updated : $0 } }
         if payment.isSuccessful, let policyId = pendingPaymentPolicy.removeValue(forKey: id) {
-            activatePolicy(policyId)
+            activateApplication(userId, policyId: policyId)
         }
         return payment
     }
@@ -832,6 +1011,19 @@ actor MockServer: HTTPTransport {
         let dLng = (lng2 - lng1) * .pi / 180
         let a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * .pi / 180) * cos(lat2 * .pi / 180) * sin(dLng / 2) * sin(dLng / 2)
         return r * 2 * atan2(sqrt(a), sqrt(1 - a))
+    }
+
+    private func invoicePDF(_ policy: PolicyDetail, number: String) -> Data {
+        var lines = [
+            "Facture n° \(number)",
+            "Contrat n° \(policy.summary.number) — formule \(policy.summary.formulaName)",
+            "Période : du \(DateText.day(policy.summary.startDate)) au \(DateText.day(policy.summary.endDate))",
+            "",
+            "Bénéficiaires :",
+        ]
+        lines += policy.members.map { "• \($0.fullName) — \($0.relationLabel)" }
+        lines += ["", "Prime annuelle : \(policy.premiumLabel ?? "")", "Statut : payée"]
+        return MockDocuments.pdf(title: "Facture", lines: lines)
     }
 
     private func conditionsPDF(_ policy: PolicyDetail) -> Data {

@@ -5,6 +5,7 @@
       "shouldTranslate": false
     },
     "%@ %@": {
+      "extractionState": "stale",
       "localizations": {
         "fr": {
           "stringUnit": {
@@ -37,6 +38,38 @@
       },
       "shouldTranslate": false
     },
+    "%@ · %lld ans": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld years old"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ · %2$lld ans"
+          }
+        }
+      }
+    },
+    "%@ · %lld ans · bénéficiaire %lld sur %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld years old · beneficiary %lld of %lld"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ · %2$lld ans · bénéficiaire %3$lld sur %4$lld"
+          }
+        }
+      }
+    },
     "%@ · né(e) le %@": {
       "localizations": {
         "en": {
@@ -65,11 +98,23 @@
       "shouldTranslate": false
     },
     "%@%@": {
+      "extractionState": "stale",
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "new",
             "value": "%1$@%2$@"
+          }
+        }
+      },
+      "shouldTranslate": false
+    },
+    "%@%@%@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@%2$@%3$@"
           }
         }
       },
@@ -127,6 +172,19 @@
           }
         }
       }
+    },
+    "(facultatif)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(optional)"
+          }
+        }
+      }
+    },
+    "120/80": {
+      "shouldTranslate": false
     },
     "77 123 45 67": {
       "shouldTranslate": false
@@ -221,6 +279,16 @@
         }
       }
     },
+    "Adresse (commune, quartier)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address (municipality, neighbourhood)"
+          }
+        }
+      }
+    },
     "Adresse e-mail invalide.": {
       "localizations": {
         "en": {
@@ -291,6 +359,16 @@
         }
       }
     },
+    "Ajouter mon conjoint ou ma conjointe": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add my spouse"
+          }
+        }
+      }
+    },
     "Ajouter un ayant droit": {
       "localizations": {
         "en": {
@@ -307,6 +385,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add a document"
+          }
+        }
+      }
+    },
+    "Ajouter un enfant": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a child"
           }
         }
       }
@@ -332,6 +420,7 @@
       }
     },
     "Ajoutez votre conjoint(e) ou vos enfants pour les couvrir.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -377,6 +466,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancel"
+          }
+        }
+      }
+    },
+    "Annuler la demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel the application"
+          }
+        }
+      }
+    },
+    "Annuler ma demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel my application"
+          }
+        }
+      }
+    },
+    "Annuler votre demande ?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel your application?"
           }
         }
       }
@@ -441,6 +560,16 @@
         }
       }
     },
+    "Après l'envoi, l'assureur étudie votre demande. Vous serez informé de sa décision par e-mail et dans l'application.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Once sent, the insurer reviews your application. You'll be informed of the decision by email and in the app."
+          }
+        }
+      }
+    },
     "Assistant": {
       "localizations": {
         "en": {
@@ -477,6 +606,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Main policyholder"
+          }
+        }
+      }
+    },
+    "Assuré(e) principal(e)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main insured"
           }
         }
       }
@@ -662,6 +801,7 @@
       }
     },
     "Ayants droit": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -811,12 +951,42 @@
         }
       }
     },
+    "Ces questions sont posées une seule fois pour la demande.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These questions are asked only once for the application."
+          }
+        }
+      }
+    },
     "Cette carte est déjà dans Cartes (Wallet).": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "This card is already in Wallet."
+          }
+        }
+      }
+    },
+    "Cette formule couvre au plus %lld ayants droit : retirez-en %lld pour continuer, ou revenez choisir une autre formule.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plan covers at most %lld dependants: remove %lld to continue, or go back and choose another plan."
+          }
+        }
+      }
+    },
+    "Cette formule couvre au plus %lld ayants droit et vous en avez ajouté %lld : choisissez une autre formule ou retirez-en %lld à l'étape suivante.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plan covers at most %lld dependants and you have added %lld: choose another plan or remove %lld at the next step."
           }
         }
       }
@@ -872,11 +1042,32 @@
       }
     },
     "Choisissez une formule, obtenez votre devis et payez par Wave, Orange Money ou carte. Moins de 3 minutes.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Choose a plan, get your quote and pay with Wave, Orange Money or card. Under 3 minutes."
+          }
+        }
+      }
+    },
+    "Choisissez une formule, répondez au questionnaire médical et envoyez votre demande. Après validation par l'assureur, payez par Wave, Orange Money ou carte.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a plan, answer the medical questionnaire and send your application. Once the insurer approves it, pay with Wave, Orange Money or card."
+          }
+        }
+      }
+    },
+    "Choisissez votre formule": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose your plan"
           }
         }
       }
@@ -911,6 +1102,26 @@
         }
       }
     },
+    "Cochez au moins une affection.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tick at least one condition."
+          }
+        }
+      }
+    },
+    "Cochez la ou les affections concernées :": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tick the condition(s) concerned:"
+          }
+        }
+      }
+    },
     "Code SMS": {
       "localizations": {
         "en": {
@@ -927,6 +1138,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "6-digit verification code"
+          }
+        }
+      }
+    },
+    "Compléter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete"
+          }
+        }
+      }
+    },
+    "Compléter mon dossier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete my application"
+          }
+        }
+      }
+    },
+    "Complétez les informations des bénéficiaires signalés pour continuer.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete the details of the flagged beneficiaries to continue."
+          }
+        }
+      }
+    },
+    "Continuer ma demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue my application"
+          }
+        }
+      }
+    },
+    "Demande %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application %@"
+          }
+        }
+      }
+    },
+    "Demande envoyée": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application sent"
           }
         }
       }
@@ -1091,6 +1362,16 @@
         }
       }
     },
+    "Couverture %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coverage %@"
+          }
+        }
+      }
+    },
     "Créer mon compte": {
       "localizations": {
         "en": {
@@ -1112,11 +1393,22 @@
       }
     },
     "Créer un mot de passe": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Create a password"
+          }
+        }
+      }
+    },
+    "Créez votre compte pour commencer votre demande. Votre e-mail servira d'identifiant.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create your account to start your application. Your email will be your login."
           }
         }
       }
@@ -1147,6 +1439,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Date of birth"
+          }
+        }
+      }
+    },
+    "Demande acceptée": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application approved"
+          }
+        }
+      }
+    },
+    "Demande annulée": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application cancelled"
           }
         }
       }
@@ -1183,6 +1495,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancellation request"
+          }
+        }
+      }
+    },
+    "Demande en cours": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application in progress"
+          }
+        }
+      }
+    },
+    "Demande refusée": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application declined"
           }
         }
       }
@@ -1238,6 +1570,7 @@
       }
     },
     "Devis valable jusqu'au %@": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1253,6 +1586,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Distance"
+          }
+        }
+      }
+    },
+    "Document reçu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Document received"
+          }
+        }
+      }
+    },
+    "Documents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents"
           }
         }
       }
@@ -1298,11 +1651,22 @@
       }
     },
     "Début de couverture": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Coverage start"
+          }
+        }
+      }
+    },
+    "Déclaration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Declaration"
           }
         }
       }
@@ -1337,6 +1701,16 @@
         }
       }
     },
+    "Déclarez un sinistre en photographiant la facture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File a claim by taking a photo of the invoice"
+          }
+        }
+      }
+    },
     "Déclaré le": {
       "localizations": {
         "en": {
@@ -1357,7 +1731,28 @@
         }
       }
     },
+    "Délais d'attente": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting periods"
+          }
+        }
+      }
+    },
+    "Délais d'attente : %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting periods: %@"
+          }
+        }
+      }
+    },
     "Détail de la prime": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1398,6 +1793,7 @@
       }
     },
     "E-mail (facultatif)": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1423,6 +1819,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "In progress"
+          }
+        }
+      }
+    },
+    "En cours d'étude": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Under review"
+          }
+        }
+      }
+    },
+    "Encore %lld document(s) obligatoire(s).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld required document(s) left."
+          }
+        }
+      }
+    },
+    "Encore %lld réponse(s) à compléter sur cette page.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld answer(s) left to complete on this page."
           }
         }
       }
@@ -1517,6 +1943,16 @@
         }
       }
     },
+    "Envoyer ma demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send my application"
+          }
+        }
+      }
+    },
     "Envoyer un message": {
       "localizations": {
         "en": {
@@ -1547,12 +1983,62 @@
         }
       }
     },
+    "Estimation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimate"
+          }
+        }
+      }
+    },
+    "Estimation indisponible pour le moment.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimate unavailable for now."
+          }
+        }
+      }
+    },
+    "Estimation sous réserve de validation par l'assureur.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimate subject to the insurer's approval."
+          }
+        }
+      }
+    },
+    "Exclusions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exclusions"
+          }
+        }
+      }
+    },
     "Exclusions et carences": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Exclusions and waiting periods"
+          }
+        }
+      }
+    },
+    "Facultatif": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional"
           }
         }
       }
@@ -1607,6 +2093,16 @@
         }
       }
     },
+    "Format attendu : 12/8 ou 120/80.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expected format: 12/8 or 120/80."
+          }
+        }
+      }
+    },
     "Formule": {
       "localizations": {
         "en": {
@@ -1643,6 +2139,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Coverage"
+          }
+        }
+      }
+    },
+    "Garder ma demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep my application"
           }
         }
       }
@@ -1718,6 +2224,7 @@
       }
     },
     "Identifiant": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1727,7 +2234,18 @@
         }
       }
     },
+    "Identifiant ou e-mail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Username or email"
+          }
+        }
+      }
+    },
     "Identification": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1787,6 +2305,16 @@
         }
       }
     },
+    "Informations demandées": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information requested"
+          }
+        }
+      }
+    },
     "Informations du justificatif": {
       "localizations": {
         "en": {
@@ -1797,7 +2325,18 @@
         }
       }
     },
+    "Informations incomplètes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete details"
+          }
+        }
+      }
+    },
     "Informations personnelles": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1828,11 +2367,22 @@
       }
     },
     "J'ai lu et j'accepte les conditions particulières": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "I have read and accept the policy conditions"
+          }
+        }
+      }
+    },
+    "Je certifie l'exactitude de mes déclarations et j'accepte cette déclaration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I certify that my statements are accurate and I accept this declaration"
           }
         }
       }
@@ -1873,6 +2423,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "The assistant is writing its answer…"
+          }
+        }
+      }
+    },
+    "L'assureur étudie votre dossier. Vous recevrez sa décision par e-mail et dans l'application, avec le montant définitif de votre prime.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The insurer is reviewing your application. You'll receive the decision by email and in the app, with the final amount of your premium."
+          }
+        }
+      }
+    },
+    "L'assureur étudie votre dossier. Vous serez informé de sa décision par e-mail et dans l'application.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The insurer is reviewing your application. You'll be informed of the decision by email and in the app."
           }
         }
       }
@@ -2457,6 +3027,26 @@
         }
       }
     },
+    "Nouvelle demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New application"
+          }
+        }
+      }
+    },
+    "Nouvelle souscription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New subscription"
+          }
+        }
+      }
+    },
     "Numéro de sinistre": {
       "localizations": {
         "en": {
@@ -2527,6 +3117,16 @@
         }
       }
     },
+    "N° d'adhérent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Member no."
+          }
+        }
+      }
+    },
     "N° d'assuré": {
       "localizations": {
         "en": {
@@ -2543,6 +3143,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Policy no."
+          }
+        }
+      }
+    },
+    "N° de demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application no."
           }
         }
       }
@@ -2583,6 +3193,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "OK"
+          }
+        }
+      }
+    },
+    "Obligatoire": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required"
           }
         }
       }
@@ -2727,6 +3347,16 @@
         }
       }
     },
+    "Payer ma prime": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pay my premium"
+          }
+        }
+      }
+    },
     "Payé": {
       "localizations": {
         "en": {
@@ -2793,6 +3423,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Additional documents requested"
+          }
+        }
+      }
+    },
+    "Pièces à fournir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents to provide"
+          }
+        }
+      }
+    },
+    "Plafond annuel %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annual limit %@"
           }
         }
       }
@@ -2918,11 +3568,32 @@
       }
     },
     "Prime %@": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Premium %@"
+          }
+        }
+      }
+    },
+    "Prime de base": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base premium"
+          }
+        }
+      }
+    },
+    "Prime définitive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Final premium"
           }
         }
       }
@@ -3027,6 +3698,16 @@
         }
       }
     },
+    "Présentez votre carte digitale chez le prestataire": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show your digital card to the healthcare provider"
+          }
+        }
+      }
+    },
     "Période": {
       "localizations": {
         "en": {
@@ -3077,12 +3758,53 @@
         }
       }
     },
+    "Questionnaire de %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@'s questionnaire"
+          }
+        }
+      }
+    },
     "Questionnaire de santé": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Health questionnaire"
+          }
+        }
+      }
+    },
+    "Questionnaire médical": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Medical questionnaire"
+          }
+        }
+      }
+    },
+    "Questions générales": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General questions"
+          }
+        }
+      }
+    },
+    "Qui souhaitez-vous couvrir ?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Who would you like to cover?"
           }
         }
       }
@@ -3143,6 +3865,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reimbursed"
+          }
+        }
+      }
+    },
+    "Remplacer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace"
           }
         }
       }
@@ -3247,6 +3979,16 @@
         }
       }
     },
+    "Retour à l'accueil": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to home"
+          }
+        }
+      }
+    },
     "Retrait de %@": {
       "localizations": {
         "en": {
@@ -3268,6 +4010,7 @@
       }
     },
     "Récapitulatif": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3323,6 +4066,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reference %@"
+          }
+        }
+      }
+    },
+    "Répondez pour %@ avec exactitude. Vos réponses sont confidentielles et transmises uniquement à l'assureur.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Answer accurately for %@. Your answers are confidential and shared only with the insurer."
           }
         }
       }
@@ -3397,6 +4150,16 @@
         }
       }
     },
+    "Saisissez un nombre.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a number."
+          }
+        }
+      }
+    },
     "Saisissez votre numéro : vous recevrez un code pour choisir un nouveau mot de passe.": {
       "localizations": {
         "en": {
@@ -3457,6 +4220,16 @@
         }
       }
     },
+    "Sicap Liberté, rue 10": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sicap Liberté, rue 10"
+          }
+        }
+      }
+    },
     "Sinistre": {
       "localizations": {
         "en": {
@@ -3498,6 +4271,7 @@
       }
     },
     "Souscripteur": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3518,6 +4292,7 @@
       }
     },
     "Souscrire maintenant": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3528,6 +4303,7 @@
       }
     },
     "Souscrivez en moins de 3 minutes": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3543,6 +4319,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Specialists"
+          }
+        }
+      }
+    },
+    "Statut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Status"
           }
         }
       }
@@ -3637,6 +4423,16 @@
         }
       }
     },
+    "Surprime (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Surcharge (%@)"
+          }
+        }
+      }
+    },
     "Sécurité": {
       "localizations": {
         "en": {
@@ -3653,6 +4449,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Automatic renewal"
+          }
+        }
+      }
+    },
+    "Tarif provisoire": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provisional rate"
           }
         }
       }
@@ -3728,6 +4534,7 @@
       }
     },
     "Total %@": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3777,6 +4584,16 @@
         }
       }
     },
+    "Trouvez une pharmacie ou une clinique conventionnée": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find a partner pharmacy or clinic"
+          }
+        }
+      }
+    },
     "Type de message": {
       "localizations": {
         "en": {
@@ -3807,6 +4624,16 @@
         }
       }
     },
+    "Télécharger la facture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download the invoice"
+          }
+        }
+      }
+    },
     "Téléphone": {
       "localizations": {
         "en": {
@@ -3818,11 +4645,22 @@
       }
     },
     "Téléphone vérifié": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Verified phone"
+          }
+        }
+      }
+    },
+    "Un lien de paiement a aussi été envoyé à %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A payment link was also sent to %@."
           }
         }
       }
@@ -3857,12 +4695,32 @@
         }
       }
     },
+    "Une photo par bénéficiaire, la pièce d'identité des adultes, l'extrait de naissance ou la CNI des mineurs. Le carnet de vaccination est facultatif.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A photo for each beneficiary, an ID for adults, a birth certificate or national ID card for minors. The vaccination booklet is optional."
+          }
+        }
+      }
+    },
     "Utiliser le code": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Use passcode"
+          }
+        }
+      }
+    },
+    "Utiliser un document d'exemple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a sample document"
           }
         }
       }
@@ -3887,7 +4745,24 @@
         }
       }
     },
+    "Valeur attendue entre %@ et %@%@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expected value between %@ and %@%@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Valeur attendue entre %1$@ et %2$@%3$@."
+          }
+        }
+      }
+    },
     "Validation": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3918,6 +4793,7 @@
       }
     },
     "Valider et payer": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3987,6 +4863,16 @@
         }
       }
     },
+    "Voir le réseau de soins conventionné": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See the partner care network"
+          }
+        }
+      }
+    },
     "Voir ma carte": {
       "localizations": {
         "en": {
@@ -4018,6 +4904,7 @@
       }
     },
     "Vos réponses sont confidentielles et transmises uniquement à l'assureur.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4047,12 +4934,53 @@
         }
       }
     },
+    "Votre compte": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account"
+          }
+        }
+      }
+    },
+    "Votre contrat est actif. La carte tiers-payant de chaque bénéficiaire est disponible ; la facture et les conditions particulières vous ont été envoyées par e-mail.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your policy is active. Each beneficiary's direct billing card is available; the invoice and the policy conditions have been sent to you by email."
+          }
+        }
+      }
+    },
     "Votre contrat est émis et votre carte tiers-payant est disponible. Les conditions particulières sont consultables dans « Mon contrat ».": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Your policy is issued and your direct billing card is available. The policy conditions are in “My policy”."
+          }
+        }
+      }
+    },
+    "Votre demande": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your application"
+          }
+        }
+      }
+    },
+    "Votre demande est enregistrée. Reprenez-la là où vous l'avez laissée.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your application is saved. Pick up where you left off."
           }
         }
       }
@@ -4077,12 +5005,33 @@
         }
       }
     },
+    "Votre estimation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your estimate"
+          }
+        }
+      }
+    },
     "Votre identifiant": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Your username"
+          }
+        }
+      }
+    },
+    "Votre identifiant ou e-mail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your username or email"
           }
         }
       }
@@ -4108,6 +5057,7 @@
       }
     },
     "Votre numéro": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4118,6 +5068,7 @@
       }
     },
     "Votre numéro de téléphone servira d'identifiant. Nous allons le vérifier par SMS.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4128,6 +5079,7 @@
       }
     },
     "Votre prime": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4168,6 +5120,7 @@
       }
     },
     "Vous allez renseigner vos informations, répondre au questionnaire de santé, choisir vos garanties puis payer en ligne.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4198,6 +5151,7 @@
       }
     },
     "Vous vous connecterez avec un code reçu par SMS.": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4213,6 +5167,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "You're offline"
+          }
+        }
+      }
+    },
+    "Vous, votre conjoint(e) et vos enfants. Jusqu'à %lld ayants droit avec cette formule.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You, your spouse and your children. Up to %lld dependants with this plan."
           }
         }
       }
@@ -4311,6 +5275,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Email support"
+          }
+        }
+      }
+    },
+    "Éléments manquants": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing items"
           }
         }
       }

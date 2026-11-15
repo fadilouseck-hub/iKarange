@@ -99,6 +99,18 @@ struct OtherFeaturesTests {
 
         router.open(url: URL(string: "https://evil.example/claims/1")!) // other schemes are ignored
         #expect(router.presentedSheet == .subscription)
+
+        // The provider's return URL is handled by the payment flow (polling): it neither dismisses the flow
+        // nor opens a "return" payment screen.
+        router.open(url: URL(string: "assurplus://payments/return")!)
+        #expect(router.presentedSheet == .subscription)
+        #expect(router.selectedTab == .home)
+        #expect(router.homePath.count == 2)
+
+        // Other payment links still open the payment.
+        router.open(url: URL(string: "assurplus://payments/pay_9")!)
+        #expect(router.presentedSheet == nil)
+        #expect(router.homePath.count == 2)
     }
 
     @Test func pushPayloadCarriesOnlyATarget() {

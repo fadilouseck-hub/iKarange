@@ -21,6 +21,15 @@ struct RootView: View {
             }
         }
         .animation(.default, value: env.session.state)
+        // The online application is presented above both the welcome and the signed-in screens: it starts signed
+        // out (account step) and continues after the sign-in without losing its state. It holds medical answers and
+        // documents, so it goes away while locked (the draft is saved on the server) and comes back once unlocked.
+        .sheet(isPresented: Binding(
+            get: { env.presentsSubscription },
+            set: { if !$0, env.presentsSubscription { env.router.presentedSheet = nil } }
+        )) {
+            SubscriptionFlowView()
+        }
         // Hide health data in the app switcher.
         .overlay {
             if scenePhase != .active && env.session.state != .signedOut {
@@ -42,8 +51,9 @@ struct RootView: View {
                 break
             }
         }
+        // The navigation is reset when the session ends (`AuthSession.onSessionEnd`), not when the launch ends
+        // signed out: a link opened at launch (e.g. `assurplus://subscribe`) survives it.
         .onChange(of: env.session.state) { _, state in
-            if state == .signedOut { env.router.reset() }
             if state == .signedIn, !env.isMock { Task { await AppDelegate.requestPushAuthorization() } }
         }
     }

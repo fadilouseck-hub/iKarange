@@ -184,7 +184,7 @@ struct UploadCreateRequest: Codable, Sendable {
     let fileName: String
     let mimeType: String
     let size: Int
-    /// "claim_document", "vault_document", "dependent_document", "profile_photo".
+    /// "claim_document", "vault_document", "dependent_document", "profile_photo", "subscription_document".
     let purpose: String
 }
 

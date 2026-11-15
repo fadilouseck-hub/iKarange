@@ -2,145 +2,436 @@ import Foundation
 import Testing
 @testable import AssurPlus
 
-/// Counts quote requests going through the mock server.
-actor CountingTransport: HTTPTransport {
-    let inner: HTTPTransport
-    private(set) var quoteRequests = 0
-    init(_ inner: HTTPTransport) { self.inner = inner }
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        if request.url!.path.hasSuffix("/quotes") { quoteRequests += 1 }
-        return try await inner.send(request)
-    }
-}
-
+/// Online subscription with underwriting approval, against the in-process MockServer (SAMPLE matrix,
+/// provisional formulas of `mock-subscription.json`).
 @MainActor
-@Suite("Subscription & payment")
+@Suite("Subscription application & payment")
 struct SubscriptionTests {
-    /// A freshly registered user without a contract.
-    private func newUser() async throws -> (AppEnvironment, CountingTransport) {
-        let tokens = InMemoryTokenStore()
-        let counting = CountingTransport(MockServer(latency: .zero))
-        let api = AssurAPI(client: APIClient(baseURL: MockServer.baseURL, transport: counting, tokens: tokens))
-        let env = AppEnvironment(
-            api: api, uploader: ResumableUploader(api: api), cache: SwiftDataCache(inMemory: true),
-            settings: AppSettings(defaults: UserDefaults(suiteName: "tests-\(UUID().uuidString)")!), tokens: tokens,
-            biometrics: AlwaysBiometrics(), paymentLauncher: MockPaymentLauncher(), wallet: MockWallet(), isMock: true,
-            language: LanguageSettings(defaults: UserDefaults(suiteName: "lang-\(UUID().uuidString)")!, preferred: ["fr"]))
-        let challenge = try await api.sendOTP(phone: "+221781112233", purpose: .register)
-        let token = try await api.verifyOTP(requestId: challenge.otpRequestId, code: MockServer.otpCode).verificationToken
-        env.session.didAuthenticate(try await api.register(RegisterRequest(
-            verificationToken: token, firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1992, month: 5, day: 4),
-            gender: .female, email: nil, address: nil, city: "Thiès", password: "motdepasse", cguVersion: "CGU-2026-01")))
-        return (env, counting)
+    private static let child = (first: "Awa", birth: LocalDay(year: 2020, month: 3, day: 1))
+
+    /// A freshly registered applicant (no OTP), signed in, without contract.
+    private func newApplicant(email: String = "ndeye.fall@example.com") async throws -> AppEnvironment {
+        let env = makeMockEnvironment()
+        env.session.didAuthenticate(try await env.api.register(RegisterRequest(
+            firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+            email: email, phone: "+221781112233", address: "Mermoz", city: "Dakar", password: "motdepasse",
+            cguVersion: "CGU-2026-01")))
+        return env
     }
 
-    private func answerNo(_ model: SubscriptionViewModel) {
-        for question in model.visibleQuestions where question.kind == .boolean { model.answers[question.id] = "false" }
-    }
-
-    @Test func conditionalQuestionAppearsOnlyAfterYes() async throws {
-        let (env, _) = try await newUser()
+    private func loadedModel(_ env: AppEnvironment) async -> SubscriptionViewModel {
         let model = SubscriptionViewModel(env: env)
         await model.load()
-        #expect(!model.visibleQuestions.contains { $0.id == "q_chronic_detail" })
-        model.answers["q_chronic"] = "true"
-        #expect(model.visibleQuestions.contains { $0.id == "q_chronic_detail" })
-        answerNo(model)
-        model.answers["q_chronic"] = "true"
-        #expect(!model.questionnaireComplete) // detail is required
-        model.answers["q_chronic_detail"] = "asthma"
-        #expect(model.questionnaireComplete)
+        return model
     }
 
-    @Test func quoteIsDebouncedAndRecalculatedFromServer() async throws {
-        let (env, counting) = try await newUser()
-        let model = SubscriptionViewModel(env: env)
-        model.quoteDebounce = .milliseconds(80)
-        await model.load()
-        answerNo(model)
+    private func question(_ model: SubscriptionViewModel, _ id: String) throws -> SubscriptionQuestionnaire.Question {
+        let questionnaire = try #require(model.questionnaire)
+        return try #require((questionnaire.sections.flatMap(\.questions) + questionnaire.general).first { $0.id == id })
+    }
 
-        // Several quick changes → a single request for the final state.
-        for rate in [70, 80, 90, 100] {
-            model.coverageRate = rate
-            model.scheduleQuote()
+    /// Answers every applicable question of the current page: "Non", valid numbers and texts, except `yes`
+    /// (question id → items, empty for a boolean).
+    private func answerPage(_ model: SubscriptionViewModel, yes: [String: [String]] = [:]) {
+        let ref = model.questionnaireMember?.ref
+        let questions = model.questionnaireMember.map { model.applicableQuestions(for: $0) } ?? model.generalQuestions
+        for question in questions {
+            switch question.kind {
+            case .boolean:
+                model.setValue(yes[question.id] == nil ? "false" : "true", for: question, member: ref)
+            case .pathologies:
+                if let items = yes[question.id] {
+                    model.setValue("true", for: question, member: ref)
+                    for item in items { model.toggleItem(item, for: question, member: ref) }
+                } else {
+                    model.setValue("false", for: question, member: ref)
+                }
+            case .number:
+                model.setValue(question.id == "heightCm" ? "165" : "62", for: question, member: ref)
+            case .text where question.required:
+                model.setValue("Comptable", for: question, member: ref)
+            default:
+                break
+            }
         }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(await counting.quoteRequests == 1)
-        let at100 = try #require(model.quote)
-        #expect(at100.eligible)
-
-        model.coverageRate = 70
-        model.scheduleQuote()
-        try await Task.sleep(for: .milliseconds(300))
-        let at70 = try #require(model.quote)
-        #expect(at70.totalPremium < at100.totalPremium)
-
-        model.addDependent(QuoteMember(firstName: "Awa", lastName: "Fall", relation: .child, birthDate: LocalDay(year: 2020, month: 1, day: 1), gender: .female))
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(model.quote?.perMember.count == 2)
-        #expect(model.quote!.totalPremium > at70.totalPremium)
     }
 
-    @Test func healthAnswersDriveSurchargeAndEligibility() async throws {
-        let (env, _) = try await newUser()
-        let model = SubscriptionViewModel(env: env)
-        await model.load()
-        answerNo(model)
-        model.answers["q_chronic"] = "true"
-        model.answers["q_chronic_detail"] = "diabetes"
-        await model.fetchQuote(try #require(model.quoteRequest))
-        #expect(model.quote?.surcharges.isEmpty == false)
-        #expect(model.quote?.eligible == true)
-
-        model.answers["q_incurable"] = "true"
-        await model.fetchQuote(try #require(model.quoteRequest))
-        #expect(model.quote?.eligible == false)
-        #expect(model.quote?.messages.contains { $0.level == .error } == true)
+    /// Formula → beneficiaries (+ one child) → questionnaires → documents, with the principal's "yes" answers.
+    private func fillApplication(_ env: AppEnvironment, productId: String = "frm_1", principalYes: [String: [String]] = [:]) async throws -> SubscriptionViewModel {
+        let model = await loadedModel(env)
+        #expect(model.step == .formula)
+        model.select(product: model.products.first { $0.id == productId })
+        await model.next()
+        #expect(model.step == .beneficiaries)
+        model.addMember(relation: .child, firstName: Self.child.first, lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        await model.next()
+        #expect(model.step == .questionnaire)
+        answerPage(model, yes: principalYes) // principal
+        await model.next()
+        answerPage(model) // child
+        await model.next()
+        #expect(model.questionnaireMember == nil)
+        answerPage(model) // general questions
+        await model.next()
+        #expect(model.step == .documents)
+        let sample = try #require(DocumentSource.fromImages([MockDocuments.sampleDocument(title: "Exemple")], baseName: "doc"))
+        for member in model.members {
+            for rule in model.documentRules(for: member) where rule.required {
+                await model.upload(sample, member: member.ref, kind: rule.kind)
+            }
+        }
+        #expect(model.missingDocuments.isEmpty)
+        return model
     }
 
-    @Test func fullSubscriptionPaysAndActivatesTheContract() async throws {
-        let (env, _) = try await newUser()
-        #expect(try await env.api.dashboard().policy == nil)
-        let model = SubscriptionViewModel(env: env)
-        await model.load()
+    // MARK: Questionnaire
 
-        await model.next() // identification → personal
-        await model.next() // personal → health
-        #expect(model.step == .health)
-        answerNo(model)
-        await model.next() // → guarantees
-        model.select(product: model.products.first { $0.name == "Essentiel" })
-        await model.fetchQuote(try #require(model.quoteRequest))
-        await model.next() // → premium
-        await model.next() // → validation
-        #expect(model.step == .validation)
+    @Test func questionnaireApplicabilityBySexAndAge() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        let questionnaire = try #require(model.questionnaire)
+        let gynecology = try question(model, "gynecologie")
+        let tobacco = try question(model, "tabac")
+        let profession = try question(model, "profession")
+        let adult = LocalDay(year: 1990, month: 1, day: 1)
+        let teenager = LocalDay(date: Calendar.current.date(byAdding: .year, value: -14, to: .now)!)
+        #expect(questionnaire.applies(gynecology, gender: .female, birthDate: adult))
+        #expect(!questionnaire.applies(gynecology, gender: .male, birthDate: adult))
+        #expect(!questionnaire.applies(gynecology, gender: .female, birthDate: Self.child.birth)) // minAge 12
+        #expect(questionnaire.applies(tobacco, gender: .male, birthDate: teenager))
+        #expect(!questionnaire.applies(tobacco, gender: .male, birthDate: Self.child.birth))
+        #expect(!questionnaire.applies(profession, gender: .male, birthDate: teenager)) // minAge 18
+
+        model.addMember(relation: .child, firstName: Self.child.first, lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        let child = try #require(model.members.last)
+        let ids = Set(model.applicableQuestions(for: child).map(\.id))
+        #expect(ids.isDisjoint(with: ["tabac", "alcool", "profession", "bloodPressure", "gynecologie", "grossesse"]))
+        #expect(ids.isSuperset(of: ["heightCm", "weightKg", "hospitalisation", "coeur", "sang"]))
+        let principal = try #require(model.principal)
+        #expect(model.applicableQuestions(for: principal).contains { $0.id == "grossesse" })
+
+        // Documents per beneficiary: ID for adults, birth certificate for minors.
+        #expect(model.documentRules(for: principal).map(\.kind) == ["photo", "identity", "vaccination"])
+        #expect(model.documentRules(for: child).map(\.kind) == ["photo", "birth_certificate", "vaccination"])
+    }
+
+    @Test func unknownValuesFallBack() throws {
+        let decoder = JSONCoding.decoder()
+        let question = try decoder.decode(SubscriptionQuestionnaire.Question.self, from: Data(#"{"id":"x","label":"X","kind":"date_range","required":true}"#.utf8))
+        #expect(question.kind == .text) // unknown kind → text
+        let member = try decoder.decode(ApplicationMember.self, from: Data(#"{"ref":"m9","relation":"parent","firstName":"A","lastName":"B","birthDate":"1950-01-01","gender":"M"}"#.utf8))
+        #expect(member.relation == .other)
+        #expect(member.answers.isEmpty)
+        // A partial member as the server echoes it (null names, birth date and sex are accepted while drafting).
+        let partial = try decoder.decode(ApplicationMember.self, from: Data(#"{"ref":"m2","gender":null,"answers":[],"lastName":"Revue","relation":"child","birthDate":null,"firstName":null}"#.utf8))
+        #expect(partial.firstName.isEmpty && partial.lastName == "Revue" && partial.birthDate == nil && partial.gender == nil)
+        #expect(!partial.isComplete)
+        let message = try decoder.decode(Message.self, from: Data(#"{"level":"critical","text":"…"}"#.utf8))
+        #expect(message.level == .info)
+        #expect(Application.Status(code: "on_hold") == .unknown("on_hold"))
+        #expect(Estimate.Decision(code: "review") == .review)
+    }
+
+    @Test func requiredAnswersAndValidation() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        await model.next() // formula → beneficiaries
+        await model.next() // → questionnaire (principal only)
+        #expect(model.step == .questionnaire)
         #expect(!model.canContinue)
-        model.acceptedConditions = true
-        await model.next() // creates policy → payment
-        #expect(model.step == .payment)
-        let created = try #require(model.createdPolicy)
-        #expect(created.status.code == "pending_payment")
+        #expect(!model.currentPageMissing.isEmpty)
+        answerPage(model)
+        #expect(model.canContinue)
 
-        let payment = try #require(model.payment)
+        let height = try question(model, "heightCm")
+        model.setValue("400", for: height, member: "m1")
+        #expect(!model.canContinue)
+        #expect(model.validationMessage(height, answer: model.answer(height, member: "m1")) != nil)
+        model.setValue("165", for: height, member: "m1")
+
+        let pressure = try question(model, "bloodPressure") // optional, but must be valid when given
+        model.setValue("12-8", for: pressure, member: "m1")
+        #expect(!model.canContinue)
+        model.setValue("12/8", for: pressure, member: "m1")
+        #expect(model.canContinue)
+
+        let tobacco = try question(model, "tabac")
+        model.setValue("", for: tobacco, member: "m1")
+        #expect(model.currentPageMissing.map(\.id) == ["tabac"])
+    }
+
+    @Test func pathologiesYesRequiresAnItem() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        await model.next()
+        await model.next()
+        answerPage(model)
+        let heart = try question(model, "coeur")
+        model.setValue("true", for: heart, member: "m1")
+        #expect(!model.canContinue)
+        #expect(model.validationMessage(heart, answer: model.answer(heart, member: "m1")) == "Cochez au moins une affection.")
+        model.toggleItem("hypertension", for: heart, member: "m1")
+        #expect(model.canContinue)
+        model.toggleItem("hypertension", for: heart, member: "m1")
+        #expect(!model.canContinue)
+        model.setValue("false", for: heart, member: "m1")
+        #expect(model.canContinue)
+    }
+
+    // MARK: Estimate
+
+    @Test func estimateRenderingInputs() async throws {
+        let env = try await newApplicant()
+        let model = try await fillApplication(env, principalYes: ["tabac": [], "coeur": ["hypertension"], "sang": ["drepanocytose"]])
+        await model.next() // documents → estimate (saved, recomputed by the server)
+        #expect(model.step == .estimate)
+        let estimate = try #require(model.estimate)
+        #expect(!estimate.isFinal)
+        #expect(estimate.provisionalPricing)
+        #expect(estimate.decision == .surcharge)
+        #expect(estimate.messages.contains { $0.text == "Estimation sous réserve de validation par l'assureur." })
+        #expect(estimate.periodLabel == "par an")
+        #expect(estimate.waitingPeriods == ["Lunetterie : 6 mois", "Maternité : 10 mois", "Prothèses : 10 mois", "Maladies chroniques : 12 mois"])
+
+        let principal = try #require(estimate.members.first { $0.ref == "m1" })
+        #expect(principal.surcharges == [Estimate.Surcharge(label: "Tabac", rate: 8), Estimate.Surcharge(label: "Cœur", rate: 15)])
+        #expect(principal.surchargeRate == 23)
+        #expect(principal.exclusions == ["Drépanocytose"])
+        #expect(principal.basePremium == 95_000) // sample barème, Essentiel
+        #expect(principal.surchargeAmount == 21_850)
+        #expect(principal.premium == 116_850)
+        let child = try #require(estimate.members.first { $0.ref == "m2" })
+        #expect(child.surchargeRate == 0 && child.premium == 33_500)
+        #expect(estimate.fees.map(\.label) == ["Frais d'adhésion"])
+        #expect(estimate.totalPremium == 116_850 + 33_500 + estimate.fees.reduce(0) { $0 + $1.amount })
+    }
+
+    @Test func missingPriceIsZeroAndShownAsPending() async throws {
+        let env = try await newApplicant()
+        let principal = ApplicationMember(ref: "m1", relation: .principal, firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female)
+        // Child prices of the sample barème stop at 25 years: no price row for a 27-year-old child.
+        let grownUp = ApplicationMember(ref: "m2", relation: .child, firstName: "Grand", lastName: "Enfant", birthDate: LocalDay(year: 1999, month: 1, day: 1), gender: .male)
+        let saved = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal, grownUp], general: []))
+        let estimate = try #require(saved.estimate)
+        #expect(estimate.decision == .review)
+        let child = try #require(estimate.members.first { $0.ref == "m2" })
+        // Same shape as the server (`EstimateMember` integers): 0, never null…
+        #expect(child.eligible && child.basePremium == 0 && child.surchargeAmount == 0 && child.premium == 0)
+        #expect(child.messages.contains(Message(level: .warning, text: "Tarif manquant : tarification par l'assureur.")))
+        // …rendered as "—" (priced by the insurer), not "0 FCFA".
+        #expect(child.isPriceMissing)
+        #expect(estimate.members.first { $0.ref == "m1" }?.isPriceMissing == false)
+        #expect(estimate.totalPremium == 95_000 + estimate.fees.reduce(0) { $0 + $1.amount })
+
+        // An ineligible beneficiary (over 60) is not priced, as on the server, and is not "price missing".
+        let elder = ApplicationMember(ref: "m3", relation: .spouse, firstName: "Moussa", lastName: "Fall", birthDate: LocalDay(year: 1950, month: 1, day: 1), gender: .male)
+        let ineligible = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal, elder], general: []))
+        let spouse = try #require(ineligible.estimate?.members.first { $0.ref == "m3" })
+        #expect(!spouse.eligible && spouse.premium == 0 && spouse.surcharges.isEmpty && !spouse.isPriceMissing)
+        #expect(ineligible.estimate?.decision == .ineligible)
+
+        // A payload that sends null (tolerated) reads the same way.
+        let null = try JSONCoding.decoder().decode(Estimate.Member.self, from: Data(#"{"ref":"m2","fullName":"Grand Enfant","eligible":true,"basePremium":null,"surchargeRate":0,"surchargeAmount":null,"premium":null}"#.utf8))
+        #expect(null.isPriceMissing)
+    }
+
+    // MARK: Beneficiaries
+
+    @Test func smallerFormulaKeepsDependantsUntilTheUserRemovesThem() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        model.select(product: model.products.first { $0.id == "frm_2" }) // up to 6 dependants
+        await model.next()
+        #expect(model.step == .beneficiaries)
+        model.addMember(relation: .spouse, firstName: "Moussa", lastName: "Fall", birthDate: LocalDay(year: 1988, month: 2, day: 2), gender: .male)
+        for index in 1...5 {
+            model.addMember(relation: .child, firstName: "Enfant \(index)", lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        }
+        #expect(model.dependants.count == 6)
+        await model.next() // saved
+        #expect(model.step == .questionnaire)
+        let sample = try #require(DocumentSource.fromImages([MockDocuments.sampleDocument(title: "Exemple")], baseName: "doc"))
+        await model.upload(sample, member: "m7", kind: "photo")
+        #expect(model.document(member: "m7", kind: "photo") != nil)
+
+        // Back to the formula, choose one covering 5 dependants: nobody is removed, nothing is deleted on the server.
+        model.back()
+        model.back()
+        #expect(model.step == .formula)
+        model.select(product: model.products.first { $0.id == "frm_1" })
+        #expect(model.dependants.count == 6)
+        #expect(model.excessDependants == 1)
+        #expect(model.document(member: "m7", kind: "photo") != nil)
+        // Choosing the larger formula again changes nothing either.
+        model.select(product: model.products.first { $0.id == "frm_2" })
+        #expect(model.excessDependants == 0 && model.dependants.count == 6)
+        model.select(product: model.products.first { $0.id == "frm_1" })
+
+        // Continue: no save (the server would reject the draft), the user picks whom to remove.
+        #expect(model.canContinue)
+        await model.next()
+        #expect(model.step == .beneficiaries)
+        #expect(model.error == nil)
+        #expect(!model.canContinue)
+        #expect(try await env.api.application()?.productId == "frm_2")
+
+        // Removing a dependant only changes the form until the next successful save.
+        model.removeMember("m7")
+        #expect(model.canContinue)
+        #expect(try await env.api.application()?.documents.contains { $0.memberRef == "m7" } == true)
+        await model.next()
+        #expect(model.step == .questionnaire)
+        let saved = try #require(try await env.api.application())
+        #expect(saved.productId == "frm_1")
+        #expect(saved.members.count == 6)
+        #expect(!saved.documents.contains { $0.memberRef == "m7" }) // deleted by the server with the save
+
+        // The ref of the removed child is not reused by the next one.
+        model.back()
+        model.removeMember("m6")
+        model.addMember(relation: .child, firstName: "Fatou", lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        #expect(model.members.last?.ref == "m8")
+    }
+
+    @Test func partialMembersEchoedByTheServerMustBeCompleted() async throws {
+        let env = try await newApplicant()
+        // Another client saved a partial child (accepted while drafting): the server echoes null fields unchanged.
+        let principal = ApplicationMember(ref: "m1", relation: .principal, firstName: "", lastName: "", birthDate: nil, gender: nil)
+        let partial = ApplicationMember(ref: "m2", relation: .child, firstName: "", lastName: "Revue", birthDate: nil, gender: nil)
+        let echoed = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal, partial], general: []))
+        #expect(echoed.members.first?.birthDate == LocalDay(year: 1990, month: 4, day: 12)) // principal from the account
+        #expect(echoed.members.last?.birthDate == nil)
+        #expect(echoed.missing.contains("Informations de Enfant : prénom, date de naissance, sexe"))
+
+        // The flow opens (no decoding error) on the beneficiaries, where the child must be completed.
+        let model = await loadedModel(env)
+        #expect(model.error == nil)
+        #expect(model.step == .beneficiaries)
+        #expect(model.incompleteMembers.map(\.ref) == ["m2"])
+        #expect(!model.canContinue)
+
+        // Saving before that never invents values: the unknown fields are sent as unknown.
+        #expect(await model.save())
+        let body = try JSONSerialization.jsonObject(with: try JSONCoding.encoder().encode(try #require(model.update))) as? [String: Any]
+        let sent = try #require((body?["members"] as? [[String: Any]])?.last)
+        #expect(sent["birthDate"] == nil && sent["gender"] == nil)
+        #expect(try await env.api.application()?.members.last?.birthDate == nil)
+
+        model.completeMember("m2", firstName: "Awa", lastName: "Revue", birthDate: Self.child.birth, gender: .female)
+        #expect(model.incompleteMembers.isEmpty)
+        #expect(model.canContinue)
+        await model.next()
+        #expect(model.step == .questionnaire)
+        let saved = try #require(try await env.api.application()?.members.last)
+        #expect(saved.ref == "m2" && saved.firstName == "Awa" && saved.birthDate == Self.child.birth && saved.gender == .female)
+    }
+
+    // MARK: Draft
+
+    @Test func draftIsSavedAndResumed() async throws {
+        let env = try await newApplicant()
+        let first = await loadedModel(env)
+        first.select(product: first.products.first { $0.id == "frm_2" })
+        await first.next()
+        first.addMember(relation: .child, firstName: Self.child.first, lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        await first.next()
+        answerPage(first)
+        await first.next() // saved, on the child's page
+        #expect(first.questionnairePage == 1)
+        await #expect(throws: APIError.self) { _ = try await env.api.submitApplication(declarationVersion: "DECL-2026-11") } // incomplete
+
+        let reopened = await loadedModel(env)
+        #expect(reopened.productId == "frm_2")
+        #expect(reopened.members.map(\.relation) == [.principal, .child])
+        #expect(reopened.step == .questionnaire)
+        #expect(reopened.questionnairePage == 1) // continues where answers are missing
+        #expect(reopened.missingAnswers(for: reopened.members[0]).isEmpty)
+        #expect(reopened.application?.status.code == "draft")
+        #expect(reopened.application?.number.hasPrefix("DEM-2026-") == true)
+    }
+
+    // MARK: Submit → approval → payment → activation
+
+    @Test func submitApprovePayActivatesWithDependants() async throws {
+        let env = try await newApplicant()
+        let model = try await fillApplication(env, principalYes: ["coeur": ["hypertension"]])
+        await model.next() // → estimate
+        #expect(model.estimate?.members.count == 2)
+        await model.next() // → declaration
+        #expect(model.step == .declaration)
+        #expect(!model.canContinue)
+        model.acceptedDeclaration = true
+        #expect(model.canContinue)
+        await model.next() // submit
+        #expect(model.step == .submitted)
+        let submitted = try #require(model.application)
+        #expect(submitted.status.code == "submitted")
+        #expect(submitted.number.hasPrefix("DEM-2026-"))
+
+        // MOCK AUTO-APPROVAL: the next read returns the staff decision.
+        let approved = try #require(try await env.api.application())
+        #expect(approved.status.code == "approved")
+        #expect(approved.estimate?.isFinal == true)
+        let policy = try #require(approved.policy)
+        #expect(policy.status.code == "pending_payment")
+        #expect(policy.amountDue == approved.estimate?.totalPremium)
+
+        // Home "Payer ma prime" reopens the flow on the payment.
+        let flow = await loadedModel(env)
+        #expect(flow.step == .payment)
+        let payment = try #require(flow.payment)
+        #expect(payment.amount == policy.amountDue)
         payment.pollInterval = .milliseconds(5)
         await payment.loadMethods()
-        #expect(payment.methods.map(\.code) == ["wave", "orange_money", "card"])
-        #expect(PhoneNumber.e164(payment.phone) == "+221781112233") // pre-filled
+        payment.selectedMethod = "wave"
         await payment.pay()
         #expect(payment.succeeded)
-        #expect(payment.payment?.reference.hasPrefix("TX-") == true)
+        await flow.paymentSucceeded()
+        #expect(flow.step == .paid)
 
-        await model.paymentSucceeded()
-        #expect(model.step == .confirmation)
         #expect(env.session.user?.hasActivePolicy == true)
-        let dashboard = try await env.api.dashboard()
-        #expect(dashboard.policy?.number == created.number)
-        #expect(try await env.api.card().beneficiaries.count == 1)
-        #expect(try await env.api.payments().first?.status.code == "succeeded")
+        #expect(env.session.can(.cardView))
+        let memberNumber = try #require(flow.memberNumber)
+        #expect(memberNumber.hasPrefix("ASP-"))
+        let card = try await env.api.card()
+        #expect(card.beneficiaries.count == 2)
+        #expect(Set(card.beneficiaries.map(\.memberNumber)).count == 2)
+        #expect(card.beneficiaries.contains { $0.memberNumber == memberNumber })
+        #expect(card.beneficiaries.allSatisfy { $0.memberNumber.hasPrefix("ASP-") && $0.policyNumber == policy.number })
+        #expect(try await env.api.dependents().dependents.map(\.firstName) == [Self.child.first])
+        #expect(try await env.api.dashboard().policy?.number == policy.number)
+        #expect(try await env.api.invoicePDF(policyId: policy.id).starts(with: Data("%PDF".utf8)))
+        let titles = try await env.api.notifications().notifications.map(\.title)
+        #expect(titles.contains("Contrat activé") && titles.contains("Demande acceptée") && titles.contains("Demande reçue"))
+        #expect(try await env.api.application()?.status.code == "active")
+    }
+
+    @Test func reviewDecisionStaysSubmitted() async throws {
+        let env = try await newApplicant()
+        let model = try await fillApplication(env, principalYes: ["autres": ["maladie_non_listee"]]) // "à évaluer"
+        await model.next()
+        #expect(model.estimate?.decision == .review)
+        await model.next()
+        model.acceptedDeclaration = true
+        await model.next()
+        #expect(model.step == .submitted)
+        #expect(try await env.api.application()?.status.code == "submitted")
+        #expect(try await env.api.application()?.policy == nil)
+        let reopened = await loadedModel(env)
+        #expect(reopened.step == .submitted)
+    }
+
+    @Test func legacyQuoteAndPolicyEndpointsAskForAnUpdate() async throws {
+        let env = try await newApplicant()
+        for path in ["quotes", "policies"] {
+            await #expect(throws: APIError.server(status: 410, code: "app_update_required", message: "Mettez à jour l'application pour souscrire.", fields: [:])) {
+                _ = try await env.api.client.send(Endpoint<EmptyResponse>(.post, path, body: EmptyResponse()))
+            }
+        }
     }
 
     @Test func mobileMoneyRequiresAValidPhone() async throws {
-        let (env, _) = try await newUser()
+        let env = try await newApplicant()
         let payment = PaymentViewModel(env: env, policyId: "x", amount: 1000, purpose: "subscription")
         await payment.loadMethods()
         payment.selectedMethod = "orange_money"

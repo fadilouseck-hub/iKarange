@@ -1,23 +1,53 @@
 import SwiftUI
 
+/// Dashboard plus, for an online applicant without an active contract, the state of their application.
+@MainActor
+@Observable
+final class HomeModel {
+    let dashboard: RemoteResource<Dashboard>
+    let application: RemoteResource<ApplicationEnvelope>
+    private let session: AuthSession
+
+    init(env: AppEnvironment) {
+        session = env.session
+        dashboard = RemoteResource(cache: env.cache, key: .dashboard) { try await env.api.dashboard() }
+        application = RemoteResource { ApplicationEnvelope(application: try await env.api.application()) }
+    }
+
+    /// No active contract yet (none, or approved and waiting for the first payment).
+    var showsApplication: Bool {
+        guard session.can(.subscriptionCreate) else { return false }
+        guard let policy = dashboard.value?.policy else { return true }
+        return policy.status.code == "pending_payment"
+    }
+
+    func load() async {
+        await dashboard.load()
+        if showsApplication { await application.load() }
+    }
+
+    func refresh() async {
+        await Task { await self.load() }.value
+    }
+}
+
 struct HomeView: View {
     var body: some View {
-        WithModel({ env in
-            RemoteResource(cache: env.cache, key: .dashboard) { try await env.api.dashboard() }
-        }) { dashboard in
-            HomeContent(dashboard: dashboard)
+        WithModel(HomeModel.init) { model in
+            HomeContent(model: model)
         }
     }
 }
 
 private struct HomeContent: View {
-    let dashboard: RemoteResource<Dashboard>
+    let model: HomeModel
     @Environment(AppEnvironment.self) private var env
+    private var dashboard: RemoteResource<Dashboard> { model.dashboard }
 
     var body: some View {
         ScrollView {
             LoadableContent(value: dashboard.value, isLoading: dashboard.isLoading, error: dashboard.error, retry: reload) { data in
-                DashboardSections(data: data)
+                DashboardSections(data: data, model: model)
             } placeholder: {
                 VStack(spacing: DS.Spacing.m) {
                     SkeletonCard(lines: 2)
@@ -28,7 +58,7 @@ private struct HomeContent: View {
             .padding(DS.Spacing.l)
         }
         .screenBackground()
-        .refreshable { await dashboard.refresh() }
+        .refreshable { await model.refresh() }
         .navigationTitle(greeting)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -49,10 +79,10 @@ private struct HomeContent: View {
                 .accessibilityIdentifier("home.notifications")
             }
         }
-        .task { await dashboard.load() }
+        .task { await model.load() }
         // Back from a flow that changed data (claim, subscription): refresh.
         .onChange(of: env.router.presentedSheet) { _, sheet in
-            if sheet == nil { Task { await dashboard.load(); await env.session.refreshUser() } }
+            if sheet == nil { Task { await model.load(); await env.session.refreshUser() } }
         }
     }
 
@@ -61,26 +91,35 @@ private struct HomeContent: View {
         return String(localized: "Bonjour \(name)", bundle: .appLanguage)
     }
 
-    private func reload() { Task { await dashboard.load() } }
+    private func reload() { Task { await model.load() } }
 }
 
 private struct DashboardSections: View {
     let data: Dashboard
+    let model: HomeModel
     @Environment(AppEnvironment.self) private var env
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             ForEach(data.alerts, id: \.self) { MessageBanner(message: $0) }
 
-            if let policy = data.policy {
+            if model.showsApplication {
+                if let application = model.application.value?.application, application.state != .active {
+                    ApplicationStatusCard(application: application)
+                } else if model.application.value != nil {
+                    SubscribeCard()
+                } else if let error = model.application.error {
+                    ErrorStateView(error: error) { Task { await model.application.load() } }.card()
+                } else {
+                    SkeletonCard(lines: 2)
+                }
+            } else if let policy = data.policy {
                 PolicyCard(policy: policy, memberNumber: data.memberNumber)
-            } else if env.session.can(.subscriptionCreate) {
-                SubscribeCard()
             }
 
             if let limits = data.limits { LimitsCard(limits: limits) }
 
-            QuickActions(hasPolicy: data.policy != nil)
+            QuickActions(hasPolicy: data.policy != nil && !model.showsApplication)
 
             if !data.dependents.isEmpty, env.session.can(.familyView) {
                 VStack(alignment: .leading, spacing: DS.Spacing.m) {
@@ -194,13 +233,85 @@ private struct SubscribeCard: View {
                 .foregroundStyle(DS.Palette.accent)
                 .accessibilityHidden(true)
             Text("Protégez-vous et votre famille").font(.title3.weight(.bold))
-            Text("Choisissez une formule, obtenez votre devis et payez par Wave, Orange Money ou carte. Moins de 3 minutes.")
+            Text("Choisissez une formule, répondez au questionnaire médical et envoyez votre demande. Après validation par l'assureur, payez par Wave, Orange Money ou carte.")
                 .font(.callout).foregroundStyle(DS.Palette.textSecondary)
-            Button("Souscrire maintenant") { env.router.presentedSheet = .subscription }
+            Button("Nouvelle souscription") { env.router.presentedSheet = .subscription }
                 .buttonStyle(.primary)
                 .accessibilityIdentifier("home.subscribe")
         }
         .card()
+    }
+}
+
+/// State of the online application until the contract is active.
+private struct ApplicationStatusCard: View {
+    let application: Application
+    @Environment(AppEnvironment.self) private var env
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.m) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Text(title).font(.title3.weight(.bold))
+                    Text("Demande \(application.number)").font(.caption).foregroundStyle(DS.Palette.textSecondary)
+                }
+                Spacer()
+                StatusBadge(application.status).accessibilityIdentifier("home.application.status")
+            }
+            switch application.state {
+            case .draft:
+                Text("Votre demande est enregistrée. Reprenez-la là où vous l'avez laissée.")
+                    .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+                action("Continuer ma demande", id: "home.application.continue")
+            case .submitted:
+                Text("L'assureur étudie votre dossier. Vous serez informé de sa décision par e-mail et dans l'application.")
+                    .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+            case .infoRequested:
+                if let message = application.message { MessageBanner(message: message) }
+                action("Compléter mon dossier", id: "home.application.complete")
+            case .approved:
+                if let message = application.message { MessageBanner(message: message) }
+                if let amount = application.policy?.amountDue ?? application.estimate?.totalPremium {
+                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                        Text("Prime définitive").font(.caption).foregroundStyle(DS.Palette.textSecondary)
+                        Text(Money.format(amount)).font(DS.Typography.amount)
+                            .accessibilityIdentifier("home.application.amount")
+                        if let period = application.estimate?.periodLabel { Text(period).font(.caption).foregroundStyle(DS.Palette.textSecondary) }
+                    }
+                }
+                action("Payer ma prime", id: "home.application.pay")
+            case .rejected:
+                if let message = application.message {
+                    MessageBanner(message: Message(level: .error, text: message.text))
+                        .accessibilityIdentifier("home.application.reason")
+                }
+            case .cancelled:
+                action("Nouvelle demande", id: "home.application.new")
+            case .active, .unknown:
+                EmptyView()
+            }
+        }
+        .card()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.application")
+    }
+
+    private var title: String {
+        switch application.state {
+        case .draft: String(localized: "Demande en cours", bundle: .appLanguage)
+        case .submitted: String(localized: "En cours d'étude", bundle: .appLanguage)
+        case .infoRequested: String(localized: "Informations demandées", bundle: .appLanguage)
+        case .approved: String(localized: "Demande acceptée", bundle: .appLanguage)
+        case .rejected: String(localized: "Demande refusée", bundle: .appLanguage)
+        case .cancelled: String(localized: "Demande annulée", bundle: .appLanguage)
+        case .active, .unknown: application.status.label
+        }
+    }
+
+    private func action(_ title: LocalizedStringKey, id: String) -> some View {
+        Button(title) { env.router.presentedSheet = .subscription }
+            .buttonStyle(.primary)
+            .accessibilityIdentifier(id)
     }
 }
 

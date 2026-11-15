@@ -82,22 +82,48 @@ struct AssurAPI: Sendable {
 
     func products() async throws -> [Product] { try await client.send(Endpoint(.get, "products")) }
 
-    func healthQuestionnaire(productId: String?) async throws -> HealthQuestionnaire {
-        try await client.send(Endpoint(.get, "health-questionnaire", query: URLQueryItem.items([("productId", productId)])))
+    func subscriptionQuestionnaire() async throws -> SubscriptionQuestionnaire {
+        try await client.send(Endpoint(.get, "subscription/questionnaire"))
     }
 
-    func quote(_ request: QuoteRequest) async throws -> Quote {
-        try await client.send(Endpoint(.post, "quotes", body: request))
+    /// The latest non-cancelled application of the user, or nil.
+    func application() async throws -> Application? {
+        let envelope: ApplicationEnvelope = try await client.send(Endpoint(.get, "subscription/application"))
+        return envelope.application
     }
 
-    func createPolicy(quoteId: String, conditionsVersion: String) async throws -> CreatedPolicy {
-        try await client.send(Endpoint(.post, "policies", body: PolicyCreateRequest(quoteId: quoteId, acceptedConditionsVersion: conditionsVersion)))
+    /// Creates the draft if none, saves it and recomputes the estimate (409 `not_editable` once submitted).
+    func saveApplication(_ update: ApplicationUpdate) async throws -> Application {
+        try await client.send(Endpoint(.put, "subscription/application", body: update))
+    }
+
+    func addApplicationDocument(_ document: ApplicationDocumentCreate) async throws -> ApplicationDocument {
+        try await client.send(Endpoint(.post, "subscription/application/documents", body: document))
+    }
+
+    func deleteApplicationDocument(id: String) async throws {
+        _ = try await client.send(Endpoint<EmptyResponse>(.delete, "subscription/application/documents/\(id)"))
+    }
+
+    func submitApplication(declarationVersion: String) async throws -> Application {
+        try await client.send(Endpoint(.post, "subscription/application/submit", body: ApplicationSubmit(declarationVersion: declarationVersion, acceptedDeclaration: true)))
+    }
+
+    func cancelApplication() async throws -> Application {
+        try await client.send(Endpoint(.post, "subscription/application/cancel", body: EmptyResponse()))
     }
 
     func policy(id: String) async throws -> PolicyDetail { try await client.send(Endpoint(.get, "policies/\(id)")) }
 
     func conditionsPDF(policyId: String) async throws -> Data {
         var endpoint = Endpoint<EmptyResponse>(.get, "policies/\(policyId)/conditions.pdf")
+        endpoint.headers["Accept"] = "application/pdf"
+        return try await client.sendRaw(endpoint)
+    }
+
+    /// Invoice of the first premium, available once the payment is confirmed.
+    func invoicePDF(policyId: String) async throws -> Data {
+        var endpoint = Endpoint<EmptyResponse>(.get, "policies/\(policyId)/invoice.pdf")
         endpoint.headers["Accept"] = "application/pdf"
         return try await client.sendRaw(endpoint)
     }

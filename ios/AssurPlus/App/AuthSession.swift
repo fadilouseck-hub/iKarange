@@ -15,6 +15,9 @@ final class AuthSession {
     private let cache: ResponseCache
     private let settings: AppSettings
     private var expiryObserver: NSObjectProtocol?
+    /// Called when the session ends (logout, expiry), before the state becomes `.signedOut`: `AppEnvironment` resets
+    /// the navigation there, so nothing opened for the previous user (e.g. the application sheet) shows signed out.
+    var onSessionEnd: (@MainActor () -> Void)?
 
     init(api: AssurAPI, tokens: TokenStore, cache: ResponseCache, settings: AppSettings) {
         self.api = api
@@ -87,6 +90,7 @@ final class AuthSession {
         cache.clear()
         ProtectedStorage.wipe()
         settings.biometricLockEnabled = false
+        onSessionEnd?()
         user = nil
         state = .signedOut
     }

@@ -16,8 +16,9 @@ final class LiveBackendTests: XCTestCase {
         app.launchArguments = ["-APIBaseURL", url, "-ResetState", "-AppleLanguages", "(fr)"]
         app.launch()
 
-        XCTAssertFalse(app.buttons["welcome.register"].exists, "self-registration is disabled for this tenant")
-        app.buttons["welcome.login"].waitToExist().tap()
+        XCTAssertTrue(app.buttons["welcome.login"].waitToExist().exists)
+        XCTAssertTrue(app.buttons["welcome.subscribe"].exists, "online applicants create their account in the app")
+        app.buttons["welcome.login"].tap()
         let username = app.textFields["auth.username"].waitToExist()
         username.tap()
         username.typeText(user)
@@ -50,12 +51,19 @@ final class LiveBackendTests: XCTestCase {
         screenshot(app, "live-network")
     }
 
-    /// Online subscription in test mode: a tester without a contract subscribes and pays on the server's test page.
-    ///   TEST_RUNNER_LIVE_SUB_USER=… TEST_RUNNER_LIVE_SUB_PASSWORD=… (database/create_subscription_tester.php; --restart between runs)
+    /// Online subscription, payment of an APPROVED application on the server's test checkout page.
+    ///
+    /// The former instant-quote journey (quote → contract → payment in one go, `POST quotes` / `POST policies`) no longer
+    /// exists: an application now waits for a staff decision between submission and payment, so this test starts after
+    /// that decision. Prerequisites (synthetic data only, local copy or staging):
+    ///   1. an applicant account created in the app (Welcome › Nouvelle souscription) whose application was submitted;
+    ///   2. that application approved in the back-office (Souscriptions › Approuver, see docs/subscription/OPERATIONS.md §8);
+    ///   3. TEST_RUNNER_LIVE_SUB_USER = the applicant's e-mail, TEST_RUNNER_LIVE_SUB_PASSWORD = their password.
+    /// The submission part of the journey is covered by `SubscriptionAcceptanceTests` on MockAPI.
     func testOnlineSubscriptionWithTestPayment() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["LIVE_API_URL"], let user = env["LIVE_SUB_USER"], let password = env["LIVE_SUB_PASSWORD"] else {
-            throw XCTSkip("Live subscription tester not configured")
+            throw XCTSkip("Live applicant with an approved application not configured (see the prerequisites above)")
         }
         let app = XCUIApplication()
         app.launchArguments = ["-APIBaseURL", url, "-ResetState", "-AppleLanguages", "(fr)"]
@@ -68,44 +76,30 @@ final class LiveBackendTests: XCTestCase {
         app.secureTextFields["auth.password"].typeText(password)
         app.buttons["auth.submit"].tap()
 
-        // No contract: no card or claims tab, and the home screen offers to subscribe.
-        app.buttons["home.subscribe"].waitToExist(15)
+        // No contract yet: no card tab, the home screen shows the approved application.
+        let pay = app.buttons["home.application.pay"]
+        guard pay.waitForExistence(timeout: 15) else {
+            screenshot(app, "live-sub-home")
+            throw XCTSkip("The tester's application is not approved yet (approve it in the back-office first)")
+        }
         XCTAssertFalse(app.buttons["tab.card"].exists)
         screenshot(app, "live-sub-home")
-        app.buttons["home.subscribe"].tap()
-        let next = app.buttons["subscription.next"].waitToExist()
-        next.tap() // identification
-        next.tap() // personal information
-        for id in ["q_chronic", "q_hospital", "q_incurable"] {
-            app.segmentedControls["question.\(id)"].waitToExist().buttons["Non"].tap()
-        }
-        next.tap()
-        app.buttons["subscription.product.prd_essentiel"].waitToExist(10).tap()
-        app.staticTexts["subscription.total"].waitToExist(10)
-        Thread.sleep(forTimeInterval: 1.5)
-        screenshot(app, "live-sub-guarantees")
-        next.tap()
-        XCTAssertTrue(app.staticTexts["Vous êtes éligible à cette formule."].waitForExistence(timeout: 10))
-        next.tap()
-        let accept = app.switches["subscription.acceptConditions"].waitToExist()
-        accept.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        if (accept.value as? String) != "1" { accept.switches.firstMatch.tap() }
-        next.tap()
+        pay.tap()
 
         // Card needs no phone number. The system asks before opening the hosted page.
-        app.buttons["payment.method.card"].waitToExist(10).tap()
+        app.buttons["payment.method.card"].waitToExist(15).tap()
         app.buttons["payment.pay"].tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["Continuer"].exists ? springboard.buttons["Continuer"] : springboard.buttons["Continue"]
         if allow.waitForExistence(timeout: 10) { allow.tap() }
-        let pay = app.webViews.buttons["Simuler un paiement réussi"]
-        pay.waitToExist(20)
+        let simulate = app.webViews.buttons["Simuler un paiement réussi"]
+        simulate.waitToExist(20)
         screenshot(app, "live-sub-test-payment")
-        pay.tap()
+        simulate.tap()
 
         app.buttons["payment.continue"].waitToExist(20).tap()
-        let policyNumber = app.descendants(matching: .any)["subscription.policyNumber"].firstMatch.waitToExist()
-        XCTAssertTrue(policyNumber.label.contains("ASP-TEST-"), policyNumber.label)
+        let memberNumber = app.descendants(matching: .any)["subscription.memberNumber"].firstMatch.waitToExist(15)
+        XCTAssertTrue(memberNumber.label.contains("ASP-"), memberNumber.label)
         screenshot(app, "live-sub-confirmation")
         app.buttons["subscription.showCard"].tap()
         app.images["card.qr"].waitToExist(15)

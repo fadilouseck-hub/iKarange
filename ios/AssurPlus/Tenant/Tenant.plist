@@ -28,7 +28,7 @@
 		<key>passwordReset</key>
 		<false/>
 		<key>selfRegistration</key>
-		<false/>
+		<true/>
 	</dict>
 	<key>id</key>
 	<string>assurplus</string>

@@ -1,95 +1,176 @@
 import XCTest
 
-/// Acceptance scenario 1 — subscription: create an account → choose a formula → get a quote → pay → receive the contract.
+/// Acceptance scenario 1 — online subscription with underwriting approval: create an account → choose a formula →
+/// add a child → medical questionnaire for each beneficiary → documents → estimate → declaration → submit →
+/// (MockAPI approves) → pay the premium → member number → a card for each beneficiary.
 final class SubscriptionAcceptanceTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    func testCreateAccountSubscribeAndPay() {
-        let app = XCUIApplication.mock()
+    private var app: XCUIApplication!
 
-        // 1. Create the account (phone verified by SMS OTP, CGU accepted).
-        app.buttons["welcome.register"].waitToExist().tap()
-        let phone = app.textFields["auth.phone"].waitToExist()
+    func testApplySubmitApprovedPayAndGetCards() {
+        app = XCUIApplication.mock()
+
+        // 1. Welcome → new application, account step (no SMS).
+        app.buttons["welcome.subscribe"].waitToExist().tap()
+        type("Ndeye", into: app.textFields["register.firstName"].waitToExist())
+        type("Fall", into: app.textFields["register.lastName"])
+        type("ndeye.fall@example.com", into: app.textFields["register.email"])
+        let phone = app.textFields["auth.phone"]
         // Keystrokes can be dropped while the field formats input: retype until the full number is there.
         for _ in 0..<3 where (phone.value as? String) != "78 111 22 33" {
-            phone.tap()
+            focus(phone)
             if let current = phone.value as? String, current != phone.placeholderValue {
                 phone.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
             }
             phone.typeText("781112233")
         }
         XCTAssertEqual(phone.value as? String, "78 111 22 33")
-        app.buttons["register.sendCode"].tap()
-        let otp = app.textFields["auth.otp"].waitToExist()
-        otp.tap()
-        otp.typeText("123456") // auto-submits at 6 digits
+        type("Mermoz, rue 4", into: app.textFields["register.address"])
+        type("Dakar", into: app.textFields["register.city"])
+        type("motdepasse", into: app.secureTextFields["register.password"])
+        type("motdepasse", into: app.secureTextFields["register.passwordConfirmation"])
+        toggleOn(app.switches["register.cgu"])
+        let next = app.buttons["subscription.next"]
+        tap(next)
 
-        app.textFields["register.firstName"].waitToExist().tap()
-        app.textFields["register.firstName"].typeText("Ndeye")
-        app.textFields["register.lastName"].tap()
-        app.textFields["register.lastName"].typeText("Fall")
-        // OTP-only account (no password): also avoids the Simulator's strong-password autofill.
-        toggleOff(app.switches["register.usePassword"], in: app)
-        toggleOn(app.switches["register.cgu"], in: app)
-        app.buttons["register.submit"].tap()
+        // 2. Formula (provisional barème).
+        app.buttons["subscription.product.frm_1"].waitToExist(15).tap()
+        screenshot(app, "subscription-formula")
+        next.tap()
 
-        // 2. No contract yet → subscribe.
-        app.buttons["home.subscribe"].waitToExist(10).tap()
-        let next = app.buttons["subscription.next"].waitToExist()
-        next.tap() // identification
-        next.tap() // personal information
+        // 3. Beneficiaries: add a child.
+        app.buttons["subscription.addChild"].waitToExist().tap()
+        type("Awa", into: app.textFields["member.firstName"].waitToExist())
+        tap(app.buttons["member.save"])
+        app.descendants(matching: .any)["subscription.member.m2"].firstMatch.waitToExist()
+        next.tap()
 
-        // Health questionnaire: answer "Non" to each yes/no question.
-        for id in ["q_chronic", "q_hospital", "q_incurable"] {
-            let picker = app.segmentedControls["question.\(id)"].waitToExist()
-            picker.buttons[L("Non", "No")].tap()
+        // 4. Medical questionnaire, one page per beneficiary: "Non" everywhere, one "Oui" with an item.
+        //    Top to bottom: the fields at the top of the page first (far off-screen elements cannot be scrolled to).
+        type("Comptable", into: app.textFields["question.m1.profession.field"].waitToExist(15))
+        type("165", into: app.textFields["question.m1.heightCm.field"])
+        type("62", into: app.textFields["question.m1.weightKg.field"])
+        answerNo(prefix: "question.m1.")
+        app.segmentedControls["question.m1.coeur"].buttons[L("Oui", "Yes")].tap()
+        app.buttons["question.m1.coeur.item.hypertension"].waitToExist().tap()
+        continueQuestionnaire(next, expecting: "question.m2.heightCm.field")
+
+        type("112", into: app.textFields["question.m2.heightCm.field"])
+        type("19", into: app.textFields["question.m2.weightKg.field"])
+        answerNo(prefix: "question.m2.")
+        continueQuestionnaire(next, expecting: "question.general.otherInsurance", segmented: true)
+
+        answerNo(prefix: "question.general.")
+        next.tap()
+
+        // 5. Documents: MockAPI offers a sample document (no camera in the Simulator), same upload pipeline.
+        for id in ["m1.photo", "m1.identity", "m2.photo", "m2.birth_certificate"] {
+            app.buttons["subscription.document.\(id)"].waitToExist().tap()
+            app.buttons[L("Utiliser un document d'exemple", "Use a sample document")].waitToExist().tap()
+            app.descendants(matching: .any)["subscription.document.\(id).status"].firstMatch.waitToExist(15)
         }
+        screenshot(app, "subscription-documents")
         next.tap()
 
-        // 3. Formula + coverage rate, live premium.
-        app.buttons["subscription.product.prd_essentiel"].waitToExist().tap()
-        let total = app.staticTexts["subscription.total"].waitToExist(10)
-        Thread.sleep(forTimeInterval: 1.5) // let the debounced quote for Essentiel land
-        let essentialTotal = total.label
-        app.segmentedControls["subscription.rate"].buttons.element(boundBy: 0).tap() // 70 %
-        waitUntil(5, { app.staticTexts["subscription.total"].label != essentialTotal }, message: "premium recalculation")
-        screenshot(app, "subscription-guarantees")
+        // 6. Estimate from the server, subject to the insurer's validation.
+        app.staticTexts["subscription.estimate.total"].waitToExist(15)
+        XCTAssertTrue(app.descendants(matching: .any)["subscription.estimate.disclaimer"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["subscription.estimate.member.m2"].firstMatch.exists)
+        screenshot(app, "subscription-estimate")
         next.tap()
 
-        // 4. Quote details, then validation of the special conditions.
-        XCTAssertTrue(app.staticTexts["Vous êtes éligible à cette formule."].waitForExistence(timeout: 5))
+        // 7. Declaration, then submission.
+        toggleOn(app.switches["subscription.acceptDeclaration"].waitToExist())
         next.tap()
-        toggleOn(app.switches["subscription.acceptConditions"].waitToExist(), in: app)
-        next.tap()
+        let number = app.descendants(matching: .any)["subscription.applicationNumber"].firstMatch.waitToExist(15)
+        XCTAssertTrue(number.label.contains("DEM-2026-"), number.label)
+        screenshot(app, "subscription-submitted")
+        app.buttons["subscription.done"].tap()
 
-        // 5. Pay with Wave (MockAPI simulates the provider), server confirms.
-        app.buttons["payment.method.wave"].waitToExist(10).tap()
+        // 8. Home: the (mock) insurer approved the application → pay the premium.
+        app.buttons["home.application.pay"].waitToExist(15).tap()
+        app.buttons["payment.method.wave"].waitToExist(15).tap()
         app.buttons["payment.pay"].tap()
         app.buttons["payment.continue"].waitToExist(20).tap()
 
-        // 6. Contract issued.
-        let policyNumber = app.descendants(matching: .any)["subscription.policyNumber"].firstMatch.waitToExist()
-        XCTAssertTrue(policyNumber.label.contains("POL-2026-"), policyNumber.label)
+        // 9. Contract active: member number, then a card for each beneficiary.
+        let memberNumber = app.descendants(matching: .any)["subscription.memberNumber"].firstMatch.waitToExist(15)
+        XCTAssertTrue(memberNumber.label.contains("ASP-"), memberNumber.label)
+        XCTAssertTrue(app.descendants(matching: .any)["subscription.policyNumber"].firstMatch.exists)
         screenshot(app, "subscription-confirmation")
         app.buttons["subscription.showCard"].tap()
-        app.images["card.qr"].waitToExist(10)
+        app.images["card.qr"].waitToExist(15)
+        let beneficiaries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.beneficiary.'"))
+        XCTAssertEqual(beneficiaries.count, 2)
+        screenshot(app, "subscription-cards")
     }
 
-    private func toggleOff(_ toggle: XCUIElement, in app: XCUIApplication) {
-        toggle.waitToExist()
-        dismissKeyboard(app)
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        if (toggle.value as? String) != "0" { toggle.switches.firstMatch.tap() }
-        XCTAssertEqual(toggle.value as? String, "0")
+    // MARK: Helpers
+
+    /// With a hardware keyboard, iOS shows AutoFill suggestions (name, e-mail, address…) in a full-screen window
+    /// that swallows the next tap: close it first. The popup is labelled by the system in the UI language
+    /// ("Suggestions" in French, "Suggested" in English); its close button is the `xmark` image in both.
+    private func dismissAutoFillSuggestions() {
+        let suggestions = app.otherElements.matching(NSPredicate(format: "label IN %@", Self.autoFillLabels)).firstMatch
+        guard suggestions.exists else { return }
+        let close = suggestions.images["xmark"]
+        if close.exists { close.tap() } else { app.keyboards.buttons["Return"].firstMatch.tap() }
     }
 
-    private func dismissKeyboard(_ app: XCUIApplication) {
+    private static let autoFillLabels = ["Suggestions", "Suggested"]
+
+    private func tap(_ element: XCUIElement) {
+        element.waitToExist()
+        dismissAutoFillSuggestions()
+        element.tap()
+    }
+
+    /// Taps until the field owns the keyboard (a tap can land while the keyboard or the sheet is still moving).
+    private func focus(_ field: XCUIElement) {
+        field.waitToExist()
+        for _ in 0..<4 {
+            dismissAutoFillSuggestions()
+            field.tap()
+            if (field.value(forKey: "hasKeyboardFocus") as? Bool) == true { return }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
+    private func type(_ text: String, into field: XCUIElement) {
+        focus(field)
+        field.typeText(text)
+    }
+
+    /// Taps "Non" on every yes/no question whose identifier starts with `prefix` (one beneficiary's page).
+    private func answerNo(prefix: String) {
+        dismissKeyboard()
+        let questions = app.segmentedControls.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+        XCTAssertTrue(questions.firstMatch.waitForExistence(timeout: 10), "no question for \(prefix)")
+        for question in questions.allElementsBoundByIndex {
+            question.buttons[L("Non", "No")].tap()
+        }
+    }
+
+    private func continueQuestionnaire(_ next: XCUIElement, expecting id: String, segmented: Bool = false) {
+        dismissKeyboard()
+        XCTAssertTrue(next.isEnabled, "questionnaire page incomplete")
+        next.tap()
+        if segmented {
+            app.segmentedControls[id].waitToExist(15)
+        } else {
+            app.textFields[id].waitToExist(15)
+        }
+    }
+
+    private func dismissKeyboard() {
+        dismissAutoFillSuggestions()
         if app.keyboards.count > 0 { app.navigationBars.firstMatch.tap() }
     }
 
-    private func toggleOn(_ toggle: XCUIElement, in app: XCUIApplication) {
+    private func toggleOn(_ toggle: XCUIElement) {
         toggle.waitToExist()
-        dismissKeyboard(app)
+        dismissKeyboard()
         // Tap the switch itself (trailing edge), not the label.
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         if (toggle.value as? String) != "1" { toggle.switches.firstMatch.tap() }

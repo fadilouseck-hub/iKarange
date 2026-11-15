@@ -18,9 +18,9 @@ struct MockAccountFixture: Decodable {
     let notifications: [AppNotification]
 }
 
+/// `mock-catalog.json`. Its old `products` / `questionnaire` sections (instant-quote journey) are no longer read:
+/// formulas and the questionnaire now come from `mock-subscription.json`.
 struct MockCatalogFixture: Decodable {
-    let products: [Product]
-    let questionnaire: HealthQuestionnaire
     let paymentMethods: [PaymentMethod]
     let claimTypes: [ClaimType]
     let ocr: OCRResult
@@ -30,6 +30,61 @@ struct MockCatalogFixture: Decodable {
 
 struct MockProvidersFixture: Decodable {
     let providers: [Provider]
+}
+
+/// `mock-subscription.json`, shared byte-for-byte with Android: the public questionnaire, a SAMPLE medical matrix
+/// (not the insurer's rates), the provisional formulas and the settings used by `MockUnderwriting`.
+struct MockSubscriptionFixture: Decodable {
+    struct MatrixItem: Decodable {
+        let family: String
+        let level3Rate: Int?
+        let level2Allowed: Bool?
+        let exclusion: Bool?
+        let toDefine: Bool?
+    }
+
+    struct Matrix: Decodable {
+        struct Rules: Decodable { let maxSurchargedFamilies: Int? }
+        let version: String
+        let rules: Rules?
+        let families: [String: String]
+        let items: [String: MatrixItem]
+    }
+
+    struct Formula: Decodable {
+        let id: String
+        let code: String
+        let name: String
+        let tagline: String?
+        let description: String?
+        let coverageRate: Int
+        let territorialities: [Option]
+        let annualLimit: Int?
+        let feesAmount: Int
+        let maxDependents: Int
+        let highlight: Bool
+        let provisional: Bool
+        let guarantees: [Guarantee]
+        let prices: [Product.Price]
+    }
+
+    struct Settings: Decodable {
+        struct AgeRules: Decodable {
+            let maxSubscriptionAge: Int
+            let maxRenewalAge: Int
+            let surchargeFromAge: Int
+            let surchargeToAge: Int
+            let surchargeRate: Int
+        }
+        let ageRules: AgeRules
+        let memberNumberPrefix: String
+        let maxSurchargedFamilies: Int?
+    }
+
+    let questionnaire: SubscriptionQuestionnaire
+    let matrix: Matrix
+    let formulas: [Formula]
+    let settings: Settings
 }
 
 enum MockFixtures {
@@ -50,5 +105,9 @@ enum MockFixtures {
 
     static func providers(bundle: Bundle = .main) throws -> MockProvidersFixture {
         try load(MockProvidersFixture.self, named: "mock-providers", bundle: bundle)
+    }
+
+    static func subscription(bundle: Bundle = .main) throws -> MockSubscriptionFixture {
+        try load(MockSubscriptionFixture.self, named: "mock-subscription", bundle: bundle)
     }
 }

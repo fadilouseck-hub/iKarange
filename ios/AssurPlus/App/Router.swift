@@ -27,6 +27,7 @@ final class Router {
     var presentedSheet: Sheet?
 
     enum Sheet: Identifiable, Hashable {
+        /// Presented by `RootView` (it starts signed out at its account step and must survive the sign-in).
         case subscription
         case newClaim
         case assistant
@@ -69,10 +70,12 @@ final class Router {
         }
     }
 
-    /// `assurplus://claims/<id>`, `assurplus://card`, … Payment return URLs are handled by the payment flow.
+    /// `assurplus://claims/<id>`, `assurplus://card`, … Payment return URLs (`assurplus://payments/return`) are
+    /// handled by the payment flow, which polls the server: they must not dismiss it nor open a payment screen.
     func open(url: URL) {
         guard url.scheme == "assurplus", let host = url.host() else { return }
         let id = url.pathComponents.dropFirst().first
+        if host == "payments", id == "return" { return }
         let kind: DeepLinkTarget.Kind? = switch host {
         case "claims": .claim
         case "payments": .payment

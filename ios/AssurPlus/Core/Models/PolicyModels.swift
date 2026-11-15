@@ -9,7 +9,7 @@ struct ServerStatus: Codable, Hashable, Sendable {
         switch code {
         case "active", "succeeded", "validated", "paid", "approved", "covered": .success
         case "pending", "pending_payment", "processing", "submitted", "in_review", "under_review",
-             "pre_validated", "documents_requested", "requested": .warning
+             "pre_validated", "documents_requested", "requested", "info_requested": .warning
         case "suspended", "rejected", "failed", "expired", "terminated", "cancelled": .danger
         default: .neutral
         }
@@ -19,7 +19,15 @@ struct ServerStatus: Codable, Hashable, Sendable {
 enum StatusTone: Sendable { case success, warning, danger, info, neutral }
 
 struct Message: Codable, Hashable, Sendable {
-    enum Level: String, Codable, Sendable { case info, warning, error, success }
+    enum Level: String, Codable, Sendable {
+        case info, warning, error, success
+
+        /// A level this build does not know is shown as information.
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Level(rawValue: raw) ?? .info
+        }
+    }
     let level: Level
     let text: String
 }

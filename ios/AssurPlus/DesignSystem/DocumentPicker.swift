@@ -28,13 +28,22 @@ enum DocumentSource {
     }
 }
 
+/// Generated sample offered by MockAPI builds (no camera in the Simulator and UI tests).
+enum SampleDocument {
+    /// A pharmacy receipt (claims).
+    case invoice
+    /// A generic identity / civil-status document (subscription documents).
+    case document
+}
+
 /// Offers: document scanner (VisionKit, edge detection, multi-page), photo library, Files —
-/// and, in MockAPI, a bundled sample invoice so the flow works in the Simulator and UI tests.
+/// and, in MockAPI, a generated sample so the flow works in the Simulator and UI tests.
 struct DocumentPickerModifier: ViewModifier {
     @Binding var isPresented: Bool
     var title: String
     var baseName: String
     var allowsPDF = true
+    var sample: SampleDocument = .invoice
     let onPick: (PickedDocument) -> Void
 
     @Environment(AppEnvironment.self) private var env
@@ -52,8 +61,15 @@ struct DocumentPickerModifier: ViewModifier {
                 Button("Choisir une photo") { showPhotos = true }
                 Button("Importer un fichier") { showFiles = true }
                 if env.isMock {
-                    Button("Utiliser une facture d'exemple") {
-                        if let picked = DocumentSource.fromImages([MockDocuments.sampleInvoice()], baseName: baseName) { onPick(picked) }
+                    switch sample {
+                    case .invoice:
+                        Button("Utiliser une facture d'exemple") {
+                            if let picked = DocumentSource.fromImages([MockDocuments.sampleInvoice()], baseName: baseName) { onPick(picked) }
+                        }
+                    case .document:
+                        Button("Utiliser un document d'exemple") {
+                            if let picked = DocumentSource.fromImages([MockDocuments.sampleDocument(title: title)], baseName: baseName) { onPick(picked) }
+                        }
                     }
                 }
                 Button("Annuler", role: .cancel) {}
@@ -83,8 +99,8 @@ struct DocumentPickerModifier: ViewModifier {
 }
 
 extension View {
-    func documentPicker(isPresented: Binding<Bool>, title: String, baseName: String, allowsPDF: Bool = true, onPick: @escaping (PickedDocument) -> Void) -> some View {
-        modifier(DocumentPickerModifier(isPresented: isPresented, title: title, baseName: baseName, allowsPDF: allowsPDF, onPick: onPick))
+    func documentPicker(isPresented: Binding<Bool>, title: String, baseName: String, allowsPDF: Bool = true, sample: SampleDocument = .invoice, onPick: @escaping (PickedDocument) -> Void) -> some View {
+        modifier(DocumentPickerModifier(isPresented: isPresented, title: title, baseName: baseName, allowsPDF: allowsPDF, sample: sample, onPick: onPick))
     }
 }
 

@@ -24,6 +24,18 @@ final class AppEnvironment {
     /// MockAPI only: demo account to sign in automatically at launch ("principal" or "dependent").
     var mockSignIn: String?
 
+    /// The online application sheet (presented by `RootView` above the welcome and the signed-in screens) is shown
+    /// only while the session is signed out or unlocked: never above `LockView` (biometric lock) nor while launching.
+    /// A request made meanwhile (`assurplus://subscribe`, a notification) stays in `router.presentedSheet` and the
+    /// sheet appears once unlocked.
+    var presentsSubscription: Bool {
+        guard router.presentedSheet == .subscription else { return false }
+        switch session.state {
+        case .signedOut, .signedIn: return true
+        case .launching, .locked: return false
+        }
+    }
+
     init(
         api: AssurAPI, uploader: Uploading, cache: ResponseCache, settings: AppSettings, tokens: TokenStore,
         biometrics: BiometricAuthenticating, paymentLauncher: PaymentLaunching, wallet: WalletAdding,
@@ -39,8 +51,10 @@ final class AppEnvironment {
         self.isMock = isMock
         self.backgroundUploads = backgroundUploads
         self.language = language ?? LanguageSettings(defaults: settings.defaults)
-        router = Router()
+        let router = Router()
+        self.router = router
         session = AuthSession(api: api, tokens: tokens, cache: cache, settings: settings)
+        session.onSessionEnd = { router.reset() }
     }
 
     /// Launch arguments: `-UseMockAPI` (MockAPI without the build configuration), `-ResetState`

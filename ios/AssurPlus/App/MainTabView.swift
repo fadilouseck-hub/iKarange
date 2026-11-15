@@ -61,9 +61,13 @@ struct MainTabView: View {
                 .padding(.bottom, FloatingTabBar.reservedHeight - DS.Spacing.s)
                 .ignoresSafeArea(.keyboard)
         }
-        .sheet(item: $router.presentedSheet) { sheet in
+        // The subscription sheet is presented by `RootView`.
+        .sheet(item: Binding(
+            get: { router.presentedSheet == .subscription ? nil : router.presentedSheet },
+            set: { router.presentedSheet = $0 }
+        )) { sheet in
             switch sheet {
-            case .subscription: SubscriptionFlowView()
+            case .subscription: EmptyView()
             case .newClaim: NewClaimFlowView()
             case .assistant: AssistantView { router.presentedSheet = .feedback }
             case .feedback: FeedbackView()

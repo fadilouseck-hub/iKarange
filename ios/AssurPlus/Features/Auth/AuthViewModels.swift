@@ -144,90 +144,107 @@ final class LoginViewModel {
     }
 }
 
+/// Account creation for an online applicant (`POST /auth/register`, no SMS verification): identity, e-mail
+/// (the login), phone, address, password and CGU. Signs the applicant in on success.
 @MainActor
 @Observable
 final class RegisterViewModel {
-    enum Step { case phone, otp, details }
+    /// Sent when the server publishes no CGU document (`GET /legal/documents` empty) — see the mock legal fixture.
+    static let fallbackCGUVersion = "CGU-2026-01"
 
     private let api: AssurAPI
     private let session: AuthSession
-    var otp: OTPViewModel
-
-    var step: Step = .phone
-    private var verificationToken: String?
 
     var firstName = ""
     var lastName = ""
     var birthDate = Calendar.current.date(byAdding: .year, value: -30, to: .now) ?? .now
     var gender: Gender = .female
     var email = ""
+    var phone = ""
+    var address = ""
     var city = ""
-    var usePassword = true
     var password = ""
     var passwordConfirmation = ""
     var acceptedCGU = false
     private(set) var cgu: LegalDocument?
+    private var cguLoaded = false
     private(set) var isLoading = false
     var error: APIError?
 
     init(api: AssurAPI, session: AuthSession) {
         self.api = api
         self.session = session
-        otp = OTPViewModel(purpose: .register, api: api)
     }
 
-    var passwordError: String? {
-        guard usePassword, !password.isEmpty else { return nil }
-        if password.count < 8 { return String(localized: "8 caractères minimum.", bundle: .appLanguage) }
-        if !passwordConfirmation.isEmpty, password != passwordConfirmation { return String(localized: "Les mots de passe ne correspondent pas.", bundle: .appLanguage) }
-        return nil
+    var cguVersion: String { cgu?.version ?? Self.fallbackCGUVersion }
+    private var trimmedEmail: String { email.trimmingCharacters(in: .whitespaces).lowercased() }
+
+    static func isValidEmail(_ value: String) -> Bool {
+        let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !value.contains(" ") else { return false }
+        let domain = parts[1]
+        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
     }
 
     var emailError: String? {
+        if let server = error?.fieldErrors["email"] { return server }
         guard !email.isEmpty else { return nil }
-        return email.contains("@") && email.contains(".") ? nil : String(localized: "Adresse e-mail invalide.", bundle: .appLanguage)
+        return Self.isValidEmail(trimmedEmail) ? nil : String(localized: "Adresse e-mail invalide.", bundle: .appLanguage)
     }
 
-    var canSubmitDetails: Bool {
+    var phoneError: String? {
+        if let server = error?.fieldErrors["phone"] { return server }
+        guard !phone.isEmpty, !PhoneNumber.isValid(phone) else { return nil }
+        return String(localized: "Numéro sénégalais à 9 chiffres attendu.", bundle: .appLanguage)
+    }
+
+    var passwordError: String? {
+        if let server = error?.fieldErrors["password"] { return server }
+        guard !password.isEmpty, password.count < 8 else { return nil }
+        return String(localized: "8 caractères minimum.", bundle: .appLanguage)
+    }
+
+    var confirmationError: String? {
+        guard !passwordConfirmation.isEmpty, password != passwordConfirmation else { return nil }
+        return String(localized: "Les mots de passe ne correspondent pas.", bundle: .appLanguage)
+    }
+
+    var canSubmit: Bool {
         !firstName.trimmingCharacters(in: .whitespaces).isEmpty
             && !lastName.trimmingCharacters(in: .whitespaces).isEmpty
-            && acceptedCGU && cgu != nil && emailError == nil
-            && (!usePassword || (password.count >= 8 && password == passwordConfirmation))
-            && !isLoading
-    }
-
-    func sendCode() async {
-        if await otp.send() { step = .otp }
-    }
-
-    func verifyCode() async {
-        if let token = await otp.verify() {
-            verificationToken = token
-            step = .details
-            await loadCGU()
-        }
+            && Self.isValidEmail(trimmedEmail) && PhoneNumber.isValid(phone)
+            && password.count >= 8 && password == passwordConfirmation
+            && acceptedCGU && !isLoading
     }
 
     func loadCGU() async {
-        guard cgu == nil else { return }
+        guard !cguLoaded else { return }
+        cguLoaded = true
         cgu = try? await api.legalDocuments().first { $0.id == "cgu" }
     }
 
-    func submit() async {
-        guard let verificationToken, let cgu else { return }
+    /// Creates the account and signs in. Returns false (with `error` set) on failure.
+    @discardableResult
+    func submit() async -> Bool {
+        guard canSubmit, let e164 = PhoneNumber.e164(phone) else { return false }
         isLoading = true
         defer { isLoading = false }
+        error = nil
+        let address = address.trimmingCharacters(in: .whitespaces)
+        let city = city.trimmingCharacters(in: .whitespaces)
         let request = RegisterRequest(
-            verificationToken: verificationToken,
             firstName: firstName.trimmingCharacters(in: .whitespaces),
             lastName: lastName.trimmingCharacters(in: .whitespaces),
             birthDate: LocalDay(date: birthDate), gender: gender,
-            email: email.isEmpty ? nil : email, address: nil, city: city.isEmpty ? nil : city,
-            password: usePassword ? password : nil, cguVersion: cgu.version)
+            email: trimmedEmail, phone: e164,
+            address: address.isEmpty ? nil : address, city: city.isEmpty ? nil : city,
+            password: password, cguVersion: cguVersion)
         do {
             session.didAuthenticate(try await api.register(request))
+            return true
         } catch {
             self.error = .wrap(error)
+            return false
         }
     }
 }

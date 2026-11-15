@@ -1,0 +1,1218 @@
+{
+ "_comment": "Shared iOS/Android mock fixture (byte-identical copies). Questionnaire = public bulletin wording. Matrix = SAMPLE rates, NOT the insurer's. Formulas = provisional placeholders until the insurer's barèmes arrive.",
+ "questionnaire": {
+  "version": "Q-2026-11",
+  "declaration": {
+   "version": "DECL-2026-11",
+   "text": "Je soussigné(e) certifie sincères et véridiques mes déclarations aux questions du présent bulletin d'adhésion et accepte de me soumettre, sur demande de la société d'assurances, à une visite médicale de son médecin-conseil. Toute fausse réponse ou omission au présent questionnaire est soumise aux sanctions prévues par les articles 18 et 19 du code CIMA."
+  },
+  "adultAge": 18,
+  "sections": [
+   {
+    "id": "lifestyle",
+    "title": "Mode de vie",
+    "questions": [
+     {
+      "id": "profession",
+      "label": "Profession exercée",
+      "kind": "text",
+      "required": true,
+      "minAge": 18
+     },
+     {
+      "id": "tabac",
+      "label": "Fumez-vous ?",
+      "kind": "boolean",
+      "required": true,
+      "minAge": 12
+     },
+     {
+      "id": "alcool",
+      "label": "Consommez-vous de l'alcool ?",
+      "kind": "boolean",
+      "required": true,
+      "minAge": 12
+     }
+    ]
+   },
+   {
+    "id": "biometrics",
+    "title": "Paramètres biologiques",
+    "questions": [
+     {
+      "id": "heightCm",
+      "label": "Taille",
+      "kind": "number",
+      "unit": "cm",
+      "min": 30,
+      "max": 250,
+      "required": true
+     },
+     {
+      "id": "weightKg",
+      "label": "Poids",
+      "kind": "number",
+      "unit": "kg",
+      "min": 1,
+      "max": 300,
+      "required": true
+     },
+     {
+      "id": "bloodPressure",
+      "label": "Tension artérielle",
+      "kind": "blood_pressure",
+      "required": false,
+      "minAge": 18,
+      "help": "Exemple : 12/8 ou 120/80"
+     },
+     {
+      "id": "bloodGroup",
+      "label": "Groupe sanguin",
+      "kind": "choice",
+      "required": false,
+      "options": [
+       {
+        "code": "A+",
+        "label": "A+"
+       },
+       {
+        "code": "A-",
+        "label": "A-"
+       },
+       {
+        "code": "B+",
+        "label": "B+"
+       },
+       {
+        "code": "B-",
+        "label": "B-"
+       },
+       {
+        "code": "AB+",
+        "label": "AB+"
+       },
+       {
+        "code": "AB-",
+        "label": "AB-"
+       },
+       {
+        "code": "O+",
+        "label": "O+"
+       },
+       {
+        "code": "O-",
+        "label": "O-"
+       },
+       {
+        "code": "unknown",
+        "label": "Je ne sais pas"
+       }
+      ]
+     },
+     {
+      "id": "electrophoresis",
+      "label": "Électrophorèse de l'hémoglobine",
+      "kind": "choice",
+      "required": false,
+      "options": [
+       {
+        "code": "AA",
+        "label": "AA"
+       },
+       {
+        "code": "AS",
+        "label": "AS"
+       },
+       {
+        "code": "AC",
+        "label": "AC"
+       },
+       {
+        "code": "SS",
+        "label": "SS"
+       },
+       {
+        "code": "SC",
+        "label": "SC"
+       },
+       {
+        "code": "unknown",
+        "label": "Je ne sais pas"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "history",
+    "title": "Antécédents",
+    "questions": [
+     {
+      "id": "hospitalisation",
+      "label": "Avez-vous déjà été hospitalisé(e) ?",
+      "kind": "boolean",
+      "required": true,
+      "detailLabel": "Pourquoi et à quelle date ?"
+     },
+     {
+      "id": "operation",
+      "label": "Avez-vous déjà subi une opération chirurgicale ?",
+      "kind": "boolean",
+      "required": true,
+      "detailLabel": "Pourquoi et à quelle date ?"
+     }
+    ]
+   },
+   {
+    "id": "diseases",
+    "title": "Maladies",
+    "questions": [
+     {
+      "id": "coeur",
+      "label": "Cœur",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "hypotension",
+        "label": "Hypotension"
+       },
+       {
+        "id": "hypertension",
+        "label": "Hypertension artérielle"
+       },
+       {
+        "id": "palpitations",
+        "label": "Palpitations"
+       },
+       {
+        "id": "essoufflement",
+        "label": "Essoufflement"
+       },
+       {
+        "id": "oedemes",
+        "label": "Œdèmes des membres inférieurs"
+       },
+       {
+        "id": "coeur_autres",
+        "label": "Autre maladie du cœur"
+       }
+      ]
+     },
+     {
+      "id": "poumons",
+      "label": "Poumons",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "asthme",
+        "label": "Asthme"
+       },
+       {
+        "id": "bronchite",
+        "label": "Bronchite chronique"
+       },
+       {
+        "id": "pneumonie",
+        "label": "Pneumonie"
+       },
+       {
+        "id": "tuberculose",
+        "label": "Tuberculose"
+       },
+       {
+        "id": "pleuresie",
+        "label": "Pleurésie"
+       },
+       {
+        "id": "poumons_autres",
+        "label": "Autre maladie des poumons"
+       }
+      ]
+     },
+     {
+      "id": "orl",
+      "label": "ORL",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "sinusite",
+        "label": "Sinusite chronique"
+       },
+       {
+        "id": "otite",
+        "label": "Otite chronique"
+       },
+       {
+        "id": "surdite",
+        "label": "Surdité"
+       },
+       {
+        "id": "begaiement",
+        "label": "Bégaiement"
+       },
+       {
+        "id": "orl_autres",
+        "label": "Autre affection ORL"
+       }
+      ]
+     },
+     {
+      "id": "yeux",
+      "label": "Yeux",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "strabisme",
+        "label": "Strabisme"
+       },
+       {
+        "id": "glaucome",
+        "label": "Glaucome"
+       },
+       {
+        "id": "cataracte",
+        "label": "Cataracte"
+       },
+       {
+        "id": "astigmatisme",
+        "label": "Astigmatisme"
+       },
+       {
+        "id": "myopie",
+        "label": "Myopie"
+       },
+       {
+        "id": "presbytie",
+        "label": "Presbytie"
+       },
+       {
+        "id": "yeux_autres",
+        "label": "Autre affection des yeux"
+       }
+      ]
+     },
+     {
+      "id": "reins",
+      "label": "Reins et organes génitaux",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "insuffisance_renale",
+        "label": "Insuffisance rénale chronique"
+       },
+       {
+        "id": "calculs",
+        "label": "Calculs"
+       },
+       {
+        "id": "colique_nephretique",
+        "label": "Colique néphrétique"
+       },
+       {
+        "id": "infections_urinaires",
+        "label": "Infections urinaires à répétition, bilharziose"
+       },
+       {
+        "id": "prostate",
+        "label": "Tumeur de la prostate"
+       },
+       {
+        "id": "sterilite",
+        "label": "Stérilité"
+       },
+       {
+        "id": "ist",
+        "label": "Infections sexuellement transmissibles"
+       },
+       {
+        "id": "hydrocele",
+        "label": "Hydrocèle vaginale"
+       },
+       {
+        "id": "reins_autres",
+        "label": "Autre affection rénale ou génitale"
+       }
+      ]
+     },
+     {
+      "id": "gynecologie",
+      "label": "Gynécologie",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "fibrome",
+        "label": "Fibrome"
+       },
+       {
+        "id": "kyste_ovaire",
+        "label": "Kyste de l'ovaire"
+       },
+       {
+        "id": "salpingite",
+        "label": "Salpingite"
+       },
+       {
+        "id": "endometriose",
+        "label": "Endométriose"
+       },
+       {
+        "id": "cancer_sein",
+        "label": "Cancer du sein"
+       },
+       {
+        "id": "cancer_col",
+        "label": "Cancer du col de l'utérus"
+       },
+       {
+        "id": "fausses_couches",
+        "label": "Fausses couches"
+       },
+       {
+        "id": "gyneco_autres",
+        "label": "Autre affection gynécologique"
+       }
+      ],
+      "sex": "F",
+      "minAge": 12
+     },
+     {
+      "id": "grossesse",
+      "label": "Avez-vous connaissance d'un état de grossesse ?",
+      "kind": "boolean",
+      "required": true,
+      "sex": "F",
+      "minAge": 12,
+      "detailLabel": "Combien de mois ?"
+     },
+     {
+      "id": "metabolique",
+      "label": "Maladies métaboliques",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "diabete",
+        "label": "Diabète"
+       },
+       {
+        "id": "goitre",
+        "label": "Goitre"
+       },
+       {
+        "id": "metabolique_autres",
+        "label": "Autre maladie métabolique"
+       }
+      ]
+     },
+     {
+      "id": "peau",
+      "label": "Peau",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "eczema",
+        "label": "Eczéma"
+       },
+       {
+        "id": "lepre",
+        "label": "Lèpre"
+       },
+       {
+        "id": "herpes",
+        "label": "Herpès"
+       },
+       {
+        "id": "acne",
+        "label": "Acné simple"
+       },
+       {
+        "id": "dermatite",
+        "label": "Dermatite"
+       },
+       {
+        "id": "peau_autres",
+        "label": "Autre affection de la peau"
+       }
+      ]
+     },
+     {
+      "id": "sang",
+      "label": "Sang",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "cancer_sang",
+        "label": "Cancer du sang"
+       },
+       {
+        "id": "anemie",
+        "label": "Anémie chronique"
+       },
+       {
+        "id": "drepanocytose",
+        "label": "Drépanocytose"
+       },
+       {
+        "id": "sang_autres",
+        "label": "Autre maladie du sang"
+       }
+      ]
+     },
+     {
+      "id": "os",
+      "label": "Os et articulations",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "rhumatisme",
+        "label": "Rhumatisme"
+       },
+       {
+        "id": "goutte",
+        "label": "Goutte"
+       },
+       {
+        "id": "arthrose",
+        "label": "Arthrose"
+       },
+       {
+        "id": "arthrite",
+        "label": "Arthrite"
+       },
+       {
+        "id": "hernie_discale",
+        "label": "Hernie discale"
+       },
+       {
+        "id": "os_autres",
+        "label": "Autre affection des os ou articulations"
+       }
+      ]
+     },
+     {
+      "id": "nerveux",
+      "label": "Système nerveux",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "avc",
+        "label": "AVC"
+       },
+       {
+        "id": "epilepsie",
+        "label": "Épilepsie"
+       },
+       {
+        "id": "trauma_cranien",
+        "label": "Traumatisme crânien"
+       },
+       {
+        "id": "tumeur_cerebrale",
+        "label": "Tumeur cérébrale"
+       },
+       {
+        "id": "nerveux_autres",
+        "label": "Autre affection du système nerveux"
+       }
+      ]
+     },
+     {
+      "id": "malformations",
+      "label": "Malformations congénitales",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "malformation",
+        "label": "Malformation congénitale"
+       }
+      ]
+     },
+     {
+      "id": "cancers",
+      "label": "Autres cancers – SIDA",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "cancer_autre",
+        "label": "Autre cancer"
+       },
+       {
+        "id": "sida",
+        "label": "SIDA"
+       }
+      ]
+     },
+     {
+      "id": "autres",
+      "label": "Autres maladies",
+      "kind": "pathologies",
+      "required": true,
+      "detailLabel": "Précisez (dates)",
+      "items": [
+       {
+        "id": "maladie_non_listee",
+        "label": "Autre maladie ou affection non inscrite"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "vaccines",
+    "title": "Vaccinations",
+    "questions": [
+     {
+      "id": "vaccins",
+      "label": "Vaccins effectués",
+      "kind": "text",
+      "required": false,
+      "help": "Joignez la copie du carnet de vaccination dans les documents."
+     }
+    ]
+   }
+  ],
+  "general": [
+   {
+    "id": "otherInsurance",
+    "label": "Avez-vous un contrat d'assurance maladie en cours de validité ?",
+    "kind": "boolean",
+    "required": true,
+    "detailLabel": "Compagnie, date de début et date d'échéance"
+   },
+   {
+    "id": "formerInsured",
+    "label": "Êtes-vous un ancien assuré de la compagnie ?",
+    "kind": "boolean",
+    "required": true
+   },
+   {
+    "id": "familyDoctor",
+    "label": "Disposez-vous d'un médecin de famille ?",
+    "kind": "boolean",
+    "required": true,
+    "detailLabel": "Nom et cabinet d'exercice"
+   }
+  ],
+  "documents": [
+   {
+    "kind": "photo",
+    "label": "Photo",
+    "appliesTo": "all",
+    "required": true
+   },
+   {
+    "kind": "identity",
+    "label": "Copie de la pièce d'identité",
+    "appliesTo": "adult",
+    "required": true
+   },
+   {
+    "kind": "birth_certificate",
+    "label": "Extrait de naissance ou CNI",
+    "appliesTo": "minor",
+    "required": true
+   },
+   {
+    "kind": "vaccination",
+    "label": "Carnet de vaccination",
+    "appliesTo": "all",
+    "required": false
+   }
+  ],
+  "rules": {
+   "maxSubscriptionAge": 60,
+   "maxRenewalAge": 70,
+   "ageSurcharge": {
+    "fromAge": 56,
+    "toAge": 70,
+    "rate": 25
+   },
+   "waitingPeriods": [
+    {
+     "code": "optique",
+     "label": "Lunetterie",
+     "months": 6
+    },
+    {
+     "code": "maternite",
+     "label": "Maternité",
+     "months": 10
+    },
+    {
+     "code": "prothese",
+     "label": "Prothèses",
+     "months": 10
+    },
+    {
+     "code": "chronique",
+     "label": "Maladies chroniques",
+     "months": 12
+    }
+   ]
+  }
+ },
+ "matrix": {
+  "version": "SAMPLE-1",
+  "source": "Valeurs d'exemple pour la démo (pas les taux de l'assureur)",
+  "confidential": false,
+  "rules": {
+   "maxSurchargedFamilies": 2
+  },
+  "families": {
+   "coeur": "Cœur",
+   "poumons": "Poumons",
+   "orl": "ORL",
+   "yeux": "Yeux",
+   "reins": "Reins et organes génitaux",
+   "gynecologie": "Gynécologie",
+   "metabolique": "Maladies métaboliques",
+   "peau": "Peau",
+   "sang": "Sang",
+   "os": "Os et articulations",
+   "nerveux": "Système nerveux",
+   "malformations": "Malformations congénitales",
+   "cancers": "Autres cancers – SIDA",
+   "autres": "Autres maladies",
+   "lifestyle": "Mode de vie",
+   "history": "Antécédents"
+  },
+  "items": {
+   "hypotension": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "hypertension": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "palpitations": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "essoufflement": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "oedemes": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "coeur_autres": {
+    "family": "coeur",
+    "level3Rate": 15
+   },
+   "asthme": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "bronchite": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "pneumonie": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "tuberculose": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "pleuresie": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "poumons_autres": {
+    "family": "poumons",
+    "level3Rate": 15
+   },
+   "sinusite": {
+    "family": "orl",
+    "level3Rate": 15
+   },
+   "otite": {
+    "family": "orl",
+    "level3Rate": 15
+   },
+   "surdite": {
+    "family": "orl",
+    "level3Rate": 15
+   },
+   "begaiement": {
+    "family": "orl",
+    "level3Rate": 15
+   },
+   "orl_autres": {
+    "family": "orl",
+    "level3Rate": 15
+   },
+   "strabisme": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "glaucome": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "cataracte": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "astigmatisme": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "myopie": {
+    "family": "yeux",
+    "level3Rate": 15,
+    "level2Allowed": true
+   },
+   "presbytie": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "yeux_autres": {
+    "family": "yeux",
+    "level3Rate": 15
+   },
+   "insuffisance_renale": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "calculs": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "colique_nephretique": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "infections_urinaires": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "prostate": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "sterilite": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "ist": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "hydrocele": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "reins_autres": {
+    "family": "reins",
+    "level3Rate": 15
+   },
+   "fibrome": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "kyste_ovaire": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "salpingite": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "endometriose": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "cancer_sein": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "cancer_col": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "fausses_couches": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "gyneco_autres": {
+    "family": "gynecologie",
+    "level3Rate": 15
+   },
+   "grossesse": {
+    "family": "gynecologie",
+    "level2Allowed": true
+   },
+   "diabete": {
+    "family": "metabolique",
+    "level3Rate": 15
+   },
+   "goitre": {
+    "family": "metabolique",
+    "level3Rate": 15
+   },
+   "metabolique_autres": {
+    "family": "metabolique",
+    "level3Rate": 15
+   },
+   "eczema": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "lepre": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "herpes": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "acne": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "dermatite": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "peau_autres": {
+    "family": "peau",
+    "level3Rate": 15
+   },
+   "cancer_sang": {
+    "family": "sang",
+    "level3Rate": 15
+   },
+   "anemie": {
+    "family": "sang",
+    "level3Rate": 15
+   },
+   "drepanocytose": {
+    "family": "sang",
+    "exclusion": true
+   },
+   "sang_autres": {
+    "family": "sang",
+    "level3Rate": 15
+   },
+   "rhumatisme": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "goutte": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "arthrose": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "arthrite": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "hernie_discale": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "os_autres": {
+    "family": "os",
+    "level3Rate": 15
+   },
+   "avc": {
+    "family": "nerveux",
+    "exclusion": true
+   },
+   "epilepsie": {
+    "family": "nerveux",
+    "level3Rate": 15
+   },
+   "trauma_cranien": {
+    "family": "nerveux",
+    "level3Rate": 15
+   },
+   "tumeur_cerebrale": {
+    "family": "nerveux",
+    "level3Rate": 15
+   },
+   "nerveux_autres": {
+    "family": "nerveux",
+    "level3Rate": 15
+   },
+   "malformation": {
+    "family": "malformations",
+    "level3Rate": 15
+   },
+   "cancer_autre": {
+    "family": "cancers",
+    "level3Rate": 15
+   },
+   "sida": {
+    "family": "cancers",
+    "level3Rate": 15
+   },
+   "maladie_non_listee": {
+    "family": "autres",
+    "toDefine": true
+   },
+   "tabac": {
+    "family": "lifestyle",
+    "level3Rate": 8
+   },
+   "alcool": {
+    "family": "lifestyle",
+    "level3Rate": 8
+   },
+   "hospitalisation": {
+    "family": "history",
+    "level3Rate": 8
+   },
+   "operation": {
+    "family": "history",
+    "level3Rate": 8
+   }
+  }
+ },
+ "formulas": [
+  {
+   "id": "frm_1",
+   "code": "essentiel",
+   "name": "Essentiel",
+   "tagline": "Les soins courants",
+   "description": "Formule provisoire — barème en attente de l'assureur.",
+   "coverageRate": 70,
+   "territorialities": [
+    {
+     "code": "SN",
+     "label": "Sénégal"
+    }
+   ],
+   "annualLimit": 1000000,
+   "feesAmount": 0,
+   "maxDependents": 5,
+   "highlight": false,
+   "provisional": true,
+   "guarantees": [
+    {
+     "code": "consultation",
+     "label": "Consultations",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "70 %"
+    },
+    {
+     "code": "pharmacie",
+     "label": "Pharmacie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "70 %"
+    },
+    {
+     "code": "analyse",
+     "label": "Analyses",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "70 %"
+    }
+   ],
+   "prices": [
+    {
+     "beneficiary": "principal",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 95000
+    },
+    {
+     "beneficiary": "spouse",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 76000
+    },
+    {
+     "beneficiary": "child",
+     "ageMin": 0,
+     "ageMax": 25,
+     "amount": 33500
+    }
+   ]
+  },
+  {
+   "id": "frm_2",
+   "code": "serenite",
+   "name": "Sérénité",
+   "tagline": "Soins courants et hospitalisation",
+   "description": "Formule provisoire — barème en attente de l'assureur.",
+   "coverageRate": 80,
+   "territorialities": [
+    {
+     "code": "SN",
+     "label": "Sénégal"
+    }
+   ],
+   "annualLimit": 3000000,
+   "feesAmount": 0,
+   "maxDependents": 6,
+   "highlight": true,
+   "provisional": true,
+   "guarantees": [
+    {
+     "code": "consultation",
+     "label": "Consultations",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "80 %"
+    },
+    {
+     "code": "pharmacie",
+     "label": "Pharmacie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "80 %"
+    },
+    {
+     "code": "analyse",
+     "label": "Analyses et imagerie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "80 %"
+    },
+    {
+     "code": "hospitalisation",
+     "label": "Hospitalisation",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "80 %"
+    }
+   ],
+   "prices": [
+    {
+     "beneficiary": "principal",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 180000
+    },
+    {
+     "beneficiary": "spouse",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 144000
+    },
+    {
+     "beneficiary": "child",
+     "ageMin": 0,
+     "ageMax": 25,
+     "amount": 63000
+    }
+   ]
+  },
+  {
+   "id": "frm_3",
+   "code": "premium",
+   "name": "Premium",
+   "tagline": "La couverture la plus complète",
+   "description": "Formule provisoire — barème en attente de l'assureur.",
+   "coverageRate": 90,
+   "territorialities": [
+    {
+     "code": "SN",
+     "label": "Sénégal"
+    }
+   ],
+   "annualLimit": 6000000,
+   "feesAmount": 0,
+   "maxDependents": 8,
+   "highlight": false,
+   "provisional": true,
+   "guarantees": [
+    {
+     "code": "consultation",
+     "label": "Consultations",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    },
+    {
+     "code": "pharmacie",
+     "label": "Pharmacie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    },
+    {
+     "code": "analyse",
+     "label": "Analyses et imagerie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    },
+    {
+     "code": "hospitalisation",
+     "label": "Hospitalisation",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    },
+    {
+     "code": "optique",
+     "label": "Lunetterie",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    },
+    {
+     "code": "maternite",
+     "label": "Maternité",
+     "limitLabel": "Plafond à confirmer",
+     "rateLabel": "90 %"
+    }
+   ],
+   "prices": [
+    {
+     "beneficiary": "principal",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 300000
+    },
+    {
+     "beneficiary": "spouse",
+     "ageMin": 0,
+     "ageMax": 70,
+     "amount": 240000
+    },
+    {
+     "beneficiary": "child",
+     "ageMin": 0,
+     "ageMax": 25,
+     "amount": 105000
+    }
+   ]
+  }
+ ],
+ "settings": {
+  "ageRules": {
+   "maxSubscriptionAge": 60,
+   "maxRenewalAge": 70,
+   "surchargeFromAge": 56,
+   "surchargeToAge": 70,
+   "surchargeRate": 25
+  },
+  "memberNumberPrefix": "ASP",
+  "maxSurchargedFamilies": 2
+ }
+}

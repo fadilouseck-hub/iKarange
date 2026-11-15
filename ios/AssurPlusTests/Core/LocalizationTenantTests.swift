@@ -36,8 +36,12 @@ struct LocalizationTenantTests {
     @Test func everyCatalogStringHasAnEnglishTranslation() throws {
         let url = try #require(Bundle.main.url(forResource: "en", withExtension: "lproj"))
         let bundle = try #require(Bundle(url: url))
-        for key in ["Accueil", "Déclarer un sinistre", "Plafond disponible", "Votre session a expiré. Veuillez vous reconnecter.", "Apparence"] {
-            #expect(bundle.localizedString(forKey: key, value: "∅", table: nil) != key, "\(key) untranslated")
+        for key in ["Accueil", "Déclarer un sinistre", "Plafond disponible", "Votre session a expiré. Veuillez vous reconnecter.", "Apparence",
+                    "Nouvelle souscription", "Questionnaire médical", "Estimation sous réserve de validation par l'assureur.", "Payer ma prime",
+                    "Identifiant ou e-mail", "Présentez votre carte digitale chez le prestataire",
+                    "Déclarez un sinistre en photographiant la facture", "Trouvez une pharmacie ou une clinique conventionnée"] {
+            let english = bundle.localizedString(forKey: key, value: "∅", table: nil)
+            #expect(english != key && english != "∅", "\(key) untranslated")
         }
     }
 
@@ -48,7 +52,10 @@ struct LocalizationTenantTests {
         #expect(tenant.supportedLanguages == ["fr", "en"])
         #expect(tenant.apiURL?.host() == "ikarange.mcedge.sn")
         #expect(tenant.loginIdentifier == .username)
-        #expect(!tenant.features.selfRegistration)
+        // Online applicants create their account in the app (no SMS: OTP login and reset stay off).
+        #expect(tenant.features.selfRegistration)
+        #expect(!tenant.features.otpLogin)
+        #expect(!tenant.features.passwordReset)
     }
 
     @Test func usernameLogin() async {

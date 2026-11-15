@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum AuthRoute: Hashable { case login, register, forgotPassword }
+enum AuthRoute: Hashable { case login, forgotPassword }
 
 struct AuthFlowView: View {
     @State private var path: [AuthRoute] = []
@@ -11,7 +11,6 @@ struct AuthFlowView: View {
                 .navigationDestination(for: AuthRoute.self) { route in
                     switch route {
                     case .login: LoginView(path: $path)
-                    case .register: RegisterView()
                     case .forgotPassword: ForgotPasswordView()
                     }
                 }
@@ -44,13 +43,22 @@ struct WelcomeView: View {
             .card()
             Spacer()
             VStack(spacing: DS.Spacing.m) {
-                Button("Se connecter") { path.append(.login) }
-                    .buttonStyle(.primary)
-                    .accessibilityIdentifier("welcome.login")
                 if env.features.selfRegistration {
-                    Button("Créer un compte") { path.append(.register) }
+                    // Both start the online application at its account step (no SMS verification).
+                    Button("Nouvelle souscription") { env.router.presentedSheet = .subscription }
+                        .buttonStyle(.primary)
+                        .accessibilityIdentifier("welcome.subscribe")
+                    Button("Se connecter") { path.append(.login) }
                         .buttonStyle(.secondary)
+                        .accessibilityIdentifier("welcome.login")
+                    Button("Créer un compte") { env.router.presentedSheet = .subscription }
+                        .font(.callout.weight(.semibold))
+                        .tint(DS.Palette.accent)
                         .accessibilityIdentifier("welcome.register")
+                } else {
+                    Button("Se connecter") { path.append(.login) }
+                        .buttonStyle(.primary)
+                        .accessibilityIdentifier("welcome.login")
                 }
             }
             Text(verbatim: "Copyright © \(Tenant.current.copyrightHolder)").font(.caption).foregroundStyle(DS.Palette.textSecondary)
@@ -63,7 +71,8 @@ struct WelcomeView: View {
 
 private struct FeatureLine: View {
     let symbol: String
-    let text: String
+    /// Catalog key (French source), translated like any `Text` literal.
+    let text: LocalizedStringKey
 
     var body: some View {
         HStack(spacing: DS.Spacing.m) {
@@ -134,9 +143,11 @@ private struct LoginForm: View {
                 }
 
                 if model.identifierKind == .username {
-                    LabeledField(label: String(localized: "Identifiant", bundle: .appLanguage)) {
-                        TextField("Votre identifiant", text: $model.username)
+                    // Members use their portal login; online applicants use their e-mail.
+                    LabeledField(label: String(localized: "Identifiant ou e-mail", bundle: .appLanguage)) {
+                        TextField("Votre identifiant ou e-mail", text: $model.username)
                             .textContentType(.username)
+                            .keyboardType(.emailAddress)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("auth.username")
@@ -257,116 +268,74 @@ private struct CodeBoxes: View {
     }
 }
 
-struct RegisterView: View {
-    var body: some View {
-        WithModel({ RegisterViewModel(api: $0.api, session: $0.session) }) { model in
-            RegisterSteps(model: model)
-        }
-        .navigationTitle("Créer un compte")
-        .navigationBarTitleDisplayMode(.inline)
-        .screenBackground()
-    }
-}
-
-private struct RegisterSteps: View {
+/// Account step of the online application (`POST /auth/register`): identity, contact, password, CGU.
+/// The submit button belongs to the hosting flow.
+struct AccountForm: View {
     @Bindable var model: RegisterViewModel
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        switch model.step {
-        case .phone:
-            ScrollView {
-                VStack(alignment: .leading, spacing: DS.Spacing.l) {
-                    StepProgress(current: 1, total: 3, title: String(localized: "Votre numéro", bundle: .appLanguage))
-                    Text("Votre numéro de téléphone servira d'identifiant. Nous allons le vérifier par SMS.")
-                        .font(.callout).foregroundStyle(DS.Palette.textSecondary)
-                    PhoneField(phone: $model.otp.phone, error: model.otp.error?.fieldErrors["phone"])
-                    if let error = model.otp.error, error.fieldErrors.isEmpty {
-                        MessageBanner(message: Message(level: .error, text: error.userMessage))
-                    }
-                    Button("Recevoir le code") { Task { await model.sendCode() } }
-                        .buttonStyle(.primary(loading: model.otp.isSending))
-                        .disabled(!model.otp.phoneIsValid || model.otp.isSending)
-                        .accessibilityIdentifier("register.sendCode")
-                }
-                .padding(DS.Spacing.xl)
+        VStack(alignment: .leading, spacing: DS.Spacing.l) {
+            Text("Créez votre compte pour commencer votre demande. Votre e-mail servira d'identifiant.")
+                .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+            LabeledField(label: String(localized: "Prénom", bundle: .appLanguage), error: model.error?.fieldErrors["firstName"]) {
+                TextField("Prénom", text: $model.firstName).textContentType(.givenName)
+                    .accessibilityIdentifier("register.firstName")
             }
-        case .otp:
-            OTPEntryView(model: model.otp) { await model.verifyCode() }
-        case .details:
-            detailsForm
-        }
-    }
-
-    private var detailsForm: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Spacing.l) {
-                StepProgress(current: 3, total: 3, title: String(localized: "Vos informations", bundle: .appLanguage))
-                LabeledField(label: String(localized: "Prénom", bundle: .appLanguage), error: model.error?.fieldErrors["firstName"]) {
-                    TextField("Prénom", text: $model.firstName).textContentType(.givenName)
-                        .accessibilityIdentifier("register.firstName")
-                }
-                LabeledField(label: String(localized: "Nom", bundle: .appLanguage), error: model.error?.fieldErrors["lastName"]) {
-                    TextField("Nom", text: $model.lastName).textContentType(.familyName)
-                        .accessibilityIdentifier("register.lastName")
-                }
-                LabeledField(label: String(localized: "Date de naissance", bundle: .appLanguage)) {
-                    DatePicker("Date de naissance", selection: $model.birthDate, in: ...Date.now, displayedComponents: .date)
-                        .labelsHidden()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Picker("Sexe", selection: $model.gender) {
-                    ForEach(Gender.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                LabeledField(label: String(localized: "E-mail (facultatif)", bundle: .appLanguage), error: model.emailError) {
-                    TextField("nom@exemple.com", text: $model.email)
-                        .keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never)
-                }
-                LabeledField(label: String(localized: "Ville", bundle: .appLanguage)) {
-                    TextField("Dakar", text: $model.city).textContentType(.addressCity)
-                }
-
-                Toggle("Créer un mot de passe", isOn: $model.usePassword)
-                    .tint(DS.Palette.accent)
-                    .accessibilityIdentifier("register.usePassword")
-                if model.usePassword {
-                    LabeledField(label: String(localized: "Mot de passe (8 caractères min.)", bundle: .appLanguage), error: model.passwordError) {
-                        SecureField("Mot de passe", text: $model.password).textContentType(.newPassword)
-                            .accessibilityIdentifier("register.password")
-                    }
-                    LabeledField(label: String(localized: "Confirmation", bundle: .appLanguage)) {
-                        SecureField("Confirmez", text: $model.passwordConfirmation).textContentType(.newPassword)
-                            .accessibilityIdentifier("register.passwordConfirmation")
-                    }
-                } else {
-                    Text("Vous vous connecterez avec un code reçu par SMS.")
-                        .font(.footnote).foregroundStyle(DS.Palette.textSecondary)
-                }
-
-                Toggle(isOn: $model.acceptedCGU) {
-                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Text("J'accepte les conditions générales d'utilisation")
-                        if let cgu = model.cgu {
-                            Button("Lire les CGU (version \(cgu.version))") { openURL(cgu.url) }
-                                .font(.footnote.weight(.semibold))
-                        }
-                    }
-                }
-                .tint(DS.Palette.accent)
-                .accessibilityIdentifier("register.cgu")
-
-                if let error = model.error, error.fieldErrors.isEmpty {
-                    MessageBanner(message: Message(level: .error, text: error.userMessage))
-                }
-                Button("Créer mon compte") { Task { await model.submit() } }
-                    .buttonStyle(.primary(loading: model.isLoading))
-                    .disabled(!model.canSubmitDetails)
-                    .accessibilityIdentifier("register.submit")
+            LabeledField(label: String(localized: "Nom", bundle: .appLanguage), error: model.error?.fieldErrors["lastName"]) {
+                TextField("Nom", text: $model.lastName).textContentType(.familyName)
+                    .accessibilityIdentifier("register.lastName")
             }
-            .padding(DS.Spacing.xl)
+            LabeledField(label: String(localized: "Date de naissance", bundle: .appLanguage), error: model.error?.fieldErrors["birthDate"]) {
+                DatePicker("Date de naissance", selection: $model.birthDate, in: ...Date.now, displayedComponents: .date)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("register.birthDate")
+            }
+            Picker("Sexe", selection: $model.gender) {
+                ForEach(Gender.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("register.gender")
+            LabeledField(label: String(localized: "E-mail", bundle: .appLanguage), error: model.emailError) {
+                TextField("nom@exemple.com", text: $model.email)
+                    .keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("register.email")
+            }
+            PhoneField(phone: $model.phone, error: model.phoneError)
+            LabeledField(label: String(localized: "Adresse (commune, quartier)", bundle: .appLanguage), error: model.error?.fieldErrors["address"]) {
+                TextField("Sicap Liberté, rue 10", text: $model.address).textContentType(.streetAddressLine1)
+                    .accessibilityIdentifier("register.address")
+            }
+            LabeledField(label: String(localized: "Ville", bundle: .appLanguage), error: model.error?.fieldErrors["city"]) {
+                TextField("Dakar", text: $model.city).textContentType(.addressCity)
+                    .accessibilityIdentifier("register.city")
+            }
+            LabeledField(label: String(localized: "Mot de passe (8 caractères min.)", bundle: .appLanguage), error: model.passwordError) {
+                SecureField("Mot de passe", text: $model.password).textContentType(.newPassword)
+                    .accessibilityIdentifier("register.password")
+            }
+            LabeledField(label: String(localized: "Confirmation", bundle: .appLanguage), error: model.confirmationError) {
+                SecureField("Confirmez", text: $model.passwordConfirmation).textContentType(.newPassword)
+                    .accessibilityIdentifier("register.passwordConfirmation")
+            }
+            Toggle(isOn: $model.acceptedCGU) {
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Text("J'accepte les conditions générales d'utilisation")
+                    if let url = model.cgu?.url ?? Tenant.current.termsOfUseURL ?? Tenant.current.privacyURL {
+                        Button("Lire les CGU (version \(model.cguVersion))") { openURL(url) }
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+            }
+            .tint(DS.Palette.accent)
+            .accessibilityIdentifier("register.cgu")
+            if let error = model.error, error.fieldErrors.isEmpty {
+                MessageBanner(message: Message(level: .error, text: error.userMessage))
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
+        .task { await model.loadCGU() }
     }
 }
 

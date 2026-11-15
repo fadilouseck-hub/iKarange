@@ -40,6 +40,12 @@ $motif           = trim($input['motif'] ?? ($existing['motif'] ?? ''));
 $statut          = trim($input['statut'] ?? $existing['statut']);
 $observations    = trim($input['observations'] ?? ($existing['observations'] ?? ''));
 
+// Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
+// always belong to the type of care.
+if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
+    $sous_type_acte = '';
+}
+
 // Bareme lookup — override taux and enforce ceilings
 $bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
 if ($bareme) {
@@ -61,7 +67,8 @@ if ($bareme && $bareme['plafond_acte'] !== null) {
             $part_adherent = $montant_total - $part_ipm;
         }
     } else {
-        $consomme = calculerConsommationActe($adherent_id, $oid, $baremeKey, $bareme, $date_soins);
+        // This prise en charge is left out: once approved, it must not count against its own ceiling.
+        $consomme = calculerConsommationActe($adherent_id, $oid, $baremeKey, $bareme, $date_soins, $id);
         $disponible = max(0, $plafond_acte - $consomme);
         if ($part_ipm > $disponible) {
             $part_ipm = $disponible;

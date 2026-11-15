@@ -1,5 +1,9 @@
 -- 011 — Online subscription with underwriting approval (docs/subscription/DESIGN.md §4)
 -- Adds new tables only; existing tables are not altered. Safe to run more than once.
+-- Columns added to these tables after their first release (sub_formulas.family_limit, the claim schedule of
+-- sub_formula_guarantees: type_acte, rate, ceiling, ceiling_period) are in the CREATE TABLE statements below for fresh
+-- installs; installs that already ran 011 get them from SubscriptionSetup::upgradeSchema() (same definitions), run by
+-- database/install_mobile_api.php and database/import_subscription_formulas.php.
 -- Seeding (provisional formulas, settings defaults, the confidential matrix when present) is done in PHP by
 -- src/core/Subscription/Setup.php, from database/install_mobile_api.php and lazily on first use.
 -- Every table carries org_id where relevant: every query is scoped by organization.
@@ -16,6 +20,7 @@ CREATE TABLE IF NOT EXISTS `sub_formulas` (
   `coverage_rate` int NOT NULL DEFAULT 0,
   `territorialities` json DEFAULT NULL COMMENT '[{code, label}]',
   `annual_limit` int DEFAULT NULL COMMENT 'XOF, per member (adherents.plafond_annuel at activation)',
+  `family_limit` int DEFAULT NULL COMMENT 'XOF per family (principal + dependants) per contract year, NULL = none',
   `fees_amount` int NOT NULL DEFAULT 0 COMMENT 'membership fees per application, XOF',
   `max_dependents` int NOT NULL DEFAULT 0,
   `exclusions` json DEFAULT NULL COMMENT 'general exclusions of the formula (strings)',
@@ -52,6 +57,10 @@ CREATE TABLE IF NOT EXISTS `sub_formula_guarantees` (
   `label` varchar(255) NOT NULL,
   `rate_label` varchar(60) DEFAULT NULL,
   `limit_label` varchar(255) DEFAULT NULL,
+  `type_acte` varchar(50) DEFAULT NULL COMMENT 'prises_en_charge type_acte or sous_type_acte this line applies to (claims), NULL = display only',
+  `rate` int DEFAULT NULL COMMENT 'reimbursement %, NULL = coverage rate of the formula',
+  `ceiling` int DEFAULT NULL COMMENT 'XOF, NULL = frais réels (no ceiling)',
+  `ceiling_period` varchar(20) DEFAULT NULL COMMENT 'par_evenement | par_an | par_2_ans, NULL when ceiling is NULL',
   `description` text,
   `sort_order` int NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),

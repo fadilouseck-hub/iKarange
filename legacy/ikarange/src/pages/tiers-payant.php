@@ -349,7 +349,7 @@ function renderPortalContent(array $presta): void {
           </div>
           <template x-for="alerte in (coverage.alertes || [])" :key="alerte">
             <div style="margin-top:0.5rem;padding:0.5rem 0.75rem;background:#fff3e0;color:#9a5b00;border-radius:8px;font-size:0.8rem;">
-              <i class="bx bx-time-five"></i> <span x-text="alerte"></span>
+              <i class="bx bx-error-circle"></i> <span x-text="alerte"></span>
             </div>
           </template>
         </div>
@@ -383,6 +383,17 @@ function renderPortalContent(array $presta): void {
                 <option value="optique">Optique</option>
                 <option value="maternite">Maternit&eacute;</option>
                 <option value="autre">Autre</option>
+              </select>
+            </div>
+
+            <!-- Sous-type (maternité, online-contract members: delivery and pre/post-natal care are separate lines) -->
+            <div class="mb-3" x-show="pecForm.type_acte === 'maternite' && coverage.contrat" x-cloak>
+              <label class="form-label">Sous-type</label>
+              <select class="form-select" x-model="pecForm.sous_type_acte">
+                <option value="maternite_simple">Accouchement simple</option>
+                <option value="maternite_multiple">Accouchement multiple</option>
+                <option value="maternite_chirurgicale">Accouchement chirurgical</option>
+                <option value="maternite_suivi">Suivi pr&eacute;/post-natal</option>
               </select>
             </div>
 
@@ -687,6 +698,7 @@ function tiersPayantPortal() {
     // PEC form
     pecForm: {
       type_acte: 'consultation',
+      sous_type_acte: 'maternite_simple',
       date_soins: new Date().toISOString().split('T')[0],
       motif: '',
       montant_total: 0
@@ -724,6 +736,7 @@ function tiersPayantPortal() {
       this.showDropdown = false;
       this.searchQuery = a.nom.toUpperCase() + ' ' + a.prenom + ' (' + a.matricule + ')';
       this.selectedAdherent = a;
+      this.coverage = { plafond: 0, consomme: 0, disponible: 0, taux: 70 }; // never keep the previous member's contract while this one loads
       this.loadingCoverage = true;
       this.pecError = '';
       this.pecSuccess = '';
@@ -731,6 +744,7 @@ function tiersPayantPortal() {
       // Reset form
       this.pecForm = {
         type_acte: 'consultation',
+        sous_type_acte: 'maternite_simple',
         date_soins: new Date().toISOString().split('T')[0],
         motif: '',
         montant_total: 0
@@ -773,6 +787,9 @@ function tiersPayantPortal() {
           body: {
             adherent_id: this.selectedAdherent.id,
             type_acte: this.pecForm.type_acte,
+            // Sub-type only for maternité of online-contract members (delivery or pre/post-natal care: separate lines
+            // of the contract); company-plan prises en charge are sent without one, as before.
+            sous_type_acte: this.pecForm.type_acte === 'maternite' && this.coverage.contrat ? (this.pecForm.sous_type_acte || 'maternite_simple') : '',
             date_soins: this.pecForm.date_soins,
             montant_total: this.pecForm.montant_total,
             motif: this.pecForm.motif
@@ -789,6 +806,7 @@ function tiersPayantPortal() {
         // Reset form
         this.pecForm = {
           type_acte: 'consultation',
+          sous_type_acte: 'maternite_simple',
           date_soins: new Date().toISOString().split('T')[0],
           motif: '',
           montant_total: 0

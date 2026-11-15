@@ -351,9 +351,14 @@ function generateNumero(string $prefix): string
 /**
  * Look up bareme for an adherent's enterprise + act type.
  * Returns the bareme row or null.
+ * Members covered by an online contract get the contract's schedule line first (onlineContractBareme()); when the
+ * contract has no line for that act, or for every company-plan member, the enterprise barème as before.
  */
 function lookupBareme(int $adherentId, int $orgId, string $typeActe, string $sousTypeActe = ''): ?array
 {
+    $online = onlineContractBareme($adherentId, $orgId, $typeActe, $sousTypeActe);
+    if ($online !== null) return $online;
+
     $key = $sousTypeActe ?: $typeActe;
 
     $stmt = db()->prepare('
@@ -374,10 +379,34 @@ function lookupBareme(int $adherentId, int $orgId, string $typeActe, string $sou
 }
 
 /**
+ * Schedule line of the member's online contract for this act (docs/subscription/DESIGN.md §9), in the shape of a
+ * `baremes` row with source 'contrat_en_ligne', or null: subscription module absent, adherent of another org, no
+ * active online contract, contract without schedule (approved before the barèmes) or act not in it. Never fails:
+ * any error is logged and gives null, so lookupBareme() falls back to the enterprise barème.
+ */
+function onlineContractBareme(int $adherentId, int $orgId, string $typeActe, string $sousTypeActe = ''): ?array
+{
+    try {
+        $autoload = basePath('src/core/Subscription/autoload.php');
+        if (!is_file($autoload)) return null;
+        $stmt = db()->prepare('SELECT 1 FROM adherents WHERE id = ? AND org_id = ?');
+        $stmt->execute([$adherentId, $orgId]);
+        if (!$stmt->fetchColumn()) return null;
+        require_once $autoload;
+        $cover = SubscriptionCoverage::forMember(db(), $adherentId);
+        return $cover ? SubscriptionCoverage::baremeFor($cover, $typeActe, $sousTypeActe) : null;
+    } catch (Throwable $e) {
+        error_log('onlineContractBareme: ' . $e->getMessage());
+        return null;
+    }
+}
+
+/**
  * Calculate cumulative IPM consumption for a given act type within the bareme period.
  * For par_evenement: returns 0 (ceiling applies per single PEC, not cumulative).
+ * $excludePecId: a prise en charge left out of the sum (the one being edited, so it does not count against itself).
  */
-function calculerConsommationActe(int $adherentId, int $orgId, string $typeActe, array $bareme, string $dateSoins = ''): int
+function calculerConsommationActe(int $adherentId, int $orgId, string $typeActe, array $bareme, string $dateSoins = '', int $excludePecId = 0): int
 {
     if (!$bareme['plafond_acte'] || $bareme['periode_plafond'] === 'par_evenement') {
         return 0;
@@ -398,6 +427,13 @@ function calculerConsommationActe(int $adherentId, int $orgId, string $typeActe,
         $params[] = $year;
     }
 
+    // Placed after the period filter in the SQL: its parameter is bound last.
+    $excludeSql = '';
+    if ($excludePecId > 0) {
+        $excludeSql = 'AND p.id <> ?';
+        $params[] = $excludePecId;
+    }
+
     $sql = "
         SELECT COALESCE(SUM(p.part_ipm), 0) as consomme
         FROM prises_en_charge p
@@ -406,6 +442,7 @@ function calculerConsommationActe(int $adherentId, int $orgId, string $typeActe,
           AND (p.sous_type_acte = ? OR (p.sous_type_acte IS NULL AND p.type_acte = ?))
           AND p.statut IN ('approuvee', 'facturee', 'reglee')
           $periodeSql
+          $excludeSql
     ";
 
     $stmt = db()->prepare($sql);

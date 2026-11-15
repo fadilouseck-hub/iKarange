@@ -25,6 +25,12 @@ $motif           = trim($input['motif'] ?? '');
 $statut          = trim($input['statut'] ?? 'en_attente');
 $observations    = trim($input['observations'] ?? '');
 
+// Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
+// always belong to the type of care.
+if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
+    $sous_type_acte = '';
+}
+
 // Validation
 $errors = [];
 if (!$adherent_id)    $errors[] = "L'adhérent est requis";

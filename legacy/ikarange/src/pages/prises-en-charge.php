@@ -147,6 +147,7 @@ require basePath('src/views/layout.php');
                   <option value="maternite_simple">Accouchement simple</option>
                   <option value="maternite_multiple">Accouchement multiple</option>
                   <option value="maternite_chirurgicale">Accouchement chirurgical</option>
+                  <option value="maternite_suivi">Suivi pr&eacute;/post-natal</option>
                 </select>
               </div>
               <div :class="form.type_acte === 'maternite' ? 'col-md-4' : 'col-md-6'">
@@ -155,10 +156,26 @@ require basePath('src/views/layout.php');
               </div>
             </div>
 
-            <!-- Online contract: care inside a waiting period (accepted, staff decide) -->
+            <!-- Online contract: care inside a waiting period, family limit reached or nearly (accepted, staff decide) -->
             <template x-for="a in (baremeInfo && baremeInfo.alertes) || []" :key="a">
               <div style="background:#fdecea;border:1px solid #f5c2c0;border-radius:8px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:#b71c1c;">
-                <i class="bx bx-time-five"></i> <span x-text="a"></span>
+                <i class="bx bx-error-circle"></i> <span x-text="a"></span>
+              </div>
+            </template>
+
+            <!-- Online contract: the contract's barème line (rate and ceiling applied automatically), else the formula rate -->
+            <template x-if="baremeInfo && baremeInfo.contrat_en_ligne && (baremeInfo.source === 'contrat_en_ligne' || !baremeInfo.has_bareme)">
+              <div style="background:#e8f1fb;border:1px solid #c5daf3;border-radius:8px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:#0d47a1;">
+                <i class="bx bx-shield-quarter"></i>
+                <template x-if="baremeInfo.source === 'contrat_en_ligne'">
+                  <span>
+                    Bar&egrave;me du contrat en ligne : <strong x-text="baremeInfo.libelle || ''"></strong>
+                    &mdash; <span x-text="baremeInfo.taux_couverture + ' %'"></span><span x-show="baremeInfo.plafond_acte === null">, frais r&eacute;els</span>
+                  </span>
+                </template>
+                <template x-if="baremeInfo.source !== 'contrat_en_ligne'">
+                  <span>Contrat en ligne : taux de la formule (<span x-text="baremeInfo.taux_couverture + ' %'"></span>)</span>
+                </template>
               </div>
             </template>
 

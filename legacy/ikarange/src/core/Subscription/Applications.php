@@ -1280,7 +1280,7 @@ final class SubscriptionApplications
             'territorialityLabel' => $territoryLabel,
             'formula' => [
                 'id' => $formula['id'], 'code' => $formula['code'], 'name' => $formula['name'], 'coverageRate' => $formula['coverageRate'],
-                'annualLimit' => $formula['annualLimit'], 'feesAmount' => $formula['feesAmount'], 'provisional' => $formula['provisional'],
+                'annualLimit' => $formula['annualLimit'], 'familyLimit' => $formula['familyLimit'], 'feesAmount' => $formula['feesAmount'], 'provisional' => $formula['provisional'],
                 'guarantees' => $formula['guarantees'], 'exclusions' => $formula['exclusions'], 'deductibleLabel' => $formula['deductibleLabel'],
             ],
             'beneficiaries' => $beneficiaries,

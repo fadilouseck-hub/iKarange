@@ -82,8 +82,9 @@ if ($baremes) {
     $tauxCouverture = (float)$baremes[0]['taux_couverture'];
 }
 
-// Online-subscription contracts (docs/subscription/DESIGN.md §9): the formula's coverage rate and the waiting
-// periods still running (care accepted but flagged for staff). Company-plan members: nothing changes.
+// Online-subscription contracts (docs/subscription/DESIGN.md §9): the formula's coverage rate, the waiting periods
+// still running (care accepted but flagged for staff) and the family limit when reached or nearly (current contract
+// year). Company-plan members: nothing changes.
 require_once basePath('src/core/Subscription/autoload.php');
 $contrat = null;
 $alertes = [];
@@ -92,6 +93,12 @@ if ($online) {
     if (!$baremes) $tauxCouverture = $online['coverageRate'];
     $contrat = ['numero' => $online['number'], 'formule' => $online['formulaName'], 'debut' => $online['startDate'], 'fin' => $online['endDate']];
     $alertes = array_column(SubscriptionCoverage::runningWaitingPeriods($online, date('Y-m-d')), 'text');
+    try {
+        $flag = SubscriptionCoverage::familyLimitFlag(db(), $online, date('Y-m-d'));
+        if ($flag !== null) $alertes[] = $flag;
+    } catch (Throwable $e) {
+        error_log('tiers-payant/couverture family limit: ' . $e->getMessage());
+    }
 }
 
 jsonResponse([

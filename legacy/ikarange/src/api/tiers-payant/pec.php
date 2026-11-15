@@ -21,6 +21,12 @@ $date_soins      = trim($input['date_soins'] ?? '');
 $montant_total   = (int)($input['montant_total'] ?? 0);
 $motif           = trim($input['motif'] ?? '');
 
+// Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
+// always belong to the type of care.
+if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
+    $sous_type_acte = '';
+}
+
 // Validation
 $errors = [];
 if (!$adherent_id)   $errors[] = "L'adhérent est requis";

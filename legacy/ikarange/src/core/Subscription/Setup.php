@@ -5,13 +5,36 @@
  * database/install_mobile_api.php and lazily on first use (SubscriptionApplications constructor, public endpoints).
  *
  *  - settings defaults (config/subscription/defaults.php) → sub_settings (missing keys only);
- *  - provisional formulas (config/subscription/formulas.provisional.json) → sub_formulas when the org has none;
+ *  - formulas → sub_formulas when the org has none: the insurer's barème (config/subscription/formulas.local.json,
+ *    confidential and git-ignored; checked first as the importer does, SubscriptionCatalog::validateImport) for the
+ *    organization that runs the online subscription (resolveOrgId), else (other organizations, file absent or invalid:
+ *    nothing written from it) the provisional formulas (config/subscription/formulas.provisional.json).
+ *    An org that already has formulas is updated with database/import_subscription_formulas.php (or the back-office);
  *  - the confidential matrix (config/subscription/matrix.local.json, git-ignored) → sub_matrix, only for the
  *    organization that runs the online subscription (resolveOrgId) and only when it has no matrix at all yet.
+ *
+ * upgradeSchema() adds the columns introduced after the first release of the 011 tables (installs that already ran
+ * 011; the CREATE TABLE statements of database/011_subscription_underwriting.sql have them for fresh installs).
  */
 final class SubscriptionSetup
 {
     public const ONLINE_COMPANY = 'Particuliers — souscription en ligne';
+
+    /**
+     * Columns added to the 011 tables after their first release: table → column → definition (same as in
+     * database/011_subscription_underwriting.sql, plus the position). Added in this order, so each AFTER exists.
+     */
+    private const UPGRADE_COLUMNS = [
+        'sub_formulas' => [
+            'family_limit' => "int DEFAULT NULL COMMENT 'XOF per family (principal + dependants) per contract year, NULL = none' AFTER `annual_limit`",
+        ],
+        'sub_formula_guarantees' => [
+            'type_acte' => "varchar(50) DEFAULT NULL COMMENT 'prises_en_charge type_acte or sous_type_acte this line applies to (claims), NULL = display only' AFTER `limit_label`",
+            'rate' => "int DEFAULT NULL COMMENT 'reimbursement %, NULL = coverage rate of the formula' AFTER `type_acte`",
+            'ceiling' => "int DEFAULT NULL COMMENT 'XOF, NULL = frais réels (no ceiling)' AFTER `rate`",
+            'ceiling_period' => "varchar(20) DEFAULT NULL COMMENT 'par_evenement | par_an | par_2_ans, NULL when ceiling is NULL' AFTER `ceiling`",
+        ],
+    ];
 
     private static array $ensured = [];
 
@@ -49,7 +72,22 @@ final class SubscriptionSetup
         $root = self::root();
         $done = ['settings' => 0, 'formulas' => 0, 'matrix' => null];
         $done['settings'] = (new SubscriptionSettings($pdo, $orgId))->seedDefaults();
-        $done['formulas'] = (new SubscriptionCatalog($pdo, $orgId))->seedFromFile($root . '/config/subscription/formulas.provisional.json');
+        $catalog = new SubscriptionCatalog($pdo, $orgId);
+        $formulasFile = $root . '/config/subscription/formulas.local.json';
+        if (is_file($formulasFile) && $orgId === self::resolveOrgId($pdo)) {
+            $count = $pdo->prepare('SELECT COUNT(*) FROM sub_formulas WHERE org_id = ?');
+            $count->execute([$orgId]);
+            if ((int)$count->fetchColumn() === 0) {
+                try {
+                    // The importer's checks first (codes unique, price rows…): nothing is written from an invalid file.
+                    SubscriptionCatalog::validateImport(SubscriptionCatalog::readFile($formulasFile));
+                    $done['formulas'] = $catalog->seedFromFile($formulasFile);
+                } catch (InvalidArgumentException $e) {
+                    error_log('subscription formulas seeding (formulas.local.json): ' . $e->getMessage());
+                }
+            }
+        }
+        if ($done['formulas'] === 0) $done['formulas'] = $catalog->seedFromFile($root . '/config/subscription/formulas.provisional.json');
         $matrixFile = $root . '/config/subscription/matrix.local.json';
         if ($orgId === self::resolveOrgId($pdo) && is_file($matrixFile)) {
             $count = $pdo->prepare('SELECT COUNT(*) FROM sub_matrix WHERE org_id = ?');
@@ -63,6 +101,30 @@ final class SubscriptionSetup
             }
         }
         return self::$ensured[$orgId] = $done;
+    }
+
+    /**
+     * Adds the missing UPGRADE_COLUMNS (ALTER TABLE … ADD COLUMN after SHOW COLUMNS … LIKE: MySQL and MariaDB).
+     * A table that does not exist yet is skipped (the 011 migration creates it with every column).
+     * @return list<string> "table.column" added
+     */
+    public static function upgradeSchema(PDO $pdo): array
+    {
+        $added = [];
+        foreach (self::UPGRADE_COLUMNS as $table => $columns) {
+            foreach ($columns as $column => $definition) {
+                try {
+                    $stmt = $pdo->query("SHOW COLUMNS FROM `$table` LIKE " . $pdo->quote(addcslashes($column, '%_')));
+                } catch (PDOException) {
+                    continue 2; // no such table
+                }
+                if ($stmt === false) continue 2;
+                if ($stmt->fetchAll()) continue;
+                $pdo->exec("ALTER TABLE `$table` ADD COLUMN `$column` $definition");
+                $added[] = "$table.$column";
+            }
+        }
+        return $added;
     }
 
     /** The organization's company for online members ("Particuliers — souscription en ligne"), created on demand. */

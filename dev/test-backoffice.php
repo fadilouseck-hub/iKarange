@@ -5,7 +5,8 @@
  *
  *   php dev/test-backoffice.php [--keep] [--port=8092]
  *   php dev/test-backoffice.php --cleanup   (removes what an interrupted or --keep run left: found by its test markers —
- *                                            e-mails bo.*@example.test, logins bo.*, "BO-TEST-" matrix versions…)
+ *                                            e-mails bo.*@example.test, logins bo.*, "BO-TEST-" matrix versions,
+ *                                            test_bo* formulas, organizations "test-bo-import-*", PEC-BO-TEST-* prises en charge…)
  *
  * 1. starts `php -S 127.0.0.1:8092` (or --port; 4 workers, so that two staff sessions really act at the same moment) with
  *    the environment of dev/serve.sh (MAIL_TRANSPORT=log: e-mails are written to legacy/ikarange/storage/mail/*.eml,
@@ -16,12 +17,21 @@
  * 3. creates fictional applicants (@example.test) through the mobile API, then exercises every back-office API:
  *    queue, detail, documents (decrypted download), live preview, approve, re-send payment link, manual payment →
  *    activation, contract / invoice PDFs, two staff sessions approving / recording a payment at the same moment,
- *    request information → resubmission → reject, formulas CRUD, settings,
+ *    request information → resubmission → reject, formulas CRUD (family limit, claim lines of the guarantees and their
+ *    validation errors, public products), the barème import (SubscriptionCatalog::importFormulas / importFile and
+ *    database/import_subscription_formulas.php, on a TEMPORARY organization with made-up formulas: the formulas of the
+ *    real organization are never touched, which is checked; keys left out of the file take their defaults), the claims
+ *    lookup of an online contract (GET /api/baremes/lookup: schedule line of the formula, family-limit alert, company
+ *    members unchanged, no contract data for a member of another organization), prises en charge entered by staff
+ *    (POST /api/pec and /api/pec/{id} on a fictional schedule set on the test contract only: maternité sous-types
+ *    normalised, an edited approved prise en charge not counted against its own ceiling), settings,
  *    matrix save / import / export / re-activation (a made-up SAMPLE matrix, the active one is restored), annual
  *    adjustment compute / record; checks the pages render and the permission / CSRF guards;
  * 4. removes everything it created (and restores the settings and the active matrix) unless --keep is given.
  *
- * Never prints the insurer's rates or a password. Exit code 0 when every check passes.
+ * Needs the barème columns (database/install_mobile_api.php adds them). Never prints the insurer's rates, amounts or
+ * a password: barème checks compare the API with what the database holds, failures print statuses and codes only.
+ * Exit code 0 when every check passes.
  */
 
 declare(strict_types=1);
@@ -327,6 +337,95 @@ function memberOf(array $assessment, string $ref): array
     return [];
 }
 
+// ── Barème helpers ──────────────────────────────────────
+
+/** Columns of the insurer's barème (SubscriptionSetup::upgradeSchema adds them to an existing 011 install). */
+const BAREME_COLUMNS = ['sub_formulas' => ['family_limit'], 'sub_formula_guarantees' => ['type_acte', 'rate', 'ceiling', 'ceiling_period']];
+const MATERNITY_SUBTYPES = ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'];
+
+/** The 4 claim keys of each guarantee, in list order ("(absent)" when a key is missing). */
+function claimKeys(array $guarantees): array
+{
+    return array_map(fn($g) => array_combine(['typeActe', 'rate', 'ceiling', 'ceilingPeriod'],
+        array_map(fn($k) => array_key_exists($k, $g) ? $g[$k] : '(absent)', ['typeActe', 'rate', 'ceiling', 'ceilingPeriod'])), array_values($guarantees));
+}
+
+/**
+ * Claim lines a contract on this formula must apply (DESIGN §9), computed from the formula as stored: guarantees with
+ * a type of care (first line per type), rate of the contract when the line has none, no period without a ceiling.
+ */
+function claimLines(array $guarantees, int $coverageRate): array
+{
+    $lines = [];
+    foreach ($guarantees as $g) {
+        $type = $g['typeActe'] ?? null;
+        if ($type === null || $type === '' || isset($lines[$type])) continue;
+        $ceiling = $g['ceiling'] ?? null;
+        $lines[$type] = ['typeActe' => $type, 'label' => $g['label'], 'rate' => $g['rate'] ?? $coverageRate, 'ceiling' => $ceiling,
+            'ceilingPeriod' => $ceiling !== null ? ($g['ceilingPeriod'] ?? null) : null];
+    }
+    return array_values($lines);
+}
+
+/** Query string of GET /api/baremes/lookup for a type of care (maternité sous-types go in sous_type_acte). */
+function lookupQuery(int $adherentId, string $typeActe): string
+{
+    return "/api/baremes/lookup?adherent_id=$adherentId&" . (in_array($typeActe, MATERNITY_SUBTYPES, true)
+        ? 'type_acte=maternite&sous_type_acte=' . $typeActe : 'type_acte=' . rawurlencode($typeActe));
+}
+
+/** Inserts a synthetic prise en charge (test marker in the number) and returns its id. */
+function insertPec(PDO $pdo, int $orgId, int $adherentId, int $prestataireId, string $numero, int $partIpm, string $statut, string $date): int
+{
+    $pdo->prepare("INSERT INTO prises_en_charge (org_id, numero, adherent_id, prestataire_id, type_acte, date_soins, montant_total, taux_couverture, part_ipm, part_adherent, motif, statut)
+                   VALUES (?, ?, ?, ?, 'consultation', ?, ?, 100, ?, 0, 'Test back-office (fictif)', ?)")
+        ->execute([$orgId, $numero, $adherentId, $prestataireId, $date, $partIpm, $partIpm, $statut]);
+    return (int)$pdo->lastInsertId();
+}
+
+/** A formula of the barème file format (made-up values) for the import tests. */
+function importEntry(string $code, string $name, array $changes = []): array
+{
+    return array_replace([
+        'code' => $code, 'name' => $name, 'source' => 'Grille fictive du test back-office', 'coverageRate' => 70,
+        'territorialities' => [['code' => 'SN', 'label' => 'Sénégal']], 'annualLimit' => 1111111, 'familyLimit' => 3333333, 'feesAmount' => 4444,
+        'maxDependents' => 4, 'provisional' => false, 'isActive' => true,
+        'prices' => [['beneficiary' => 'principal', 'ageMin' => 18, 'ageMax' => 70, 'amount' => 123457], ['beneficiary' => 'child', 'ageMin' => 0, 'ageMax' => 25, 'amount' => 65432]],
+        'guarantees' => [
+            ['code' => 'consultation', 'label' => 'Consultations (fictif)', 'rateLabel' => '70 %', 'limitLabel' => '98 765 F / an', 'typeActe' => 'consultation',
+                'rate' => null, 'ceiling' => 98765, 'ceilingPeriod' => 'par_an'],
+            ['code' => 'accouchement', 'label' => 'Accouchement simple (fictif)', 'rateLabel' => '100 %', 'limitLabel' => '87 654 F', 'typeActe' => 'maternite_simple',
+                'rate' => 100, 'ceiling' => 87654, 'ceilingPeriod' => 'par_evenement'],
+            ['code' => 'chambre', 'label' => 'Chambre (affichage seul)', 'rateLabel' => null, 'limitLabel' => '7 654 F / jour', 'typeActe' => null],
+        ],
+    ], $changes);
+}
+
+/** Every way an amount could be printed (plain, with a thousands separator). */
+function amountSpellings(int $amount): array
+{
+    $out = [(string)$amount];
+    foreach ([' ', '.', ',', "\u{00A0}", "\u{202F}"] as $sep) $out[] = number_format($amount, 0, ',', $sep);
+    return array_values(array_unique($out));
+}
+
+/** Runs database/import_subscription_formulas.php: [exit code, output]. The output is masked (digits) when printed. */
+function importCli(string $site, array $env, array $args): array
+{
+    $proc = proc_open(['php', 'database/import_subscription_formulas.php', ...$args], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $site, array_merge(getenv(), $env));
+    if (!is_resource($proc)) return [-1, ''];
+    $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return [proc_close($proc), (string)$out];
+}
+
+/** CLI output safe to print in a failure message: every number of 3 digits or more masked. */
+function masked(string $out): string
+{
+    return mb_substr(trim((string)preg_replace('/\d[\d  .,\x{00A0}\x{202F}]{2,}/u', '…', $out)), 0, 400);
+}
+
 // ── Run ─────────────────────────────────────────────────
 
 require_once $site . '/src/core/Subscription/autoload.php';
@@ -339,14 +438,15 @@ if (function_exists('pcntl_signal')) pcntl_signal(SIGPIPE, SIG_IGN);
 
 if (in_array('--cleanup', $argv, true)) {
     $orgId = SubscriptionSetup::resolveOrgId($pdo);
-    $found = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => []];
+    $found = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => []];
     $queries = [
         'adherents' => "SELECT adherent_id FROM adherent_contacts WHERE email LIKE 'bo.%@example.test'",
         'users' => "SELECT id FROM users WHERE email LIKE 'bo.%@example.test' AND login LIKE 'bo.%'",
         'profiles' => "SELECT id FROM access_profiles WHERE name LIKE 'Test souscriptions %' AND description = 'Profil temporaire (test back-office)'",
-        'formulas' => "SELECT id FROM sub_formulas WHERE code LIKE 'test\\_bo%'",
+        'formulas' => 'SELECT id FROM sub_formulas WHERE code LIKE \'test\\_bo%\' AND org_id = ' . (int)$orgId,
         'matrix' => "SELECT id FROM sub_matrix WHERE version LIKE 'BO-TEST-%' AND is_active = 0",
         'adjustments' => "SELECT id FROM sub_adjustments WHERE note LIKE 'Test back-office %'",
+        'orgs' => "SELECT id FROM organizations WHERE slug LIKE 'test-bo-import-%' AND name LIKE 'Test import barèmes %'",
     ];
     foreach ($queries as $key => $sql) $found[$key] = array_map('intval', $pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN));
     $activeTest = $pdo->query("SELECT COUNT(*) FROM sub_matrix WHERE version LIKE 'BO-TEST-%' AND is_active = 1")->fetchColumn();
@@ -361,7 +461,7 @@ $scratch = sys_get_temp_dir() . '/ikarange-test-backoffice-' . getmypid();
 $serverLog = $scratch . '/server.log';
 $server = null;
 $stamp = date('YmdHis') . bin2hex(random_bytes(2));
-$created = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => []];
+$created = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => []];
 $restore = ['settings' => null, 'matrixActive' => null, 'matrixTouched' => false];
 
 try {
@@ -369,6 +469,14 @@ try {
     $orgId = SubscriptionSetup::resolveOrgId($pdo);
     ok($orgId > 0, "organization of the online subscription (#$orgId)");
     if (!SubscriptionSetup::installed($pdo)) fatal('subscription tables missing: run database/install_mobile_api.php (see dev/test-subscription-flow.php)');
+    $missingColumns = [];
+    foreach (BAREME_COLUMNS as $table => $columns) {
+        foreach ($columns as $column) {
+            if (!$pdo->query("SHOW COLUMNS FROM `$table` LIKE " . $pdo->quote($column))->fetch()) $missingColumns[] = "$table.$column";
+        }
+    }
+    if ($missingColumns) fatal('barème columns missing (' . implode(', ', $missingColumns) . '): run php legacy/ikarange/database/install_mobile_api.php');
+    ok(SubscriptionSetup::upgradeSchema($pdo) === [], 'barème columns present: upgradeSchema() has nothing to add (idempotent)');
     $service = new SubscriptionApplications($pdo, $orgId, 'fr');
     $stmt = $pdo->prepare('SELECT setting, value, updated_by FROM sub_settings WHERE org_id = ?');
     $stmt->execute([$orgId]);
@@ -639,6 +747,156 @@ try {
     $r = $admin->get("/api/souscriptions/$appC/contrat");
     ok($r['status'] === 404, 'no contract PDF without a contract');
 
+    step('Claims on the online contract: GET /api/baremes/lookup (DESIGN §9)');
+    // Expected values come from the formula as stored in the database (whatever barème is loaded), never printed.
+    $spouseA = (int)$pdo->query("SELECT dependent_id FROM adherent_links WHERE policy_id = $policyA AND relation = 'spouse'")->fetchColumn();
+    $snapshotA = SubSupport::decode($pdo->query("SELECT snapshot FROM mobile_policies WHERE id = $policyA")->fetchColumn());
+    $formulaA = $service->catalog()->formula((int)($snapshotA['formula']['id'] ?? 0));
+    $coverA = SubscriptionCoverage::forMember($pdo, $spouseA);
+    ok($spouseA > 0 && $formulaA !== null && ($coverA['policyId'] ?? 0) === $policyA, 'the spouse is covered by contract A, whose formula is in the barème');
+    $linesA = claimLines($formulaA['guarantees'] ?? [], (int)($coverA['coverageRate'] ?? 0));
+    if ($linesA) {
+        $wrong = [];
+        foreach ($linesA as $line) {
+            $r = $admin->get(lookupQuery($spouseA, $line['typeActe']));
+            $j = is_array($r['json']) ? $r['json'] : [];
+            // No prise en charge yet for the spouse: the whole ceiling is available (per event, per year or per 2 years).
+            if ($r['status'] !== 200 || ($j['has_bareme'] ?? null) !== true || ($j['contrat_en_ligne'] ?? null) !== true || ($j['source'] ?? null) !== 'contrat_en_ligne'
+                || (float)($j['taux_couverture'] ?? -1) !== (float)$line['rate'] || !array_key_exists('plafond_acte', $j) || $j['plafond_acte'] !== $line['ceiling']
+                || ($j['periode_plafond'] ?? null) !== $line['ceilingPeriod'] || ($j['libelle'] ?? null) !== $line['label']
+                || !array_key_exists('disponible_plafond', $j) || $j['disponible_plafond'] !== $line['ceiling'] || !is_array($j['alertes'] ?? null)) {
+                $wrong[] = $line['typeActe'] . ' (HTTP ' . $r['status'] . ')';
+            }
+        }
+        ok(!$wrong, count($linesA) . ' claim line(s) of the formula: rate, ceiling, period, label and available ceiling of the contract (source contrat_en_ligne)', implode(', ', $wrong));
+    } else {
+        echo "  (the formula of contract A has no claim line: dev/test-subscription-flow.php checks a fictional schedule)\n";
+    }
+    $absentType = null;
+    foreach (['autre', 'optique', 'dentaire', 'imagerie', 'analyse', 'pharmacie', 'chirurgie', 'hospitalisation', 'consultation'] as $type) {
+        if (!in_array($type, array_column($linesA, 'typeActe'), true)) { $absentType = $type; break; }
+    }
+    if ($absentType !== null) {
+        $company = $pdo->prepare('SELECT b.taux_couverture FROM baremes b JOIN adherents a ON a.entreprise_id = b.entreprise_id AND a.org_id = b.org_id
+                                  WHERE a.id = ? AND b.type_acte = ? AND b.is_active = 1');
+        $company->execute([$spouseA, $absentType]);
+        $companyRate = $company->fetchColumn();
+        $r = $admin->get(lookupQuery($spouseA, $absentType));
+        $j = is_array($r['json']) ? $r['json'] : [];
+        ok($r['status'] === 200 && ($j['contrat_en_ligne'] ?? null) === true && ($companyRate === false
+                ? ($j['has_bareme'] ?? null) === false && (float)($j['taux_couverture'] ?? -1) === (float)($coverA['coverageRate'] ?? -2)
+                : ($j['has_bareme'] ?? null) === true && ($j['source'] ?? null) === 'entreprise' && (float)$j['taux_couverture'] === (float)$companyRate),
+            "type of care without a contract line ($absentType): company barème, else the coverage rate of the contract", why($r));
+    }
+    // Family limit: a synthetic approved prise en charge of the spouse equal to the limit (removed right after).
+    $familyLimitA = $formulaA['familyLimit'] ?? null;
+    ok(array_key_exists('familyLimit', $coverA ?? []) && $coverA['familyLimit'] === $familyLimitA, 'family limit of the contract = family limit of the formula');
+    $familyAlerts = fn(int $adherentId) => array_values(array_filter((array)($admin->get(lookupQuery($adherentId, 'consultation'))['json']['alertes'] ?? []),
+        fn($a) => str_contains((string)$a, 'Plafond annuel de la famille')));
+    ok($familyAlerts($spouseA) === [], 'no family-limit alert before any prise en charge');
+    $prestataire = (int)$pdo->query('SELECT id FROM prestataires ORDER BY org_id = ' . (int)$orgId . ' DESC, id LIMIT 1')->fetchColumn();
+    if ($familyLimitA && $prestataire && !empty($coverA['startDate'])) {
+        $pecId = insertPec($pdo, $orgId, $spouseA, $prestataire, 'PEC-BO-TEST-' . $stamp, (int)$familyLimitA, 'approuvee', (string)$coverA['startDate']);
+        try {
+            $alerts = $familyAlerts($spouseA);
+            ok(count($alerts) === 1 && str_starts_with($alerts[0], 'Plafond annuel de la famille atteint'), 'family limit reached → alert for staff');
+            $alerts = $familyAlerts($adherentA);
+            ok(count($alerts) === 1 && str_starts_with($alerts[0], 'Plafond annuel de la famille atteint'), "the spouse's care counts for the whole family (alert on the principal too)");
+        } finally {
+            $pdo->prepare('DELETE FROM prises_en_charge WHERE id = ?')->execute([$pecId]);
+        }
+        ok($familyAlerts($spouseA) === [], 'alert gone with the prise en charge');
+    } elseif (!$familyLimitA) {
+        echo "  (the formula of contract A has no family limit: no alert expected, checked above)\n";
+    } else {
+        echo "  (no provider in the local database: family-limit alert not checked here)\n";
+    }
+    // A company-plan member with a company barème line: unchanged (source entreprise).
+    $companyMember = $pdo->prepare("SELECT a.id, b.type_acte, b.taux_couverture, b.plafond_acte FROM adherents a JOIN entreprises e ON e.id = a.entreprise_id
+            JOIN baremes b ON b.entreprise_id = a.entreprise_id AND b.org_id = a.org_id AND b.is_active = 1
+            LEFT JOIN mobile_online_subscribers s ON s.adherent_id = a.id
+        WHERE a.org_id = ? AND a.statut = 'actif' AND s.adherent_id IS NULL AND e.raison_sociale <> ? AND b.type_acte NOT LIKE 'maternite\\_%' ORDER BY a.id, b.id LIMIT 1");
+    $companyMember->execute([$orgId, SubscriptionSetup::ONLINE_COMPANY]);
+    $companyMember = $companyMember->fetch();
+    if ($companyMember) {
+        $r = $admin->get(lookupQuery((int)$companyMember['id'], $companyMember['type_acte']));
+        $j = is_array($r['json']) ? $r['json'] : [];
+        ok($r['status'] === 200 && ($j['has_bareme'] ?? null) === true && ($j['source'] ?? null) === 'entreprise' && ($j['contrat_en_ligne'] ?? null) === false
+            && (float)$j['taux_couverture'] === (float)$companyMember['taux_couverture']
+            && $j['plafond_acte'] === ($companyMember['plafond_acte'] !== null ? (int)$companyMember['plafond_acte'] : null), 'company-plan member: company barème line as before (source entreprise)', why($r));
+    } else {
+        echo "  (no company-plan member with a barème line in the local database: skipped)\n";
+    }
+
+    step('Prises en charge by staff on the online contract: POST /api/pec, POST /api/pec/{id} (fictional schedule on contract A, restored after)');
+    $pecProvider = (int)$pdo->query('SELECT id FROM prestataires WHERE org_id = ' . (int)$orgId . ' ORDER BY id LIMIT 1')->fetchColumn();
+    if (!$pecProvider) {
+        echo "  (no provider in the organization: POST /api/pec not checked here)\n";
+    } else {
+        $originalSnapshotA = (string)$pdo->query("SELECT snapshot FROM mobile_policies WHERE id = $policyA")->fetchColumn();
+        $fictionalA = SubSupport::decode($originalSnapshotA);
+        $schedLine = fn(string $code, string $label, string $type, int $rate, int $ceiling, string $period) => ['code' => $code, 'label' => $label, 'rateLabel' => null,
+            'limitLabel' => null, 'description' => null, 'typeActe' => $type, 'rate' => $rate, 'ceiling' => $ceiling, 'ceilingPeriod' => $period];
+        $fictionalA['formula']['guarantees'] = [
+            $schedLine('consultation', 'Consultations (test BO)', 'consultation', 60, 23456, 'par_an'),
+            $schedLine('suivi', 'Suivi pré/post-natal (test BO)', 'maternite_suivi', 100, 34567, 'par_an'),
+            $schedLine('cesarienne', 'Accouchement chirurgical (test BO)', 'maternite_chirurgicale', 90, 45678, 'par_evenement'),
+        ];
+        $staffPecs = [];
+        $pdo->prepare('UPDATE mobile_policies SET snapshot = ? WHERE id = ?')->execute([json_encode($fictionalA, JSON_UNESCAPED_UNICODE), $policyA]);
+        try {
+            $storedPec = function (int $id) use ($pdo): array {
+                $stmt = $pdo->prepare('SELECT type_acte, sous_type_acte, taux_couverture, part_ipm, part_adherent FROM prises_en_charge WHERE id = ?');
+                $stmt->execute([$id]);
+                $row = $stmt->fetch() ?: [];
+                return $row ? [$row['type_acte'], $row['sous_type_acte'], (float)$row['taux_couverture'], (int)$row['part_ipm'], (int)$row['part_adherent']] : [];
+            };
+            $createPec = function (array $body) use ($admin, $spouseA, $pecProvider, $today, &$staffPecs): array {
+                $r = $admin->post('/api/pec', $body + ['adherent_id' => $spouseA, 'prestataire_id' => $pecProvider, 'date_soins' => $today,
+                    'motif' => 'Test back-office (fictif)', 'statut' => 'en_attente']);
+                $id = (int)($r['json']['id'] ?? 0);
+                if ($id) $staffPecs[] = $id;
+                return [$r, $id];
+            };
+            // [type_acte, sous_type_acte, rate, part IPM, part adhérent] of an amount on the consultation line (60 %).
+            $onConsultation = function (int $amount, ?int $partIpm = null): array {
+                $partIpm ??= (int)round($amount * 60 / 100);
+                return ['consultation', null, 60.0, $partIpm, $amount - $partIpm];
+            };
+            // Sous-types exist only for maternité (and must be one of its 4): any other is dropped before the barème lookup.
+            [$r, $id] = $createPec(['type_acte' => 'consultation', 'sous_type_acte' => 'maternite_chirurgicale', 'montant_total' => 12345]);
+            ok($r['status'] === 201 && $storedPec($id) === $onConsultation(12345),
+                'consultation sent with a maternité sous-type: sous-type dropped, consultation line of the contract (not the delivery line)', why($r));
+            [$r, $id] = $createPec(['type_acte' => 'maternite', 'sous_type_acte' => 'maternite_suivi', 'montant_total' => 13579]);
+            ok($r['status'] === 201 && $storedPec($id) === ['maternite', 'maternite_suivi', 100.0, 13579, 0], 'maternité + maternite_suivi: kept, suivi pré/post-natal line', why($r));
+            $suiviPec = $id;
+            [$r, $id] = $createPec(['type_acte' => 'maternite', 'sous_type_acte' => 'maternite_inconnue', 'montant_total' => 1234, 'taux_couverture' => 50]);
+            ok($r['status'] === 201 && array_slice($storedPec($id), 0, 2) === ['maternite', null], 'maternité + unknown sous-type: sous-type dropped (stored NULL)', why($r));
+            [$r, $id] = $createPec(['type_acte' => 'pharmacie', 'sous_type_acte' => 'maternite_suivi', 'montant_total' => 1234, 'taux_couverture' => 50]);
+            ok($r['status'] === 201 && array_slice($storedPec($id), 0, 2) === ['pharmacie', null], 'pharmacie + maternite_suivi: sous-type dropped (stored NULL)', why($r));
+            // pec/update normalises too, including the sous-type already stored when only the type changes.
+            $r = $admin->post("/api/pec/$suiviPec", ['type_acte' => 'consultation', 'montant_total' => 12345]);
+            ok($r['status'] === 200 && $storedPec($suiviPec) === $onConsultation(12345), 'update to consultation: the stored maternite_suivi sous-type dropped, consultation line', why($r));
+
+            // Editing an approved prise en charge: it does not count against its own ceiling (per-year consultation line, 60 %).
+            $ceiling = 23456;
+            [$r, $approved] = $createPec(['type_acte' => 'consultation', 'montant_total' => 31115, 'statut' => 'approuvee']);
+            $first = $onConsultation(31115);
+            ok($r['status'] === 201 && $first[3] < $ceiling && $storedPec($approved) === $first, 'approved consultation: 60 % of the amount, below the ceiling', why($r));
+            $r = $admin->post("/api/pec/$approved", ['observations' => 'Modifiée par le test back-office (fictif)']);
+            ok($r['status'] === 200 && $storedPec($approved) === $first,
+                'edit of the approved prise en charge: same part IPM (its own amount is not counted as consumed)', why($r) . ' ' . json_encode($storedPec($approved)));
+            [$r, $second] = $createPec(['type_acte' => 'consultation', 'montant_total' => 11111, 'statut' => 'approuvee']);
+            $capped = $onConsultation(11111, $ceiling - $first[3]);
+            ok($r['status'] === 201 && $capped[3] < (int)round(11111 * 60 / 100) && $storedPec($second) === $capped, 'another consultation: capped to what is left of the ceiling', why($r));
+            $r = $admin->post("/api/pec/$second", ['montant_total' => 11111]);
+            ok($r['status'] === 200 && $storedPec($second) === $capped, 'edit of the capped one: the other approved prise en charge still counts', why($r));
+        } finally {
+            if ($staffPecs) $pdo->prepare('DELETE FROM prises_en_charge WHERE id IN (' . implode(',', array_fill(0, count($staffPecs), '?')) . ')')->execute($staffPecs);
+            $pdo->prepare('UPDATE mobile_policies SET snapshot = ? WHERE id = ?')->execute([$originalSnapshotA, $policyA]);
+        }
+    }
+
     step('Two staff sessions at the same moment');
     [$one, $two] = postTogether([[$admin, "/api/souscriptions/$appC/approve", ['decision' => []]], [$underwriter, "/api/souscriptions/$appC/approve", ['decision' => []]]]);
     $statuses = [$one['status'], $two['status']];
@@ -693,20 +951,86 @@ try {
     step('Barèmes de cotation: formulas');
     $r = $admin->get('/api/baremes-cotation/formulas');
     ok($r['status'] === 200 && count($r['json']['data']) >= 1 && is_bool($r['json']['provisional']), 'list (active and inactive)', why($r));
+    // Fictional barème: a family limit and a benefit schedule whose lines carry the claim keys (DESIGN §3).
     $formulaBody = ['name' => "Formule test BO $stamp", 'code' => "test_bo_$stamp", 'tagline' => 'Test', 'description' => 'Formule fictive du test back-office',
-        'coverageRate' => 70, 'territorialities' => [['code' => 'SN', 'label' => 'Sénégal']], 'annualLimit' => 1000000, 'feesAmount' => 5000,
+        'coverageRate' => 70, 'territorialities' => [['code' => 'SN', 'label' => 'Sénégal']], 'annualLimit' => 1000000, 'familyLimit' => 2340000, 'feesAmount' => 5000,
         'maxDependents' => 3, 'exclusions' => ['Esthétique'], 'deductibleLabel' => 'Aucune', 'highlight' => false, 'provisional' => true, 'isActive' => false,
         'sortOrder' => 99, 'prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 60, 'amount' => 100000], ['beneficiary' => 'child', 'ageMin' => 0, 'ageMax' => 25, 'amount' => 40000]],
-        'guarantees' => [['label' => 'Consultations', 'rateLabel' => '70 %', 'limitLabel' => '200 000 F / an', 'description' => '']]];
+        'guarantees' => [
+            ['label' => 'Consultations', 'rateLabel' => '70 %', 'limitLabel' => '200 000 F / an', 'description' => '', 'typeActe' => 'consultation', 'rate' => '', 'ceiling' => 200000, 'ceilingPeriod' => 'par_an'],
+            ['label' => 'Hospitalisation', 'rateLabel' => '100 %', 'limitLabel' => 'Frais réels', 'typeActe' => 'hospitalisation', 'rate' => 100, 'ceiling' => '', 'ceilingPeriod' => 'par_evenement'],
+            ['label' => 'Accouchement chirurgical', 'rateLabel' => '90 %', 'limitLabel' => '245 000 F', 'typeActe' => 'maternite_chirurgicale', 'rate' => '90', 'ceiling' => '245000', 'ceilingPeriod' => 'par_evenement'],
+            ['label' => 'Chambre', 'rateLabel' => '', 'limitLabel' => '15 000 F / jour', 'typeActe' => '', 'rate' => 50, 'ceiling' => 15000, 'ceilingPeriod' => ''],
+        ]];
+    // '' → null: rate of the formula, frais réels (period dropped); no type of care → display only (nothing kept).
+    $expectedClaims = [
+        ['typeActe' => 'consultation', 'rate' => null, 'ceiling' => 200000, 'ceilingPeriod' => 'par_an'],
+        ['typeActe' => 'hospitalisation', 'rate' => 100, 'ceiling' => null, 'ceilingPeriod' => null],
+        ['typeActe' => 'maternite_chirurgicale', 'rate' => 90, 'ceiling' => 245000, 'ceilingPeriod' => 'par_evenement'],
+        ['typeActe' => null, 'rate' => null, 'ceiling' => null, 'ceilingPeriod' => null],
+    ];
+    $storedClaims = function (int $id) use ($pdo, $orgId): array {
+        $stmt = $pdo->prepare('SELECT type_acte AS typeActe, rate, ceiling, ceiling_period AS ceilingPeriod FROM sub_formula_guarantees WHERE formula_id = ? AND org_id = ? ORDER BY sort_order, id');
+        $stmt->execute([$id, $orgId]);
+        return $stmt->fetchAll();
+    };
+    $storedFamilyLimit = function (int $id) use ($pdo): mixed {
+        $stmt = $pdo->prepare('SELECT family_limit FROM sub_formulas WHERE id = ?');
+        $stmt->execute([$id]);
+        return $stmt->fetchColumn();
+    };
     $r = $admin->post('/api/baremes-cotation/formulas', $formulaBody);
     $formulaId = (int)($r['json']['id'] ?? 0);
     if ($formulaId) $created['formulas'][] = $formulaId;
-    ok($r['status'] === 201 && $formulaId > 0 && count($r['json']['data']['prices']) === 2 && count($r['json']['data']['guarantees']) === 1
+    ok($r['status'] === 201 && $formulaId > 0 && count($r['json']['data']['prices']) === 2 && count($r['json']['data']['guarantees']) === 4
         && $r['json']['data']['isActive'] === false && $r['json']['data']['provisional'] === true, 'create (prices, guarantees, inactive, provisional)', why($r));
+    $data = $r['json']['data'] ?? [];
+    ok(array_key_exists('familyLimit', $data) && $data['familyLimit'] === 2340000 && $storedFamilyLimit($formulaId) === 2340000, 'family limit saved (familyLimit ↔ sub_formulas.family_limit)');
+    ok(claimKeys($data['guarantees'] ?? []) === $expectedClaims, 'claim keys of the guarantees returned as saved (rate / ceiling int or null, display-only line all null)');
+    ok($storedClaims($formulaId) === $expectedClaims, 'claim keys stored in sub_formula_guarantees (type_acte, rate, ceiling, ceiling_period)');
+    ok(array_column($data['guarantees'] ?? [], 'limitLabel') === ['200 000 F / an', 'Frais réels', '245 000 F', '15 000 F / jour']
+        && ($data['guarantees'][3]['label'] ?? '') === 'Chambre', 'display texts of the guarantees kept');
     $update = ['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 55, 'amount' => 100000], ['beneficiary' => 'principal', 'ageMin' => 56, 'ageMax' => 70, 'amount' => 150000],
         ['beneficiary' => 'spouse', 'ageMin' => 0, 'ageMax' => 70, 'amount' => 90000]], 'name' => "Formule test BO $stamp (modifiée)", 'provisional' => false] + $formulaBody;
     $r = $admin->post("/api/baremes-cotation/formulas/$formulaId", $update);
     ok($r['status'] === 200 && count($r['json']['data']['prices']) === 3 && str_ends_with($r['json']['data']['name'], '(modifiée)') && $r['json']['data']['provisional'] === false, 'update (price table replaced)', why($r));
+    ok(claimKeys($r['json']['data']['guarantees'] ?? []) === $expectedClaims && ($r['json']['data']['familyLimit'] ?? null) === 2340000, 'update: family limit and claim lines round-trip unchanged');
+    $optics = [['label' => 'Optique', 'rateLabel' => '60 %', 'limitLabel' => '100 000 F tous les 2 ans', 'typeActe' => 'optique', 'rate' => 60, 'ceiling' => 100000, 'ceilingPeriod' => 'par_2_ans']];
+    $r = $admin->post("/api/baremes-cotation/formulas/$formulaId", ['familyLimit' => '', 'guarantees' => $optics] + $update);
+    $data = $r['json']['data'] ?? [];
+    ok($r['status'] === 200 && array_key_exists('familyLimit', $data) && $data['familyLimit'] === null && $storedFamilyLimit($formulaId) === null, "empty family limit → none (null)", why($r));
+    $opticsClaims = [['typeActe' => 'optique', 'rate' => 60, 'ceiling' => 100000, 'ceilingPeriod' => 'par_2_ans']];
+    ok(claimKeys($data['guarantees'] ?? []) === $opticsClaims && $storedClaims($formulaId) === $opticsClaims, 'guarantees replaced (optics every 2 years)');
+    $line = fn(array $changes) => [$changes + $optics[0]];
+    $invalid = [
+        'negative family limit' => [['familyLimit' => -5], 'Plafond annuel par famille invalide.'],
+        'family limit not a number' => [['familyLimit' => 'beaucoup'], 'Plafond annuel par famille invalide.'],
+        'unknown type of care' => [['guarantees' => $line(['typeActe' => 'massage'])], "Garantie : type d'acte inconnu."],
+        'type of care used twice' => [['guarantees' => [$optics[0], ['label' => 'Lunettes enfant'] + $optics[0]]], 'est utilisé deux fois.'],
+        'rate over 100' => [['guarantees' => $line(['rate' => 120])], 'Garantie : taux entre 0 et 100.'],
+        'negative ceiling' => [['guarantees' => $line(['ceiling' => -1])], 'Garantie : plafond invalide.'],
+        'ceiling without period' => [['guarantees' => $line(['ceilingPeriod' => ''])], 'Garantie : période du plafond requise (par événement, par an ou tous les 2 ans).'],
+        'unknown period' => [['guarantees' => $line(['ceilingPeriod' => 'par_mois'])], 'Garantie : période du plafond requise (par événement, par an ou tous les 2 ans).'],
+        // INT columns: 2147483647 at most (checked as sent, before any cast).
+        'family limit over the INT maximum' => [['familyLimit' => 2147483648], 'Plafond annuel par famille invalide.'],
+        'ceiling over the INT maximum' => [['guarantees' => $line(['ceiling' => 2147483648])], 'Garantie : plafond invalide.'],
+        'ceiling as a huge string' => [['guarantees' => $line(['ceiling' => '99999999999'])], 'Garantie : plafond invalide.'],
+        'price over the INT maximum' => [['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 70, 'amount' => 2147483648]]], 'Tarif : montant invalide.'],
+        'annual limit over the INT maximum' => [['annualLimit' => 1e30], 'Plafond annuel invalide.'],
+        'fees over the INT maximum' => [['feesAmount' => '2147483648'], "Frais d'adhésion invalides."],
+    ];
+    foreach ($invalid as $label => [$changes, $message]) {
+        $r = $admin->post("/api/baremes-cotation/formulas/$formulaId", $changes + $update);
+        ok($r['status'] === 422 && ($r['json']['code'] ?? '') === 'invalid_request' && str_contains((string)($r['json']['error'] ?? ''), $message), "$label → 422", why($r));
+    }
+    $r = $admin->get('/api/baremes-cotation/formulas');
+    $row = findRow($r['json']['data'] ?? [], $formulaId);
+    ok($row !== null && array_key_exists('familyLimit', $row) && $row['familyLimit'] === null && claimKeys($row['guarantees']) === $opticsClaims && count($row['prices']) === 3,
+        'nothing stored by the refused updates');
+    $r = $admin->post('/api/baremes-cotation/formulas', ['code' => "test_bo3_$stamp", 'guarantees' => $line(['rate' => 150])] + $formulaBody);
+    $count = $pdo->prepare('SELECT COUNT(*) FROM sub_formulas WHERE code = ?');
+    $count->execute(["test_bo3_$stamp"]);
+    ok($r['status'] === 422 && (int)$count->fetchColumn() === 0, 'invalid claim line on create → 422, no formula created', why($r));
     $r = $admin->post("/api/baremes-cotation/formulas/$formulaId", ['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 50, 'amount' => 1], ['beneficiary' => 'principal', 'ageMin' => 40, 'ageMax' => 70, 'amount' => 2]]] + $formulaBody);
     ok($r['status'] === 422 && str_contains($r['json']['error'] ?? '', 'chevauchent'), 'overlapping age bands → 422');
     $r = $admin->post('/api/baremes-cotation/formulas', ['name' => ''] + $formulaBody);
@@ -720,6 +1044,184 @@ try {
     if (($r['json']['result'] ?? '') === 'deleted') $created['formulas'] = [];
     $r = $admin->get('/api/baremes-cotation/formulas');
     ok(!findRow($r['json']['data'], $formulaId), 'deleted formula gone');
+
+    // Public catalogue (DESIGN §5.2): familyLimit added, guarantees unchanged for the apps.
+    $r = http('GET', '/api/mobile/v1/products');
+    $limitsMatch = $r['status'] === 200 && is_array($r['json']) && $r['json'] !== [];
+    $displayOnly = true;
+    foreach ((array)$r['json'] as $p) {
+        $stored = $service->catalog()->formulaByPublicId((string)($p['id'] ?? ''));
+        if (!is_array($p) || !array_key_exists('familyLimit', $p) || !$stored || $p['familyLimit'] !== $stored['familyLimit']) $limitsMatch = false;
+        foreach ((array)($p['guarantees'] ?? []) as $g) {
+            $keys = array_keys((array)$g);
+            sort($keys);
+            if ($keys !== ['code', 'description', 'label', 'limitLabel', 'rateLabel']) $displayOnly = false;
+        }
+    }
+    ok($limitsMatch, 'GET products: familyLimit of every formula (int or null, as stored)', why($r));
+    ok($displayOnly && !str_contains($r['body'], '"typeActe"') && !str_contains($r['body'], '"ceilingPeriod"'),
+        'GET products: guarantees keep exactly code, label, rateLabel, limitLabel, description (no claim key)');
+
+    step('Barèmes de cotation: import of a barème (TEMPORARY organization, made-up formulas)');
+    // importFormulas() retires the provisional formulas of the organization it runs on: never the real one here.
+    $realFormulas = function () use ($pdo, $orgId): array {
+        $stmt = $pdo->prepare('SELECT f.id, f.code, f.name, f.is_active, f.provisional, f.family_limit, f.updated_at,
+                (SELECT COUNT(*) FROM sub_formula_prices p WHERE p.formula_id = f.id) AS prices,
+                (SELECT COUNT(*) FROM sub_formula_guarantees g WHERE g.formula_id = f.id) AS guarantees
+            FROM sub_formulas f WHERE f.org_id = ? ORDER BY f.id');
+        $stmt->execute([$orgId]);
+        return $stmt->fetchAll();
+    };
+    $realBefore = $realFormulas();
+    $pdo->prepare('INSERT INTO organizations (name, slug, is_active) VALUES (?, ?, 0)')->execute(["Test import barèmes $stamp", "test-bo-import-$stamp"]);
+    $tempOrg = (int)$pdo->lastInsertId();
+    $created['orgs'][] = $tempOrg;
+    ok($tempOrg > 0 && $tempOrg !== $orgId, "temporary organization #$tempOrg (inactive)");
+    $tempCatalog = new SubscriptionCatalog($pdo, $tempOrg);
+    $seed = fn(string $code, bool $provisional) => $tempCatalog->saveFormula(importEntry($code, "Formule $code", ['provisional' => $provisional, 'sortOrder' => 50]));
+    $seed('test_bo_imp_a', true);
+    $seed('test_bo_imp_old', true);
+    $usedId = $seed('test_bo_imp_used', true);
+    $seed('test_bo_imp_staff', false);
+    // An application refers to test_bo_imp_used: retired by deactivation (kept for history).
+    $pdo->prepare("INSERT INTO sub_applications (org_id, adherent_id, status, formula_id, data) VALUES (?, 0, 'cancelled', ?, '{}')")->execute([$tempOrg, $usedId]);
+    $tempState = fn() => array_map(fn($f) => [$f['code'], $f['name'], $f['isActive'], $f['provisional'], $f['familyLimit'], count($f['prices']), claimKeys($f['guarantees'])],
+        $tempCatalog->formulas(false));
+    $stateBefore = $tempState();
+    $importError = function (array $formulas) use ($tempCatalog): ?string {
+        try {
+            $tempCatalog->importFormulas($formulas);
+            return null;
+        } catch (InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+    };
+    $file = [
+        importEntry('test_bo_imp_a', 'Formule A importée', ['sortOrder' => 7, 'familyLimit' => 2222222]),
+        importEntry('test_bo_imp_b', 'Formule B importée'),
+    ];
+    $names = fn(?string $error, string $code) => $error !== null && (str_contains($error, $code) || preg_match('/\b2\b/', $error) === 1); // code or position
+    $error = $importError([$file[0], importEntry('test_bo_imp_b', 'Formule B', ['familyLimit' => -1])]);
+    ok($names($error, 'test_bo_imp_b') && str_contains((string)$error, 'Plafond annuel par famille invalide.') && $tempState() === $stateBefore,
+        'one invalid formula: error naming it, nothing written (the valid one neither)', (string)$error);
+    $error = $importError([$file[0], importEntry('test_bo_imp_b', 'B', ['guarantees' => [['label' => 'X', 'typeActe' => 'massage']]])]);
+    ok($names($error, 'test_bo_imp_b') && str_contains((string)$error, "type d'acte inconnu") && $tempState() === $stateBefore, 'invalid claim line: nothing written', (string)$error);
+    $error = $importError([$file[0], importEntry('test_bo_imp_a', 'Doublon')]);
+    ok($names($error, 'test_bo_imp_a') && $tempState() === $stateBefore, 'same code twice in the file: refused, nothing written', (string)$error);
+    $error = $importError([]);
+    ok($error !== null && $tempState() === $stateBefore, 'empty barème refused');
+
+    $result = $tempCatalog->importFormulas($file);
+    $retired = $result['retired'] ?? [];
+    sort($retired);
+    ok(($result['created'] ?? null) === 1 && ($result['updated'] ?? null) === 1 && $retired === ['test_bo_imp_old', 'test_bo_imp_used'] && ($result['kept'] ?? null) === ['test_bo_imp_staff'],
+        'import: 1 created, 1 updated, provisional formulas retired, the non-provisional one kept', json_encode(['created' => $result['created'] ?? null, 'updated' => $result['updated'] ?? null,
+            'retired' => $retired, 'kept' => $result['kept'] ?? null]));
+    $byCode = array_column($tempCatalog->formulas(false), null, 'code');
+    $a = $byCode['test_bo_imp_a'] ?? [];
+    $importedClaims = [['typeActe' => 'consultation', 'rate' => null, 'ceiling' => 98765, 'ceilingPeriod' => 'par_an'],
+        ['typeActe' => 'maternite_simple', 'rate' => 100, 'ceiling' => 87654, 'ceilingPeriod' => 'par_evenement'],
+        ['typeActe' => null, 'rate' => null, 'ceiling' => null, 'ceilingPeriod' => null]];
+    ok(($a['name'] ?? '') === 'Formule A importée' && ($a['familyLimit'] ?? null) === 2222222 && ($a['provisional'] ?? null) === false && ($a['sortOrder'] ?? null) === 7
+        && count($a['prices'] ?? []) === 2 && claimKeys($a['guarantees'] ?? []) === $importedClaims,
+        'updated formula: name, family limit, prices and schedule replaced, sortOrder from the file');
+    ok(($byCode['test_bo_imp_b']['sortOrder'] ?? null) === 2 && ($byCode['test_bo_imp_b']['isActive'] ?? null) === true, 'created formula: sortOrder = position in the file');
+    ok(!isset($byCode['test_bo_imp_old']), 'retired provisional formula without application: deleted');
+    ok(isset($byCode['test_bo_imp_used']) && $byCode['test_bo_imp_used']['isActive'] === false, 'retired provisional formula used by an application: deactivated, kept for history');
+    ok(($byCode['test_bo_imp_staff']['isActive'] ?? null) === true && ($byCode['test_bo_imp_staff']['name'] ?? '') === 'Formule test_bo_imp_staff', 'non-provisional formula absent from the file: unchanged');
+    ok(!$tempCatalog->hasProvisional(), 'no active provisional formula left');
+    $again = $tempCatalog->importFormulas($file);
+    ok(($again['created'] ?? null) === 0 && ($again['updated'] ?? null) === 2 && in_array('test_bo_imp_staff', $again['kept'] ?? [], true), 'same file again: everything updated, nothing created');
+
+    $missing = "$scratch/absent-bareme.json";
+    $broken = "$scratch/bareme-casse.json";
+    $good = "$scratch/bareme-fictif.json";
+    file_put_contents($broken, '[{"code": ');
+    file_put_contents($good, json_encode($file, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+    foreach (['missing file' => $missing, 'invalid JSON' => $broken] as $label => $path) {
+        try {
+            $tempCatalog->importFile($path);
+            ok(false, "importFile: $label refused");
+        } catch (InvalidArgumentException) {
+            ok(true, "importFile: $label refused (InvalidArgumentException)");
+        }
+    }
+    $fromFile = $tempCatalog->importFile($good);
+    ok(($fromFile['updated'] ?? null) === 2, 'importFile: JSON list of formulas');
+
+    // CLI importer, on the temporary organization only (--org, and SUBSCRIPTION_ORG_ID for the default).
+    $cliFile = "$scratch/bareme-cli.json";
+    $cliFormulas = [importEntry('test_bo_imp_cli', 'Formule CLI (fictive)', ['annualLimit' => 1234567, 'familyLimit' => 7654321])];
+    file_put_contents($cliFile, json_encode($cliFormulas, JSON_UNESCAPED_UNICODE));
+    $amounts = [1234567, 7654321, 123457, 65432, 4444, 98765, 87654, 7654];
+    $leaks = fn(string $out) => array_values(array_filter($amounts, fn($a) => (bool)array_filter(amountSpellings($a), fn($s) => str_contains($out, $s))));
+    $pdo->prepare('UPDATE organizations SET is_active = 1 WHERE id = ?')->execute([$tempOrg]);
+    try {
+        $cliEnv = $env + ['SUBSCRIPTION_ORG_ID' => (string)$tempOrg];
+        [$code, $out] = importCli($site, $cliEnv, [$cliFile, "--org=$tempOrg", '--dry-run']);
+        $stateAfterDry = $tempState();
+        ok($code === 0 && str_contains($out, 'test_bo_imp_cli') && !$leaks($out), 'CLI --dry-run: valid, formula listed, no amount printed', "exit $code: " . masked($out));
+        ok(!isset(array_column($tempCatalog->formulas(false), null, 'code')['test_bo_imp_cli']) && $realFormulas() === $realBefore, 'CLI --dry-run writes nothing');
+        file_put_contents($broken, json_encode([importEntry('test_bo_imp_cli', 'Formule CLI', ['familyLimit' => -1])]));
+        [$code, $out] = importCli($site, $cliEnv, [$broken, "--org=$tempOrg"]);
+        ok($code === 1 && str_contains($out, 'Plafond annuel par famille invalide.') && $tempState() === $stateAfterDry, 'CLI with an invalid formula: exit 1, nothing imported', "exit $code: " . masked($out));
+        if ($realFormulas() === $realBefore) {
+            [$code, $out] = importCli($site, $cliEnv, [$cliFile, "--org=$tempOrg"]);
+            $cli = array_column($tempCatalog->formulas(false), null, 'code')['test_bo_imp_cli'] ?? null;
+            ok($code === 0 && $cli !== null && ($cli['familyLimit'] ?? null) === 7654321 && str_contains($out, "#$tempOrg"), 'CLI import into the organization given by --org', "exit $code: " . masked($out));
+            ok(str_contains($out, 'Formule CLI (fictive)') && str_contains($out, 'Grille fictive du test back-office') && !$leaks($out),
+                'CLI output: code, name, source and counts only (no amount, rate or ceiling)', 'amounts printed: ' . count($leaks($out)));
+        }
+    } finally {
+        $pdo->prepare('UPDATE organizations SET is_active = 0 WHERE id = ?')->execute([$tempOrg]);
+    }
+
+    // A key left out of the file takes the default of a new formula, not the stored value: an update equals a fresh import.
+    $fullEntry = importEntry('test_bo_imp_def', 'Formule défauts (fictive)', ['tagline' => 'Accroche fictive', 'description' => 'Description fictive',
+        'exclusions' => ['Esthétique (fictif)'], 'deductibleLabel' => 'Franchise fictive', 'highlight' => true, 'isActive' => false, 'sortOrder' => 9]);
+    $minimalEntry = ['code' => 'test_bo_imp_def', 'name' => 'Formule défauts (fictive)', 'territorialities' => [['code' => 'SN', 'label' => 'Sénégal']],
+        'prices' => [['beneficiary' => 'principal', 'ageMin' => 18, 'ageMax' => 70, 'amount' => 54321]]];
+    $storedDef = function () use ($tempCatalog): ?array {
+        $f = array_column($tempCatalog->formulas(false), null, 'code')['test_bo_imp_def'] ?? null;
+        if ($f !== null) unset($f['id'], $f['publicId']);
+        return $f;
+    };
+    $defaults = ['tagline' => null, 'description' => null, 'coverageRate' => 0, 'annualLimit' => null, 'familyLimit' => null, 'feesAmount' => 0, 'maxDependents' => 0,
+        'exclusions' => [], 'deductibleLabel' => null, 'highlight' => false, 'provisional' => true, 'isActive' => true, 'sortOrder' => 1, 'guarantees' => []];
+    // Fields of the stored formula equal to their default (strict comparison).
+    $atDefault = fn(?array $f) => array_keys(array_filter($defaults, fn($value, $key) => is_array($f) && array_key_exists($key, $f) && $f[$key] === $value, ARRAY_FILTER_USE_BOTH));
+    $r1 = $tempCatalog->importFormulas([$fullEntry]);
+    $full = $storedDef();
+    ok(($r1['created'] ?? null) === 1 && $full !== null && $atDefault($full) === [],
+        'import of a complete formula: no field at its default (the check below is not vacuous)', json_encode($atDefault($full)));
+    $r2 = $tempCatalog->importFormulas([$minimalEntry]);
+    $afterUpdate = $storedDef();
+    ok(($r2['updated'] ?? null) === 1 && $afterUpdate !== null && $atDefault($afterUpdate) === array_keys($defaults) && count($afterUpdate['prices']) === 1,
+        'same code again with only code, name, territorialities and prices: every other field back to its default (not the stored value)',
+        'not at default: ' . json_encode(array_values(array_diff(array_keys($defaults), $atDefault($afterUpdate)))));
+    $removed = $tempCatalog->deleteFormula((int)(array_column($tempCatalog->formulas(false), null, 'code')['test_bo_imp_def']['id'] ?? 0));
+    $r3 = $tempCatalog->importFormulas([$minimalEntry]);
+    ok($removed === 'deleted' && ($r3['created'] ?? null) === 1 && $storedDef() === $afterUpdate, 'update with keys left out = fresh import of the same file (every field, prices and schedule)');
+
+    // GET /api/baremes/lookup for a member of another organization (the spouse of contract A, moved to the temporary
+    // organization for the check): no contract data, the same reply as for an unknown member.
+    $unknownMember = (int)$pdo->query('SELECT COALESCE(MAX(id), 0) + 1000 FROM adherents')->fetchColumn();
+    $pdo->prepare('UPDATE adherents SET org_id = ? WHERE id = ?')->execute([$tempOrg, $spouseA]);
+    try {
+        $stillCovered = SubscriptionCoverage::forMember($pdo, $spouseA) !== null;
+        foreach (['consultation', 'maternite_suivi', 'optique'] as $type) {
+            $elsewhere = $admin->get(lookupQuery($spouseA, $type));
+            $unknown = $admin->get(lookupQuery($unknownMember, $type));
+            ok($stillCovered && $elsewhere['status'] === 200 && is_array($elsewhere['json']) && $elsewhere['json'] === $unknown['json']
+                && !array_key_exists('contrat_en_ligne', $elsewhere['json']) && !array_key_exists('alertes', $elsewhere['json']) && !str_contains($elsewhere['body'], (string)$coverA['number']),
+                "lookup ($type) for a member of another organization with an online contract: no contract data (same reply as an unknown member)", why($elsewhere));
+        }
+    } finally {
+        $pdo->prepare('UPDATE adherents SET org_id = ? WHERE id = ?')->execute([$orgId, $spouseA]);
+    }
+    $back = $admin->get(lookupQuery($spouseA, 'consultation'));
+    ok(($back['json']['contrat_en_ligne'] ?? null) === true, 'back in the organization: the contract applies again', why($back));
+    ok($realFormulas() === $realBefore, 'formulas of the real organization untouched by the import tests');
 
     step('Barèmes de cotation: settings');
     $r = $admin->get('/api/baremes-cotation/settings');
@@ -776,6 +1278,13 @@ try {
         $r = $admin->page($page);
         ok($r['status'] === 200 && str_contains($r['body'], $marker) && !preg_match('/(Warning|Notice|Deprecated|Fatal error|Parse error)\b.*?\bon line\b/', $r['body']), "page $page");
     }
+    $r = $admin->page('/baremes-cotation');
+    ok(str_contains($r['body'], 'Plafond annuel par famille') && str_contains($r['body'], 'maternite_chirurgicale') && str_contains($r['body'], 'par_2_ans'),
+        'barèmes page: family limit and the claim columns of the guarantees (type of care, period)');
+    ok(str_contains($r['body'], '<option value="maternite_suivi">') && str_contains($r['body'], 'Maternit&eacute; (sans sous-type)'),
+        'barèmes page: "Suivi pré/post-natal" type of care, bare maternité labelled "sans sous-type"');
+    $r = $admin->page('/prises-en-charge');
+    ok($r['status'] === 200 && str_contains($r['body'], '<option value="maternite_suivi">'), 'prises en charge page: "Suivi pré/post-natal" maternité sous-type');
     $r = $admin->page('/souscriptions/99999999');
     ok($r['status'] === 200, 'detail page of an unknown application renders (the API answers 404)');
     $r = $admin->post('/api/assistant', ['query' => 'souscriptions']);
@@ -846,9 +1355,9 @@ try {
         }
     } else {
         echo "\n(--keep: test data kept; applications " . implode(', ', $created['applications']) . '; members ' . implode(', ', $created['adherents']) . ")\n";
-        // Settings and the active matrix are restored even when the test data is kept.
+        // Settings and the active matrix are restored, test formulas and the temporary organization removed, even when the test data is kept.
         if (($orgId ?? 0)) cleanup($pdo, $site, $orgId, ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => $created['formulas'],
-            'matrix' => [], 'adjustments' => []], $restore);
+            'matrix' => [], 'adjustments' => [], 'orgs' => $created['orgs']], $restore);
     }
     foreach (glob("$scratch/*") ?: [] as $f) if (basename($f) !== 'server.log') @unlink($f);
 }
@@ -891,6 +1400,7 @@ function cleanup(PDO $pdo, string $site, int $orgId, array $created, array $rest
         $stmt = $pdo->prepare("SELECT id FROM mobile_uploads WHERE adherent_id IN ($in)");
         $stmt->execute($ids);
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $u) $files[] = "$site/storage/uploads/mobile-tmp/" . preg_replace('/[^a-f0-9]/', '', (string)$u) . '.part';
+        $pdo->prepare("DELETE FROM prises_en_charge WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM remboursements WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM sub_notifications WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM sub_mail_log WHERE adherent_id IN ($in)")->execute($ids);
@@ -912,6 +1422,15 @@ function cleanup(PDO $pdo, string $site, int $orgId, array $created, array $rest
             $pdo->prepare("DELETE FROM $table WHERE $column = ? AND org_id = ?")->execute([$formulaId, $orgId]);
         }
     }
+    // Temporary organizations of the import tests (never the organization of the online subscription).
+    foreach (array_unique(array_map('intval', $created['orgs'] ?? [])) as $tempOrg) {
+        if ($tempOrg <= 0 || $tempOrg === $orgId) continue;
+        foreach (['sub_formula_prices', 'sub_formula_guarantees', 'sub_formulas', 'sub_applications', 'sub_settings', 'sub_matrix'] as $table) {
+            $pdo->prepare("DELETE FROM $table WHERE org_id = ?")->execute([$tempOrg]);
+        }
+        $pdo->prepare("DELETE FROM organizations WHERE id = ? AND slug LIKE 'test-bo-import-%'")->execute([$tempOrg]);
+    }
+    $pdo->exec("DELETE FROM prises_en_charge WHERE numero LIKE 'PEC-BO-TEST-%'");
     if ($orgId && $restore['settings'] !== null) {
         $put = $pdo->prepare('INSERT INTO sub_settings (org_id, setting, value, updated_by) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by)');
         foreach ($restore['settings'] as $row) $put->execute([$orgId, $row['setting'], $row['value'], $row['updated_by']]);

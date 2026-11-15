@@ -1,11 +1,14 @@
 <?php
 /**
- * Unit tests of the underwriting engine (docs/subscription/DESIGN.md §2, §3, §5.6) — pure PHP, no database.
+ * Unit tests of the underwriting engine (docs/subscription/DESIGN.md §2, §3, §5.6, §9) — pure PHP, no MySQL.
  *
  *   php legacy/ikarange/tests/subscription_engine_test.php
  *
  * Uses the committed public questionnaire and a SAMPLE matrix defined below with made-up rates: never the insurer's
- * confidential values (config/subscription/matrix.local.json is not read here).
+ * confidential values (config/subscription/matrix.local.json and formulas.local.json are not read here). The barème
+ * tests (formula validation and integer bounds, contract schedule lines and sous-types, family limit per contract
+ * year) use made-up amounts too; the online-cover test
+ * runs SubscriptionCoverage on an in-memory SQLite database (skipped when pdo_sqlite is not available).
  */
 
 declare(strict_types=1);
@@ -21,6 +24,7 @@ const TODAY = '2026-11-15';
 
 $GLOBALS['passed'] = 0;
 $GLOBALS['failed'] = [];
+$GLOBALS['skipped'] = [];
 $GLOBALS['current'] = '';
 
 function test(string $name, callable $fn): void
@@ -162,6 +166,73 @@ function familyOf(array $member, string $family): ?array
         if ($f['family'] === $family) return $f;
     }
     return null;
+}
+
+// ── Barème fixtures (made-up amounts, not the insurer's) ─
+
+/** A cover as SubscriptionCoverage::forMember() returns it (rates already resolved), with a fictional schedule. */
+function sampleCover(?array $schedule = null): array
+{
+    return ['policyId' => 1, 'number' => 'ASP-2026-000042', 'adherentId' => 12, 'principalId' => 10, 'coverageRate' => 80,
+        'startDate' => '2026-11-01', 'endDate' => '2027-10-31', 'formulaName' => 'Formule test', 'annualLimit' => 500000, 'familyLimit' => 100000,
+        'memberIds' => [10, 11, 12], 'waitingPeriods' => [],
+        'schedule' => $schedule ?? [
+            ['typeActe' => 'consultation', 'label' => 'Consultations (test)', 'rate' => 80, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'],
+            ['typeActe' => 'maternite', 'label' => 'Maternité (test)', 'rate' => 100, 'ceiling' => 60000, 'ceilingPeriod' => 'par_an'],
+            ['typeActe' => 'maternite_chirurgicale', 'label' => 'Accouchement chirurgical (test)', 'rate' => 100, 'ceiling' => 300000, 'ceilingPeriod' => 'par_evenement'],
+            ['typeActe' => 'hospitalisation', 'label' => 'Hospitalisation (test)', 'rate' => 90, 'ceiling' => null, 'ceilingPeriod' => null],
+            ['typeActe' => 'optique', 'label' => 'Optique (test)', 'rate' => 70, 'ceiling' => 50000, 'ceilingPeriod' => 'par_2_ans'],
+        ]];
+}
+
+/** A benefit-schedule line in the SubscriptionCatalog input format (claim line on consultations by default). */
+function guaranteeLine(array $changes = []): array
+{
+    return array_replace(['code' => 'consultation', 'label' => 'Consultations (test)', 'rateLabel' => '80 %', 'limitLabel' => '20 000 F / an',
+        'description' => '', 'typeActe' => 'consultation', 'rate' => null, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'], $changes);
+}
+
+/** A formula in the SubscriptionCatalog input format (formulas.provisional.json keys + the barème keys). */
+function formulaInput(array $changes = [], ?array $guarantees = null): array
+{
+    return array_replace([
+        'code' => 'test_validation', 'name' => 'Formule validation (test)', 'coverageRate' => 80,
+        'territorialities' => [['code' => 'SN', 'label' => 'Sénégal']], 'annualLimit' => 500000, 'familyLimit' => 1340000, 'feesAmount' => 5000,
+        'maxDependents' => 5, 'provisional' => false,
+        'prices' => [['beneficiary' => 'principal', 'ageMin' => 18, 'ageMax' => 70, 'amount' => 100000], ['beneficiary' => 'child', 'ageMin' => 0, 'ageMax' => 25, 'amount' => 40000]],
+        'guarantees' => $guarantees ?? [
+            guaranteeLine(),
+            guaranteeLine(['code' => 'hospitalisation', 'label' => 'Hospitalisation (test)', 'typeActe' => 'hospitalisation', 'rate' => 100, 'ceiling' => null, 'ceilingPeriod' => null]),
+            guaranteeLine(['code' => 'chambre', 'label' => 'Chambre (affichage seul)', 'typeActe' => null, 'rate' => null, 'ceiling' => null, 'ceilingPeriod' => null]),
+        ],
+    ], $changes);
+}
+
+/** Message of the InvalidArgumentException thrown by validateFormula(), null when the formula is valid. */
+function validationError(array $data): ?string
+{
+    try {
+        SubscriptionCatalog::validateFormula($data);
+        return null;
+    } catch (InvalidArgumentException $e) {
+        return $e->getMessage();
+    }
+}
+
+/** $row[$key], or "(absent)" when the key is missing (`??` cannot tell a null value from a missing key). */
+function field(?array $row, string $key): mixed
+{
+    return is_array($row) && array_key_exists($key, $row) ? $row[$key] : '(absent)';
+}
+
+/** Rows with their keys sorted (compares lists of lines whatever the key order). */
+function keySorted(?array $rows): ?array
+{
+    if ($rows === null) return null;
+    return array_map(function ($row) {
+        ksort($row);
+        return $row;
+    }, array_values($rows));
 }
 
 // ── Tests ───────────────────────────────────────────────
@@ -614,6 +685,310 @@ test('waiting-period end dates', function () {
     check(SubscriptionCoverage::waitingPeriodFlag($cover, 'dentaire', '2027-01-01', 'Couronne / PROTHÈSE') !== null, 'dental prosthesis');
 });
 
+test('barème of an online contract: baremeFor() (shape of a legacy baremes row)', function () {
+    $cover = sampleCover();
+    $row = SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite_chirurgicale');
+    same('maternite_chirurgicale', $row['type_acte'] ?? null, 'sous-type line first');
+    same('Accouchement chirurgical (test)', $row['libelle'] ?? null, 'label of the line');
+    same(100.0, $row['taux_couverture'] ?? null, 'rate as a float (like the DECIMAL of baremes)');
+    same(300000, $row['plafond_acte'] ?? null, 'ceiling of the line (int)');
+    same('par_evenement', $row['periode_plafond'] ?? null, 'period of the line');
+    $keys = array_keys((array)$row);
+    sort($keys);
+    same(['contrat', 'id', 'is_active', 'libelle', 'periode_plafond', 'plafond_acte', 'plafond_par', 'source', 'taux_couverture', 'type_acte'], $keys, 'keys of the row');
+    same([null, 'beneficiaire', 1, 'contrat_en_ligne', 'ASP-2026-000042'], [field($row, 'id'), field($row, 'plafond_par'), field($row, 'is_active'), field($row, 'source'), field($row, 'contrat')],
+        'id null (not a baremes row), per beneficiary, active, source, contract number');
+
+    $row = SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite_simple');
+    same('maternite', $row['type_acte'] ?? null, 'sous-type without a line → line of the parent type');
+    same(60000, $row['plafond_acte'] ?? null, 'ceiling of the parent line');
+    same('par_an', $row['periode_plafond'] ?? null, 'period of the parent line');
+    same('consultation', SubscriptionCoverage::baremeFor($cover, 'consultation')['type_acte'] ?? null, 'type without sous-type');
+    same('consultation', SubscriptionCoverage::baremeFor($cover, 'consultation', '')['type_acte'] ?? null, 'empty sous-type = none');
+    same(null, SubscriptionCoverage::baremeFor($cover, 'dentaire'), 'type without a line → null (the company barème applies)');
+    same(null, SubscriptionCoverage::baremeFor($cover, 'dentaire', 'maternite_multiple'), 'sous-type of another type ignored, the type has no line → null');
+    // A sous-type is used only when it belongs to the type (maternite → maternite_…): never a line of another type.
+    $row = SubscriptionCoverage::baremeFor($cover, 'consultation', 'maternite_chirurgicale');
+    same(['consultation', 20000, 'par_an'], [field($row, 'type_acte'), field($row, 'plafond_acte'), field($row, 'periode_plafond')],
+        'sous-type of another type (consultation + maternite_chirurgicale) ignored → line of the type');
+    same(null, SubscriptionCoverage::baremeFor($cover, 'dentaire', 'maternite_chirurgicale'), 'sous-type of another type with a line of its own ignored → null for a type without line');
+    same('consultation', SubscriptionCoverage::baremeFor($cover, 'consultation', 'consultation')['type_acte'] ?? null, 'the type itself as sous-type → line of the type');
+    same('maternite', SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite')['type_acte'] ?? null, "'maternite' as sous-type of maternite → the maternite line");
+    // Pré/post-natal: its own line (maternite_suivi); without one, the maternite line (PEC of an older client without sous-type).
+    $suivi = ['typeActe' => 'maternite_suivi', 'label' => 'Suivi pré/post-natal (test)', 'rate' => 100, 'ceiling' => 25000, 'ceilingPeriod' => 'par_an'];
+    $row = SubscriptionCoverage::baremeFor(sampleCover([...sampleCover()['schedule'], $suivi]), 'maternite', 'maternite_suivi');
+    same(['maternite_suivi', 'Suivi pré/post-natal (test)', 25000, 'par_an'], [field($row, 'type_acte'), field($row, 'libelle'), field($row, 'plafond_acte'), field($row, 'periode_plafond')],
+        'maternite + maternite_suivi → the suivi line');
+    same('maternite', SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite_suivi')['type_acte'] ?? null, 'no suivi line → line of the parent type');
+    same(null, SubscriptionCoverage::baremeFor(sampleCover([$suivi]), 'maternite'), 'maternité PEC without sous-type and no maternite line → null (coverage rate of the contract, no ceiling)');
+    same(null, SubscriptionCoverage::baremeFor(sampleCover([$suivi]), 'consultation', 'maternite_suivi'), 'maternite_suivi never applies to another type');
+    same(null, SubscriptionCoverage::baremeFor(sampleCover([]), 'consultation'), 'contract without schedule (approved before the barèmes) → null');
+    same('par_2_ans', SubscriptionCoverage::baremeFor($cover, 'optique')['periode_plafond'] ?? null, 'optics every 2 calendar years');
+
+    // Frais réels: no ceiling, hence no period, even if the line carries one.
+    $row = SubscriptionCoverage::baremeFor($cover, 'hospitalisation');
+    same([null, null, 90.0], [field($row, 'plafond_acte'), field($row, 'periode_plafond'), field($row, 'taux_couverture')], 'frais réels: plafond_acte and periode_plafond null');
+    $row = SubscriptionCoverage::baremeFor(sampleCover([['typeActe' => 'hospitalisation', 'label' => 'Hospitalisation', 'rate' => 90, 'ceiling' => null, 'ceilingPeriod' => 'par_an']]), 'hospitalisation');
+    same(null, field($row, 'periode_plafond'), 'no period without a ceiling');
+
+    // Rate: the contract coverage rate when the line has none (forMember resolves it; baremeFor too, defensively).
+    $row = SubscriptionCoverage::baremeFor(sampleCover([['typeActe' => 'pharmacie', 'label' => 'Pharmacie', 'rate' => null, 'ceiling' => 30000, 'ceilingPeriod' => 'par_an']]), 'pharmacie');
+    same(80.0, $row['taux_couverture'] ?? null, 'line without a rate → coverage rate of the contract');
+    $row = SubscriptionCoverage::baremeFor(sampleCover([['typeActe' => 'pharmacie', 'label' => 'Pharmacie', 'rate' => 0, 'ceiling' => 30000, 'ceilingPeriod' => 'par_an']]), 'pharmacie');
+    same(0.0, $row['taux_couverture'] ?? null, 'a rate of 0 % is kept (not replaced by the coverage rate)');
+});
+
+test('formula validation without writing: validateFormula()', function () {
+    same(['consultation', 'analyse', 'pharmacie', 'hospitalisation', 'imagerie', 'dentaire', 'chirurgie', 'optique', 'maternite', 'maternite_simple',
+        'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi', 'autre'], SubscriptionCatalog::TYPE_ACTES, 'types of care (type_acte + maternité sous-types)');
+    same(['par_evenement', 'par_an', 'par_2_ans'], SubscriptionCatalog::CEILING_PERIODS, 'ceiling periods (baremes.periode_plafond)');
+    same(null, validationError(formulaInput()), 'valid formula with claim and display-only lines');
+    $noFamily = formulaInput();
+    unset($noFamily['familyLimit']);
+    same(null, validationError($noFamily), 'familyLimit is optional');
+
+    // Family limit: like annualLimit.
+    foreach ([[null, null], ['', null], [0, null], ['2340000', null], [-1, 'Plafond annuel par famille invalide.'],
+                 ['beaucoup', 'Plafond annuel par famille invalide.']] as [$value, $error]) {
+        same($error, validationError(formulaInput(['familyLimit' => $value])), 'familyLimit ' . json_encode($value));
+    }
+
+    // Type of care.
+    foreach (SubscriptionCatalog::TYPE_ACTES as $type) {
+        same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => $type])])), "typeActe $type accepted");
+    }
+    same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => ''])])), "typeActe '' = display only");
+    // Pré/post-natal care has its own line (maternite_suivi); the bare maternite line (PEC without sous-type) stays valid beside it.
+    same(null, validationError(formulaInput([], [
+        guaranteeLine(['code' => 'suivi', 'label' => 'Suivi pré/post-natal (test)', 'typeActe' => 'maternite_suivi', 'rate' => 100, 'ceiling' => 25000, 'ceilingPeriod' => 'par_an']),
+        guaranteeLine(['code' => 'maternite', 'label' => 'Maternité (test)', 'typeActe' => 'maternite', 'rate' => 80, 'ceiling' => null, 'ceilingPeriod' => null]),
+        guaranteeLine(['code' => 'accouchement', 'label' => 'Accouchement simple (test)', 'typeActe' => 'maternite_simple', 'rate' => 100, 'ceiling' => 135000, 'ceilingPeriod' => 'par_evenement']),
+    ])), 'maternite_suivi line accepted beside the maternite and maternite_simple lines');
+    same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => ' Maternite_Suivi '])])), 'typeActe trimmed and lower-cased (maternite_suivi)');
+    $suiviTwice = validationError(formulaInput([], [guaranteeLine(['typeActe' => 'maternite_suivi']), guaranteeLine(['code' => 'suivi2', 'label' => 'Suivi (bis)', 'typeActe' => 'maternite_suivi'])]));
+    check(is_string($suiviTwice) && str_contains($suiviTwice, '« maternite_suivi » est utilisé deux fois.'), 'maternite_suivi used twice → refused (got ' . json_encode($suiviTwice, JSON_UNESCAPED_UNICODE) . ')');
+    same("Garantie : type d'acte inconnu.", validationError(formulaInput([], [guaranteeLine(['typeActe' => 'massage'])])), 'unknown type of care');
+    $twice = validationError(formulaInput([], [guaranteeLine(), guaranteeLine(['code' => 'consultation2', 'label' => 'Autres consultations (test)'])]));
+    check(is_string($twice) && str_starts_with($twice, "Garantie : le type d'acte « ") && str_ends_with($twice, ' » est utilisé deux fois.'),
+        'type of care used twice → "le type d\'acte « … » est utilisé deux fois." (got ' . json_encode($twice, JSON_UNESCAPED_UNICODE) . ')');
+    same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => null, 'code' => 'a', 'label' => 'A']), guaranteeLine(['typeActe' => null, 'code' => 'b', 'label' => 'B'])])),
+        'several display-only lines are fine');
+
+    // Rate: '' / null = coverage rate of the formula, else 0..100.
+    foreach ([[null, null], ['', null], [0, null], [100, null], ['85', null], [101, 'Garantie : taux entre 0 et 100.'], [-1, 'Garantie : taux entre 0 et 100.'],
+                 ['abc', 'Garantie : taux entre 0 et 100.']] as [$value, $error]) {
+        same($error, validationError(formulaInput([], [guaranteeLine(['rate' => $value])])), 'rate ' . json_encode($value));
+    }
+
+    // Ceiling: '' / null = frais réels (the period is then ignored), else an amount >= 0 with a period.
+    foreach ([[0, 'par_an', null], ['', 'par_an', null], [null, 'par_evenement', null], [null, null, null], ['135000', 'par_evenement', null],
+                 [-1, 'par_an', 'Garantie : plafond invalide.'], ['abc', 'par_an', 'Garantie : plafond invalide.']] as [$ceiling, $period, $error]) {
+        same($error, validationError(formulaInput([], [guaranteeLine(['ceiling' => $ceiling, 'ceilingPeriod' => $period])])), 'ceiling ' . json_encode($ceiling) . ' / ' . json_encode($period));
+    }
+    $periodError = 'Garantie : période du plafond requise (par événement, par an ou tous les 2 ans).';
+    foreach ([null, '', 'par_mois'] as $period) {
+        same($periodError, validationError(formulaInput([], [guaranteeLine(['ceiling' => 1000, 'ceilingPeriod' => $period])])), 'ceiling without a valid period ' . json_encode($period));
+    }
+    foreach (SubscriptionCatalog::CEILING_PERIODS as $period) {
+        same(null, validationError(formulaInput([], [guaranteeLine(['ceiling' => 1000, 'ceilingPeriod' => $period])])), "period $period accepted");
+    }
+
+    // Display-only line (no type of care): rate / ceiling / period are ignored (stored NULL).
+    same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => null, 'rate' => 50, 'ceiling' => 15000, 'ceilingPeriod' => null])])),
+        'display-only line: a ceiling without period is ignored');
+    same(null, validationError(formulaInput([], [guaranteeLine(['typeActe' => '', 'rate' => 50, 'ceiling' => 15000, 'ceilingPeriod' => ''])])),
+        "display-only line (typeActe '') ignored the same way");
+
+    // The formula, price and label checks of saveFormula() run too.
+    same('Nom de la formule requis.', validationError(formulaInput(['name' => ''])), 'name required');
+    same('Plafond annuel invalide.', validationError(formulaInput(['annualLimit' => -1])), 'annual limit');
+    same('Taux de couverture entre 0 et 100.', validationError(formulaInput(['coverageRate' => 120])), 'coverage rate');
+    $overlap = validationError(formulaInput(['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 50, 'amount' => 1], ['beneficiary' => 'principal', 'ageMin' => 40, 'ageMax' => 70, 'amount' => 2]]]));
+    check(is_string($overlap) && str_contains($overlap, 'chevauchent'), 'overlapping age bands rejected without a database (got ' . json_encode($overlap, JSON_UNESCAPED_UNICODE) . ')');
+    same('Tarif : montant invalide.', validationError(formulaInput(['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 70, 'amount' => -5]]])), 'price amount');
+    same('Garantie : libellé requis.', validationError(formulaInput([], [guaranteeLine(['label' => ' '])])), 'guarantee label required');
+
+    // Integer bounds: the amounts go to INT columns, so 2147483647 is the largest accepted (checked as given: a huge
+    // float or numeric string must not wrap around when cast to int).
+    $intMax = 2147483647;
+    $bounds = [
+        'ceiling' => [fn($v) => formulaInput([], [guaranteeLine(['ceiling' => $v])]), 'Garantie : plafond invalide.'],
+        'annualLimit' => [fn($v) => formulaInput(['annualLimit' => $v]), 'Plafond annuel invalide.'],
+        'familyLimit' => [fn($v) => formulaInput(['familyLimit' => $v]), 'Plafond annuel par famille invalide.'],
+        'feesAmount' => [fn($v) => formulaInput(['feesAmount' => $v]), "Frais d'adhésion invalides."],
+        'price amount' => [fn($v) => formulaInput(['prices' => [['beneficiary' => 'principal', 'ageMin' => 0, 'ageMax' => 70, 'amount' => $v]]]), 'Tarif : montant invalide.'],
+    ];
+    foreach ($bounds as $label => [$input, $error]) {
+        same(null, validationError($input($intMax)), "$label 2147483647 (INT maximum) accepted");
+        same(null, validationError($input((string)$intMax)), "$label \"2147483647\" accepted");
+        foreach ([$intMax + 1, '2147483648', '99999999999', 1e30, '1e30', -1e19] as $value) {
+            same($error, validationError($input($value)), "$label " . json_encode($value) . ' refused');
+        }
+    }
+    $overflow = null;
+    try {
+        SubscriptionCatalog::validateImport([formulaInput(['code' => 'test_ok']), formulaInput(['code' => 'test_overflow'], [guaranteeLine(['ceiling' => $intMax + 1])])]);
+    } catch (InvalidArgumentException $e) {
+        $overflow = $e->getMessage();
+    }
+    same('Formule 2 (test_overflow) : Garantie : plafond invalide.', $overflow, 'validateImport: a ceiling over the INT maximum is refused, naming the formula');
+});
+
+test('public Product: familyLimit, guarantees without the claim keys (DESIGN §5.2)', function () {
+    $f = sampleFormula() + ['tagline' => 'Test', 'description' => null, 'familyLimit' => 1340000];
+    $f['guarantees'] = [
+        ['code' => 'consultation', 'label' => 'Consultations (test)', 'rateLabel' => '80 %', 'limitLabel' => '20 000 F / an', 'description' => null,
+            'typeActe' => 'consultation', 'rate' => null, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'],
+        ['code' => 'chambre', 'label' => 'Chambre (affichage seul)', 'rateLabel' => null, 'limitLabel' => '10 000 F / jour', 'description' => 'Par jour',
+            'typeActe' => null, 'rate' => null, 'ceiling' => null, 'ceilingPeriod' => null],
+    ];
+    $p = SubscriptionCatalog::publicProduct($f, ['Lunetterie : 6 mois']);
+    same(1340000, field($p, 'familyLimit'), 'familyLimit');
+    $keys = array_keys($p);
+    sort($keys);
+    same(['annualLimit', 'coverageRates', 'deductibleLabel', 'description', 'exclusions', 'familyLimit', 'feesAmount', 'guarantees', 'highlight', 'id', 'maxDependents',
+        'name', 'premiumFrom', 'prices', 'provisional', 'tagline', 'territorialities', 'waitingPeriods'], $keys, 'Product keys: the former ones + familyLimit');
+    foreach ($p['guarantees'] as $i => $g) {
+        $keys = array_keys($g);
+        sort($keys);
+        same(['code', 'description', 'label', 'limitLabel', 'rateLabel'], $keys, "guarantee $i: display keys only");
+    }
+    same(['Consultations (test)', '20 000 F / an', 'Par jour'], [$p['guarantees'][0]['label'] ?? null, $p['guarantees'][0]['limitLabel'] ?? null, $p['guarantees'][1]['description'] ?? null],
+        'display texts unchanged');
+    check(!str_contains((string)json_encode($p), 'typeActe') && !str_contains((string)json_encode($p), 'ceilingPeriod'), 'no claim key in the public JSON');
+    same(null, field(SubscriptionCatalog::publicProduct(['familyLimit' => null] + $f, []), 'familyLimit'), 'no family limit → null');
+});
+
+test('online cover from the contract snapshot: schedule, members, family limit (in-memory SQLite)', function () {
+    if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        $GLOBALS['skipped'][] = 'online cover (pdo_sqlite not available)';
+        return;
+    }
+    $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $db->exec('CREATE TABLE sub_applications (id INTEGER PRIMARY KEY)');
+    $db->exec('CREATE TABLE mobile_policies (id INTEGER PRIMARY KEY, adherent_id INTEGER, number TEXT, coverage_rate INTEGER, snapshot TEXT, status TEXT, start_date TEXT, end_date TEXT)');
+    $db->exec('CREATE TABLE adherent_links (dependent_id INTEGER PRIMARY KEY, principal_id INTEGER, relation TEXT, policy_id INTEGER)');
+    $db->exec('CREATE TABLE prises_en_charge (id INTEGER PRIMARY KEY, org_id INTEGER, numero TEXT, adherent_id INTEGER, type_acte TEXT, sous_type_acte TEXT,
+        date_soins TEXT, montant_total INTEGER, part_ipm INTEGER, statut TEXT)');
+    $line = fn(string $code, string $label, ?string $type, ?int $rate, ?int $ceiling, ?string $period) => ['code' => $code, 'label' => $label, 'rateLabel' => null,
+        'limitLabel' => null, 'description' => null, 'typeActe' => $type, 'rate' => $rate, 'ceiling' => $ceiling, 'ceilingPeriod' => $period];
+    $snapshot = ['version' => 2, 'coverageRate' => 75, 'waitingPeriods' => [], 'formula' => ['id' => 9, 'code' => 'sample', 'name' => 'Formule test', 'coverageRate' => 75,
+        'annualLimit' => 500000, 'familyLimit' => 100000, 'guarantees' => [
+            $line('chambre', 'Chambre (affichage seul)', null, null, null, null),
+            $line('consultation', 'Consultations (test)', 'consultation', null, 20000, 'par_an'),
+            $line('accouchement', 'Accouchement simple (test)', 'maternite_simple', 100, 135000, 'par_evenement'),
+            $line('hospitalisation', 'Hospitalisation (test)', 'hospitalisation', 90, null, null),
+        ]]];
+    // Contract approved before the barèmes: guarantees without claim keys, no family limit.
+    $old = ['version' => 2, 'waitingPeriods' => [], 'formula' => ['id' => 8, 'name' => 'Ancienne formule', 'coverageRate' => 70, 'annualLimit' => 300000,
+        'guarantees' => [['code' => 'g1', 'label' => 'Consultations', 'rateLabel' => '70 %', 'limitLabel' => null, 'description' => null]]]];
+    $insert = $db->prepare('INSERT INTO mobile_policies (id, adherent_id, number, coverage_rate, snapshot, status, start_date, end_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $insert->execute([1, 10, 'ASP-2026-000001', 75, json_encode($snapshot), 'active', '2026-11-01', '2027-10-31']);
+    $insert->execute([2, 20, 'ASP-2026-000002', 70, json_encode($old), 'active', '2026-01-01', '2026-12-31']);
+    $insert->execute([3, 30, 'ASP-2026-000003', 75, json_encode($snapshot), 'pending_payment', null, null]);
+    $db->exec("INSERT INTO adherent_links (dependent_id, principal_id, relation, policy_id) VALUES (11, 10, 'spouse', 1), (12, 10, 'child', 1), (21, 20, 'child', 2)");
+
+    $cover = SubscriptionCoverage::forMember($db, 12);
+    same([1, 12, 10], [field($cover, 'policyId'), field($cover, 'adherentId'), field($cover, 'principalId')], 'the child is covered by contract 1');
+    $ids = (array)field($cover, 'memberIds');
+    sort($ids);
+    same([10, 11, 12], $ids, 'memberIds: the principal and the dependants linked to the contract');
+    same([500000, 100000], [field($cover, 'annualLimit'), field($cover, 'familyLimit')], 'limits per person and per family of the snapshot');
+    same(keySorted([
+        ['typeActe' => 'consultation', 'label' => 'Consultations (test)', 'rate' => 75, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'],
+        ['typeActe' => 'maternite_simple', 'label' => 'Accouchement simple (test)', 'rate' => 100, 'ceiling' => 135000, 'ceilingPeriod' => 'par_evenement'],
+        ['typeActe' => 'hospitalisation', 'label' => 'Hospitalisation (test)', 'rate' => 90, 'ceiling' => null, 'ceilingPeriod' => null],
+    ]), keySorted($cover['schedule'] ?? null), 'schedule: claim lines only, rate of the contract when the line has none');
+    same(75.0, SubscriptionCoverage::baremeFor($cover, 'consultation')['taux_couverture'] ?? null, 'baremeFor on the cover: coverage rate for the line without rate');
+    same('maternite_simple', SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite_simple')['type_acte'] ?? null, 'baremeFor on the cover: sous-type line');
+    same(null, SubscriptionCoverage::baremeFor($cover, 'maternite', 'maternite_multiple'), 'no line for the sous-type nor for maternite');
+    $fromPrincipal = (array)field(SubscriptionCoverage::forMember($db, 10), 'memberIds');
+    sort($fromPrincipal);
+    same($ids, $fromPrincipal, 'same members from the principal');
+
+    $oldCover = SubscriptionCoverage::forMember($db, 21);
+    same([2, [], null, 300000], [field($oldCover, 'policyId'), field($oldCover, 'schedule'), field($oldCover, 'familyLimit'), field($oldCover, 'annualLimit')],
+        'contract approved before the barèmes: empty schedule, no family limit');
+    same(null, SubscriptionCoverage::forMember($db, 30), 'contract not active → no cover');
+    same(null, SubscriptionCoverage::forMember($db, 99), 'not covered online → null');
+
+    // Family limit: approved, billed or settled care of the family inside the contract year of the date of care
+    // (contract 1: year 1 = 2026-11-01 … 2027-10-31, year 2 = 2027-11-01 … 2028-10-31). Explicit dates: never today.
+    $n = 0;
+    $pec = function (int $adherentId, string $statut, int $part, string $date) use ($db, &$n): void {
+        $db->prepare("INSERT INTO prises_en_charge (org_id, numero, adherent_id, type_acte, date_soins, montant_total, part_ipm, statut) VALUES (1, ?, ?, 'consultation', ?, ?, ?, ?)")
+            ->execute(['PEC-T-' . ++$n, $adherentId, $date, $part, $part, $statut]);
+    };
+    $consumed = fn(string $date = '2027-03-01', ?array $c = null) => SubscriptionCoverage::familyConsumption($db, $c ?? $cover, $date);
+    $flag = fn(?array $c = null, string $date = '2027-03-01') => SubscriptionCoverage::familyLimitFlag($db, $c ?? $cover, $date);
+    same([0, null], [$consumed(), $flag()], 'nothing consumed');
+    $pec(11, 'approuvee', 50000, '2026-11-01');
+    $pec(12, 'facturee', 29999, '2027-03-15');
+    same([79999, null], [$consumed(), $flag()], 'just below 80 %: no flag');
+    $pec(10, 'reglee', 1, '2027-04-01');
+    same('Plafond annuel de la famille bientôt atteint : reste ' . SubSupport::money(20000) . ' sur ' . SubSupport::money(100000), $flag(), '80 % of the family limit');
+    $pec(10, 'rejetee', 90000, '2027-04-01');
+    $pec(11, 'en_attente', 90000, '2027-04-01');
+    $pec(12, 'approuvee', 90000, '2026-10-31');
+    $pec(12, 'approuvee', 90000, '2027-11-01');
+    $pec(21, 'approuvee', 90000, '2027-04-01');
+    $pec(99, 'approuvee', 90000, '2027-04-01');
+    same(80000, $consumed(), 'rejected / pending care, care outside the contract year and other families do not count');
+    $pec(11, 'approuvee', 20000, '2027-10-31');
+    same('Plafond annuel de la famille atteint : ' . SubSupport::money(100000) . ' consommés sur ' . SubSupport::money(100000), $flag(), 'limit reached (end date included)');
+    $pec(12, 'reglee', 5000, '2027-05-02');
+    same('Plafond annuel de la famille atteint : ' . SubSupport::money(105000) . ' consommés sur ' . SubSupport::money(100000), $flag(), 'limit exceeded');
+    same([105000, 105000, 105000], [$consumed('2026-11-01'), $consumed('2027-10-31'), $consumed('2026-10-15')],
+        'year 1 from its first to its last day; a date before the start counts as year 1');
+
+    // Renewal: year 2 starts from zero (only the care dated in year 2 counts), year 1 is unchanged.
+    same(90000, $consumed('2027-11-01'), 'year 2: only the care of year 2 (2027-11-01)');
+    same('Plafond annuel de la famille bientôt atteint : reste ' . SubSupport::money(10000) . ' sur ' . SubSupport::money(100000), $flag(null, '2028-06-01'),
+        'year 2: its own flag (90 %), not the exceeded limit of year 1');
+    $pec(10, 'approuvee', 10000, '2028-10-31');
+    $pec(11, 'approuvee', 70000, '2028-11-01');
+    same([100000, 100000], [$consumed('2027-11-01'), $consumed('2028-10-31')], 'year 2: last day included, care of year 3 left out');
+    same('Plafond annuel de la famille atteint : ' . SubSupport::money(100000) . ' consommés sur ' . SubSupport::money(100000), $flag(null, '2028-10-31'), 'year 2: limit reached');
+    same([70000, null], [$consumed('2029-01-15'), $flag(null, '2029-01-15')], 'year 3: 70 % consumed, no flag');
+    same(105000, $consumed('2027-10-31'), 'year 1 unchanged by the care of the later years');
+    same($consumed(date('Y-m-d')), SubscriptionCoverage::familyConsumption($db, $cover), 'no date → the contract year of today');
+    same($consumed(date('Y-m-d')), $consumed('pas-une-date'), 'invalid date → the contract year of today');
+    same([0, null], [$consumed('2027-03-01', ['startDate' => null] + $cover), $flag(['startDate' => null] + $cover)], 'contract without a start date → 0, no flag');
+    same(null, $flag(['familyLimit' => null] + $cover), 'no family limit → no flag');
+    same(null, $flag($oldCover), 'contract approved before the barèmes → no flag');
+});
+
+test('contract year of an online contract: contractYear() (renewals)', function () {
+    $cover = sampleCover(); // start 2026-11-01
+    foreach ([['2026-11-01', ['2026-11-01', '2027-10-31']], ['2027-10-31', ['2026-11-01', '2027-10-31']], ['2027-11-01', ['2027-11-01', '2028-10-31']],
+                 ['2028-02-29', ['2027-11-01', '2028-10-31']], ['2030-02-15', ['2029-11-01', '2030-10-31']], ['2026-01-01', ['2026-11-01', '2027-10-31']]] as [$date, $year]) {
+        same($year, SubscriptionCoverage::contractYear($cover, $date), "contract year of $date");
+    }
+    same(null, SubscriptionCoverage::contractYear(['startDate' => null] + $cover, '2027-01-01'), 'no start date → null');
+    same(null, SubscriptionCoverage::contractYear(['startDate' => '2026-02-30'] + $cover, '2027-01-01'), 'invalid start date → null');
+    same(['2026-11-01', '2027-10-31'], SubscriptionCoverage::contractYear(['startDate' => '2026-11-01 00:00:00'] + $cover, '2027-01-01'), 'start as a DATETIME');
+    $today = SubscriptionCoverage::contractYear($cover);
+    check(is_array($today) && $today[0] <= date('Y-m-d') && date('Y-m-d') <= $today[1], 'no date → the year containing today (got ' . json_encode($today) . ')');
+    same($today, SubscriptionCoverage::contractYear($cover, '2027-02-30'), 'invalid date → the year containing today');
+
+    // Every day of 6 years, for a 29 February start and a 1st of the month start: the year contains the day, the
+    // windows follow each other without gap nor overlap, year 1 ends on the stored end date (start + 1 year - 1 day).
+    foreach (['2024-02-29', '2026-11-01', '2027-01-31'] as $start) {
+        $c = ['startDate' => $start] + $cover;
+        $bad = [];
+        $previous = null;
+        for ($day = new DateTimeImmutable($start); $day < (new DateTimeImmutable($start))->modify('+6 years'); $day = $day->modify('+1 day')) {
+            $d = $day->format('Y-m-d');
+            $year = SubscriptionCoverage::contractYear($c, $d);
+            if (!is_array($year) || $year[0] > $d || $d > $year[1]) $bad[] = $d;
+            if ($previous !== null && $year !== $previous && $year[0] !== (new DateTimeImmutable($previous[1]))->modify('+1 day')->format('Y-m-d')) $bad[] = "gap $d";
+            $previous = $year;
+        }
+        same([], array_slice($bad, 0, 5), "start $start: every day in its year, contiguous windows");
+        same([$start, (new DateTimeImmutable($start))->modify('+1 year -1 day')->format('Y-m-d')], SubscriptionCoverage::contractYear($c, $start), "start $start: year 1 = start … stored end date");
+    }
+});
+
 test('PDF writer: valid multi-page document with wrapping', function () {
     $pdf = new Pdf('Test é', 'pied');
     for ($i = 0; $i < 120; $i++) $pdf->text(str_repeat('Ligne longue à couper automatiquement ', 4) . $i);
@@ -631,5 +1006,6 @@ test('PDF writer: valid multi-page document with wrapping', function () {
 
 $failed = $GLOBALS['failed'];
 foreach ($failed as $failure) fwrite(STDERR, "FAIL $failure\n");
+foreach ($GLOBALS['skipped'] as $skipped) echo "SKIP $skipped\n";
 printf("%d assertion(s) passed, %d failed\n", $GLOBALS['passed'], count($failed));
 exit($failed ? 1 : 0);

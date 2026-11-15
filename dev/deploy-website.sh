@@ -42,6 +42,9 @@ FILES=(
   src/core/Subscription/Coverage.php
   src/api/tiers-payant/couverture.php
   src/api/baremes/lookup.php
+  src/api/pec/create.php
+  src/api/pec/update.php
+  src/api/portail-adherent/baremes.php
   src/pages/prises-en-charge.php
   src/api/tiers-payant/pec.php
   src/pages/tiers-payant.php

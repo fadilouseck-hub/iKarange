@@ -26,6 +26,11 @@ require basePath('src/views/layout.php');
   .sub-tag.prov { background:#fff3e0; color:#e65100; }
   .sub-tag.off { background:#eceff1; color:#78909c; }
   .sub-tag.hl { background:#e3f2fd; color:#1565c0; }
+  .sub-scroll { overflow-x:auto; }
+  .sub-guarantees { min-width:1060px; }
+  .sub-guarantees thead tr.cols th { text-align:center; font-size:0.7rem; color:#607d8b; border-bottom:1px solid #e9ecef; padding-bottom:0.15rem !important; }
+  .sub-guarantees .claims { background:#f5fafa; }
+  .sub-guarantees select.form-select-sm { padding-right:1.3rem; background-position:right 0.3rem center; background-size:10px 8px; }
 </style>
 
 <div x-data="baremesCotationPage()" x-init="init()">
@@ -88,7 +93,7 @@ require basePath('src/views/layout.php');
                   <div x-text="f.prices.length ? 'dès ' + fmtMoney(minPrice(f)) : 'aucun prix'"></div>
                   <div class="row-sub" x-text="f.prices.length + ' ligne(s) · ' + f.guarantees.length + ' garantie(s)'"></div>
                 </td>
-                <td x-text="f.annualLimit ? fmtMoney(f.annualLimit) : 'Sans plafond'"></td>
+                <td x-text="limitsText(f)"></td>
                 <td x-text="f.maxDependents"></td>
                 <td>
                   <span class="sub-tag" :class="f.isActive ? 'hl' : 'off'" x-text="f.isActive ? 'Active' : 'Inactive'"></span>
@@ -317,7 +322,7 @@ require basePath('src/views/layout.php');
   <!-- ═════════ Formula modal ═════════ -->
   <template x-if="formula">
     <div class="ik-modal-overlay" @click.self="formula = null">
-      <div class="ik-modal" style="max-width:980px;">
+      <div class="ik-modal" style="max-width:1140px;" x-ref="formulaModal">
         <div class="ik-modal-header">
           <h3 x-text="formula.id ? 'Formule ' + formula.name : 'Nouvelle formule'"></h3>
           <button class="close-btn" @click="formula = null">&times;</button>
@@ -330,10 +335,11 @@ require basePath('src/views/layout.php');
             <div class="col-md-2"><label class="form-label">Ordre</label><input type="number" class="form-control form-control-sm" x-model.number="formula.sortOrder"></div>
             <div class="col-md-12"><label class="form-label">Accroche</label><input type="text" class="form-control form-control-sm" maxlength="255" x-model="formula.tagline"></div>
             <div class="col-md-12"><label class="form-label">Description</label><textarea class="form-control form-control-sm" rows="2" x-model="formula.description"></textarea></div>
-            <div class="col-md-3"><label class="form-label">Plafond annuel (F CFA)</label><input type="number" class="form-control form-control-sm" min="0" x-model="formula.annualLimit" placeholder="sans plafond"></div>
-            <div class="col-md-3"><label class="form-label">Frais d'adh&eacute;sion (F CFA)</label><input type="number" class="form-control form-control-sm" min="0" x-model.number="formula.feesAmount"></div>
-            <div class="col-md-3"><label class="form-label">Ayants droit max.</label><input type="number" class="form-control form-control-sm" min="0" max="30" x-model.number="formula.maxDependents"></div>
-            <div class="col-md-3"><label class="form-label">Franchise (libell&eacute;)</label><input type="text" class="form-control form-control-sm" maxlength="255" x-model="formula.deductibleLabel"></div>
+            <div class="col-md-3"><label class="form-label">Plafond annuel par personne (F CFA)</label><input type="number" class="form-control form-control-sm" min="0" x-model="formula.annualLimit" placeholder="sans plafond"></div>
+            <div class="col-md-3"><label class="form-label">Plafond annuel par famille (F CFA)</label><input type="number" class="form-control form-control-sm" min="0" x-model="formula.familyLimit" placeholder="sans plafond"></div>
+            <div class="col-md-2"><label class="form-label">Frais d'adh&eacute;sion (F CFA)</label><input type="number" class="form-control form-control-sm" min="0" x-model.number="formula.feesAmount"></div>
+            <div class="col-md-2"><label class="form-label">Ayants droit max.</label><input type="number" class="form-control form-control-sm" min="0" max="30" x-model.number="formula.maxDependents"></div>
+            <div class="col-md-2"><label class="form-label">Franchise (libell&eacute;)</label><input type="text" class="form-control form-control-sm" maxlength="255" x-model="formula.deductibleLabel"></div>
             <div class="col-md-12" style="display:flex;gap:1.25rem;flex-wrap:wrap;margin-top:0.4rem;">
               <label style="display:flex;gap:0.35rem;align-items:center;"><input type="checkbox" class="form-check-input" x-model="formula.isActive"> Active (propos&eacute;e dans les applications)</label>
               <label style="display:flex;gap:0.35rem;align-items:center;"><input type="checkbox" class="form-check-input" x-model="formula.highlight"> Mise en avant</label>
@@ -385,21 +391,59 @@ require basePath('src/views/layout.php');
           <button class="btn btn-sm btn-light mt-1" @click="addPrice()"><i class="bx bx-plus"></i> Ajouter une ligne</button>
 
           <div class="sub-section-title">Garanties</div>
-          <table class="ik-table sub-grid">
-            <thead><tr><th>Garantie</th><th style="width:130px;">Taux</th><th style="width:200px;">Plafond</th><th>Description</th><th style="width:36px;"></th></tr></thead>
-            <tbody>
-              <template x-for="(g, i) in formula.guarantees" :key="i">
+          <div class="sub-scroll">
+            <table class="ik-table sub-grid sub-guarantees">
+              <thead>
+                <tr class="cols"><th colspan="4">Affichage dans les applications</th><th colspan="4" class="claims">Prises en charge (adh&eacute;rents en ligne)</th><th></th></tr>
                 <tr>
-                  <td><input type="text" class="form-control form-control-sm" maxlength="255" x-model="g.label"></td>
-                  <td><input type="text" class="form-control form-control-sm" maxlength="60" x-model="g.rateLabel" placeholder="80 %"></td>
-                  <td><input type="text" class="form-control form-control-sm" maxlength="255" x-model="g.limitLabel" placeholder="500 000 F / an"></td>
-                  <td><input type="text" class="form-control form-control-sm" maxlength="2000" x-model="g.description"></td>
-                  <td><button class="action-btn delete" @click="formula.guarantees.splice(i, 1)"><i class="bx bx-trash"></i></button></td>
+                  <th>Garantie</th><th style="width:80px;">Taux</th><th style="width:140px;">Plafond</th><th>Description</th>
+                  <th class="claims" style="width:160px;">Type d'acte</th><th class="claims" style="width:78px;">Taux %</th>
+                  <th class="claims" style="width:112px;">Plafond (F CFA)</th><th class="claims" style="width:132px;">P&eacute;riode</th><th style="width:36px;"></th>
                 </tr>
-              </template>
-            </tbody>
-          </table>
-          <button class="btn btn-sm btn-light mt-1" @click="formula.guarantees.push({ code: '', label: '', rateLabel: '', limitLabel: '', description: '' })"><i class="bx bx-plus"></i> Ajouter une garantie</button>
+              </thead>
+              <tbody>
+                <template x-for="(g, i) in formula.guarantees" :key="i">
+                  <tr>
+                    <td><input type="text" class="form-control form-control-sm" maxlength="255" x-model="g.label"></td>
+                    <td><input type="text" class="form-control form-control-sm" maxlength="60" x-model="g.rateLabel" placeholder="80 %"></td>
+                    <td><input type="text" class="form-control form-control-sm" maxlength="255" x-model="g.limitLabel" placeholder="500 000 F / an"></td>
+                    <td><input type="text" class="form-control form-control-sm" maxlength="2000" x-model="g.description"></td>
+                    <td class="claims"><select class="form-select form-select-sm" x-model="g.typeActe">
+                      <option value="">&mdash; (affichage seul)</option>
+                      <option value="consultation">Consultation</option>
+                      <option value="analyse">Analyses</option>
+                      <option value="pharmacie">Pharmacie</option>
+                      <option value="hospitalisation">Hospitalisation</option>
+                      <option value="imagerie">Imagerie</option>
+                      <option value="dentaire">Dentaire</option>
+                      <option value="chirurgie">Chirurgie</option>
+                      <option value="optique">Optique</option>
+                      <option value="maternite">Maternit&eacute; (sans sous-type)</option>
+                      <option value="maternite_simple">Accouchement simple</option>
+                      <option value="maternite_multiple">Accouchement multiple</option>
+                      <option value="maternite_chirurgicale">Accouchement chirurgical</option>
+                      <option value="maternite_suivi">Suivi pr&eacute;/post-natal</option>
+                      <option value="autre">Autre</option>
+                    </select></td>
+                    <td class="claims"><input type="number" class="form-control form-control-sm" min="0" max="100" x-model="g.rate"
+                      :disabled="!g.typeActe" :placeholder="g.typeActe ? String(formula.coverageRate ?? '') : ''" title="Vide : taux de la formule"></td>
+                    <td class="claims"><input type="number" class="form-control form-control-sm" min="0" step="1000" x-model="g.ceiling"
+                      :disabled="!g.typeActe" :placeholder="g.typeActe ? 'frais réels' : ''" title="Vide : frais r&eacute;els (sans plafond)"></td>
+                    <td class="claims"><select class="form-select form-select-sm" x-model="g.ceilingPeriod" :disabled="!g.typeActe || isBlank(g.ceiling)">
+                      <option value="">&mdash;</option>
+                      <option value="par_evenement">par &eacute;v&eacute;nement</option>
+                      <option value="par_an">par an</option>
+                      <option value="par_2_ans">tous les 2 ans civils</option>
+                    </select></td>
+                    <td><button class="action-btn delete" @click="formula.guarantees.splice(i, 1)"><i class="bx bx-trash"></i></button></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <button class="btn btn-sm btn-light mt-1" @click="formula.guarantees.push({ code: '', label: '', rateLabel: '', limitLabel: '', description: '', typeActe: '', rate: '', ceiling: '', ceilingPeriod: '' })"><i class="bx bx-plus"></i> Ajouter une garantie</button>
+          <div class="row-sub mt-1">Le type d'acte relie la ligne aux prises en charge des adh&eacute;rents en ligne : taux et plafond appliqu&eacute;s automatiquement.
+            Taux % vide : taux de la formule ; plafond vide : frais r&eacute;els ; &laquo; &mdash; &raquo; : ligne affich&eacute;e seulement.</div>
           <template x-if="formulaError"><div style="margin-top:0.6rem;color:#c62828;" x-text="formulaError"></div></template>
         </div>
         <div class="ik-modal-footer">
@@ -469,16 +513,54 @@ function baremesCotationPage() {
       const all = principal.length ? principal : f.prices.map(p => p.amount);
       return Math.min(...all);
     },
+    /** List column: per-person and per-family annual limits. */
+    limitsText(f) {
+      const parts = [];
+      if (f.annualLimit) parts.push(fmtMoney(f.annualLimit) + ' / pers.');
+      if (f.familyLimit) parts.push(fmtMoney(f.familyLimit) + ' / famille');
+      return parts.length ? parts.join(' · ') : 'Sans plafond';
+    },
+    isBlank(v) {
+      return v === '' || v === null || v === undefined;
+    },
+    /** Form value → integer, '' → null (anything not an integer is sent as typed so that the server rejects it). */
+    intOrNull(v) {
+      if (this.isBlank(v)) return null;
+      const n = Number(v);
+      return Number.isInteger(n) ? n : v;
+    },
+    /** True when a number field of the formula modal holds text the browser could not read (e.g. "1 000"): its value is then ''. */
+    formulaHasBadNumber() {
+      const modal = this.$refs.formulaModal || document.querySelector('.ik-modal');
+      if (!modal) return false;
+      return Array.from(modal.querySelectorAll('input[type="number"]')).some(input => !input.disabled && input.validity && input.validity.badInput);
+    },
     openFormula(f) {
       this.formulaError = '';
       const source = f ? JSON.parse(JSON.stringify(f)) : {
         id: null, code: '', name: '', tagline: '', description: '', coverageRate: 80, territorialities: [{ code: 'SN', label: 'Sénégal' }],
-        annualLimit: '', feesAmount: 0, maxDependents: 5, exclusions: [], deductibleLabel: '', highlight: false, provisional: true,
+        annualLimit: '', familyLimit: '', feesAmount: 0, maxDependents: 5, exclusions: [], deductibleLabel: '', highlight: false, provisional: true,
         isActive: true, sortOrder: this.formulas.length + 1, prices: [], guarantees: [],
       };
       source.annualLimit = source.annualLimit === null ? '' : source.annualLimit;
+      source.familyLimit = source.familyLimit ?? '';
       source.exclusionsText = (source.exclusions || []).join('\n');
+      // Claim schedule keys: null (formula rate, frais réels, display only) is shown as an empty field.
+      source.guarantees = (source.guarantees || []).map(g => ({
+        ...g, typeActe: g.typeActe ?? '', rate: g.rate ?? '', ceiling: g.ceiling ?? '', ceilingPeriod: g.ceilingPeriod ?? '',
+      }));
       this.formula = source;
+    },
+    /** Guarantees for the API: '' → null; a line without type d'acte is display only (no rate / ceiling / period). */
+    guaranteesPayload(list) {
+      return list.map(g => {
+        const typeActe = g.typeActe || null;
+        const ceiling = typeActe ? this.intOrNull(g.ceiling) : null;
+        return {
+          ...g, typeActe, rate: typeActe ? this.intOrNull(g.rate) : null, ceiling,
+          ceilingPeriod: ceiling !== null ? (g.ceilingPeriod || null) : null,
+        };
+      });
     },
     addPrice() {
       const last = this.formula.prices[this.formula.prices.length - 1];
@@ -488,12 +570,17 @@ function baremesCotationPage() {
     },
     async saveFormula() {
       const f = this.formula;
+      if (this.formulaHasBadNumber()) {
+        this.formulaError = 'Montant invalide : chiffres uniquement, sans espace ni séparateur.';
+        return;
+      }
       const body = {
         code: f.code, name: f.name, tagline: f.tagline, description: f.description, coverageRate: f.coverageRate,
-        territorialities: f.territorialities, annualLimit: f.annualLimit === '' ? null : f.annualLimit, feesAmount: f.feesAmount || 0,
+        territorialities: f.territorialities, annualLimit: f.annualLimit === '' ? null : f.annualLimit,
+        familyLimit: f.familyLimit === '' ? null : f.familyLimit, feesAmount: f.feesAmount || 0,
         maxDependents: f.maxDependents, exclusions: f.exclusionsText.split('\n').map(x => x.trim()).filter(Boolean),
         deductibleLabel: f.deductibleLabel, highlight: f.highlight, provisional: f.provisional, isActive: f.isActive, sortOrder: f.sortOrder || 0,
-        prices: f.prices, guarantees: f.guarantees,
+        prices: f.prices, guarantees: this.guaranteesPayload(f.guarantees),
       };
       if (f.id && f.provisional === false && this.formulas.find(x => x.id === f.id)?.provisional
           && !confirm('Retirer la mention « Tarif provisoire » ? Les prix saisis doivent être ceux du barème de l\'assureur.')) return;

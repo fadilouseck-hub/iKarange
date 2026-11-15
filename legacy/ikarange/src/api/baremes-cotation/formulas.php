@@ -9,14 +9,15 @@
  * DELETE /api/baremes-cotation/formulas/{id}   → {ok, result: deleted | deactivated (kept when an application uses it)}
  *
  * Formula fields (SubscriptionCatalog): code, name, tagline, description, coverageRate, territorialities [{code, label}],
- * annualLimit, feesAmount, maxDependents, exclusions [string], deductibleLabel, highlight, provisional, isActive,
+ * annualLimit, familyLimit, feesAmount, maxDependents, exclusions [string], deductibleLabel, highlight, provisional, isActive,
  * sortOrder, prices [{beneficiary: principal|spouse|child, ageMin, ageMax, amount}],
- * guarantees [{code?, label, rateLabel, limitLabel, description}].
+ * guarantees [{code?, label, rateLabel, limitLabel, description, typeActe?, rate?, ceiling?, ceilingPeriod?}]
+ * (guarantee lines are passed to the catalog as sent; it validates the claim schedule keys).
  */
 
 require __DIR__ . '/../souscriptions/_guard.php';
 
-const SUB_FORMULA_FIELDS = ['code', 'name', 'tagline', 'description', 'coverageRate', 'territorialities', 'annualLimit', 'feesAmount',
+const SUB_FORMULA_FIELDS = ['code', 'name', 'tagline', 'description', 'coverageRate', 'territorialities', 'annualLimit', 'familyLimit', 'feesAmount',
     'maxDependents', 'exclusions', 'deductibleLabel', 'highlight', 'provisional', 'isActive', 'sortOrder', 'prices', 'guarantees'];
 
 subTry(function () {

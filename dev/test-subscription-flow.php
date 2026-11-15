@@ -14,12 +14,18 @@
  * 3. plays the applicant journey through the mobile API (register, products, questionnaire, application with
  *    principal + spouse + child, documents, submit), the staff decisions through the PHP services (the back-office
  *    API calls the same methods), payment (app checkout, e-mail payment link, manual payment), activation, card,
- *    dependants, PDFs, notifications, claims of a dependant inside a waiting period, request-info and reject paths,
- *    cancellation, contact details (PATCH me), formula limits, English labels, concurrent staff / applicant actions
- *    (forked processes, when pcntl is available), account deletion, and checks the mail log for every DESIGN §6 event;
+ *    dependants, PDFs, notifications, claims of a dependant inside a waiting period, the claim lines of the contract
+ *    (lookupBareme() of src/bootstrap.php, run in a separate PHP process: the line of the subscribed formula, compared
+ *    with the database; then a fictional schedule and family limit set on this test contract's snapshot only, with
+ *    synthetic prises en charge PEC-FLOW-TEST-* in contract years 1 to 3 (family limit per contract year,
+ *    calculerConsommationActe() leaving out the prise en charge being edited, consumption per maternité sous-type),
+ *    all removed and the snapshot restored), company-plan members unchanged,
+ *    request-info and reject paths, cancellation, contact details (PATCH me), formula limits, English labels,
+ *    concurrent staff / applicant actions (forked processes, when pcntl is available), account deletion, and checks
+ *    the mail log for every DESIGN §6 event;
  * 4. deletes what it created (fictional people, e-mails @example.test) unless --keep is given.
  *
- * Never prints the insurer's rates. Exit code 0 when every check passes.
+ * Never prints the insurer's rates or amounts. Exit code 0 when every check passes.
  */
 
 declare(strict_types=1);
@@ -258,6 +264,88 @@ function race(array $calls): ?array
         @unlink($file);
     }
     return $results;
+}
+
+/**
+ * Calls a function of the site (src/bootstrap.php: lookupBareme, calculerConsommationActe…) in a separate PHP process
+ * with the test environment, as the claim endpoints do. Returns {ok, result, stderr}: stderr holds any PHP warning
+ * or error_log() line (onlineContractBareme() logs the errors it swallows).
+ */
+function siteCall(string $function, array $args): array
+{
+    global $site, $env;
+    $sessions = sys_get_temp_dir() . '/ikarange-test-sessions-' . getmypid();
+    @mkdir($sessions, 0700, true);
+    $code = 'chdir($argv[1]); require "src/bootstrap.php"; $in = json_decode($argv[2], true);'
+        . ' echo json_encode(["result" => $in["function"](...$in["args"])], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);';
+    $proc = proc_open(['php', '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-d', 'error_reporting=-1', '-d', "session.save_path=$sessions",
+        '-r', $code, '--', $site, json_encode(['function' => $function, 'args' => $args], JSON_UNESCAPED_UNICODE)],
+        [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $site, array_merge(getenv(), $env));
+    if (!is_resource($proc)) return ['ok' => false, 'result' => null, 'stderr' => 'cannot start php'];
+    $out = (string)stream_get_contents($pipes[1]);
+    $err = (string)stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $exit = proc_close($proc);
+    foreach (glob("$sessions/sess_*") ?: [] as $file) @unlink($file);
+    @rmdir($sessions);
+    $json = json_decode($out, true);
+    return ['ok' => $exit === 0 && is_array($json) && array_key_exists('result', $json), 'result' => is_array($json) ? ($json['result'] ?? null) : null, 'stderr' => trim($err)];
+}
+
+/** The legacy company barème row (the query lookupBareme() ran before online contracts), JSON-normalized, without timestamps. */
+function legacyBareme(PDO $pdo, int $adherentId, int $orgId, string $typeActe, string $sousTypeActe = ''): ?array
+{
+    $stmt = $pdo->prepare('SELECT b.* FROM baremes b JOIN adherents a ON a.entreprise_id = b.entreprise_id AND a.org_id = b.org_id
+                           WHERE a.id = ? AND a.org_id = ? AND b.type_acte = ? AND b.is_active = 1');
+    $stmt->execute([$adherentId, $orgId, $sousTypeActe ?: $typeActe]);
+    $row = $stmt->fetch();
+    if (!$row && $sousTypeActe) {
+        $stmt->execute([$adherentId, $orgId, $typeActe]);
+        $row = $stmt->fetch();
+    }
+    return $row ? withoutTimestamps(json_decode(json_encode($row, JSON_PRESERVE_ZERO_FRACTION), true)) : null;
+}
+
+/** A barème row without created_at / updated_at (two connections may not share the same session time zone). */
+function withoutTimestamps(?array $row): ?array
+{
+    if ($row === null) return null;
+    unset($row['created_at'], $row['updated_at']);
+    return $row;
+}
+
+/**
+ * Claim lines a contract on this formula must apply (DESIGN §9), computed from the formula as stored: guarantees with
+ * a type of care (first line per type), rate of the contract when the line has none, no period without a ceiling.
+ */
+function claimLines(array $guarantees, int $coverageRate): array
+{
+    $lines = [];
+    foreach ($guarantees as $g) {
+        $type = $g['typeActe'] ?? null;
+        if ($type === null || $type === '' || isset($lines[$type])) continue;
+        $ceiling = $g['ceiling'] ?? null;
+        $lines[$type] = ['typeActe' => $type, 'label' => $g['label'], 'rate' => $g['rate'] ?? $coverageRate, 'ceiling' => $ceiling,
+            'ceilingPeriod' => $ceiling !== null ? ($g['ceilingPeriod'] ?? null) : null];
+    }
+    return array_values($lines);
+}
+
+/** Rows with their keys sorted (compares lists of lines whatever the key order). */
+function keySorted(mixed $rows): mixed
+{
+    if (!is_array($rows)) return $rows;
+    return array_map(function ($row) {
+        if (is_array($row)) ksort($row);
+        return $row;
+    }, array_values($rows));
+}
+
+/** [type_acte, sous_type_acte] of a schedule type, as a prise en charge carries it (maternité sous-types). */
+function careType(string $typeActe): array
+{
+    return in_array($typeActe, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true) ? ['maternite', $typeActe] : [$typeActe, ''];
 }
 
 /** Decoded text of an .eml written by the log transport (every base64 part). */
@@ -615,6 +703,197 @@ try {
         && SubscriptionCoverage::waitingPeriodFlag($cover, 'dentaire', date('Y-m-d'), 'Détartrage') === null
         && SubscriptionCoverage::waitingPeriodFlag($cover, 'consultation', date('Y-m-d')) === null, 'dental prosthesis flagged, other care not');
 
+    step('Claims on the online contract: schedule of the formula and family limit (DESIGN §9)');
+    // 1. The formula actually used (whatever barème is loaded locally): expected values read from the database, never printed.
+    $childId = (int)substr($child['id'], 4);
+    $spouseId = (int)substr($dependents[0]['id'], 4);
+    $principalId = $created['adherents'][0];
+    $policyRow = $pdo->prepare('SELECT snapshot, number, coverage_rate, start_date, end_date FROM mobile_policies WHERE id = ?');
+    $policyRow->execute([$policyId]);
+    $policyRow = $policyRow->fetch();
+    $originalSnapshot = (string)$policyRow['snapshot'];
+    $snapshot = SubSupport::decode($originalSnapshot);
+    $formula = $service->catalog()->formula((int)($snapshot['formula']['id'] ?? 0));
+    ok($formula !== null && $formula['publicId'] === $product['id'], 'the contract snapshot refers to the subscribed formula');
+    $formula ??= ['annualLimit' => null, 'familyLimit' => null, 'guarantees' => []];
+    ok(array_key_exists('familyLimit', $snapshot['formula'] ?? []) && $snapshot['formula']['familyLimit'] === $formula['familyLimit'], 'contract snapshot: family limit of the formula');
+    $snapshotGuarantees = (array)($snapshot['formula']['guarantees'] ?? []);
+    ok(keySorted($snapshotGuarantees) == keySorted($formula['guarantees'])
+        && !array_filter($snapshotGuarantees, fn($g) => array_diff(['typeActe', 'rate', 'ceiling', 'ceilingPeriod'], array_keys((array)$g))),
+        'contract snapshot: guarantees of the formula with their claim keys (typeActe, rate, ceiling, ceilingPeriod)');
+    $coverRate = (int)$policyRow['coverage_rate'];
+    $expected = claimLines($formula['guarantees'], $coverRate);
+    $cover = SubscriptionCoverage::forMember($pdo, $childId);
+    $members = (array)($cover['memberIds'] ?? []);
+    sort($members);
+    $family = [$principalId, $spouseId, $childId];
+    sort($family);
+    ok($members === $family, 'cover: memberIds = the principal and both dependants');
+    ok(array_key_exists('annualLimit', $cover ?? []) && array_key_exists('familyLimit', $cover ?? []) && $cover['annualLimit'] === $formula['annualLimit']
+        && $cover['familyLimit'] === $formula['familyLimit'], 'cover: limits per person and per family of the formula');
+    ok(keySorted($cover['schedule'] ?? null) === keySorted($expected), 'cover: claim lines of the formula (rate of the contract when a line has none, display-only lines left out)',
+        count($expected) . ' line(s) expected, ' . count((array)($cover['schedule'] ?? [])) . ' found');
+    if ($expected) {
+        $wrong = [];
+        foreach ($expected as $line) {
+            [$type, $sub] = careType($line['typeActe']);
+            $call = siteCall('lookupBareme', [$childId, $orgId, $type, $sub]);
+            $row = (array)$call['result'];
+            if (!$call['ok'] || $call['stderr'] !== '' || ($row['source'] ?? null) !== 'contrat_en_ligne' || ($row['type_acte'] ?? null) !== $line['typeActe']
+                || (float)($row['taux_couverture'] ?? -1) !== (float)$line['rate'] || !array_key_exists('plafond_acte', $row) || $row['plafond_acte'] !== $line['ceiling']
+                || ($row['periode_plafond'] ?? null) !== $line['ceilingPeriod'] || ($row['libelle'] ?? null) !== $line['label'] || ($row['contrat'] ?? null) !== $policyRow['number']) {
+                $wrong[] = $line['typeActe'];
+            }
+        }
+        ok(!$wrong, 'lookupBareme() for the child: the line of the formula for each of its ' . count($expected) . ' type(s) of care (source contrat_en_ligne)', implode(', ', $wrong));
+    } else {
+        echo "  (the subscribed formula has no claim line: only the fictional schedule below is checked)\n";
+    }
+    $absentType = null;
+    foreach (['autre', 'optique', 'dentaire', 'imagerie', 'analyse', 'pharmacie', 'chirurgie', 'hospitalisation', 'consultation'] as $type) {
+        if (!in_array($type, array_column($expected, 'typeActe'), true)) { $absentType = $type; break; }
+    }
+    if ($absentType !== null) {
+        $call = siteCall('lookupBareme', [$childId, $orgId, $absentType, '']);
+        ok($call['ok'] && $call['stderr'] === '' && withoutTimestamps($call['result']) === legacyBareme($pdo, $childId, $orgId, $absentType),
+            "type of care without a contract line ($absentType): the company barème as before", $call['stderr']);
+    }
+    $call = siteCall('lookupBareme', [$childId, $orgId + 1000000, 'consultation', '']);
+    ok($call['ok'] && $call['result'] === null && $call['stderr'] === '', 'lookupBareme() for another organization: nothing (the contract is not used)', $call['stderr']);
+
+    // 2. A fictional schedule on this test contract only (snapshot restored afterwards): every rule with known values.
+    $fictional = $snapshot;
+    $fictional['formula']['familyLimit'] = 100000;
+    $fictional['formula']['guarantees'] = [
+        ['code' => 'chambre', 'label' => 'Chambre (affichage seul)', 'rateLabel' => null, 'limitLabel' => '10 000 F / jour', 'description' => null,
+            'typeActe' => null, 'rate' => null, 'ceiling' => null, 'ceilingPeriod' => null],
+        ['code' => 'consultation', 'label' => 'Consultations (test)', 'rateLabel' => null, 'limitLabel' => null, 'description' => null,
+            'typeActe' => 'consultation', 'rate' => null, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'],
+        ['code' => 'maternite', 'label' => 'Maternité (test)', 'rateLabel' => null, 'limitLabel' => null, 'description' => null,
+            'typeActe' => 'maternite', 'rate' => 100, 'ceiling' => 60000, 'ceilingPeriod' => 'par_an'],
+        ['code' => 'accouchement', 'label' => 'Accouchement simple (test)', 'rateLabel' => null, 'limitLabel' => null, 'description' => null,
+            'typeActe' => 'maternite_simple', 'rate' => 100, 'ceiling' => 135000, 'ceilingPeriod' => 'par_evenement'],
+        ['code' => 'hospitalisation', 'label' => 'Hospitalisation (test)', 'rateLabel' => null, 'limitLabel' => null, 'description' => null,
+            'typeActe' => 'hospitalisation', 'rate' => 90, 'ceiling' => null, 'ceilingPeriod' => null],
+    ];
+    $pecIds = [];
+    $pdo->prepare('UPDATE mobile_policies SET snapshot = ? WHERE id = ?')->execute([json_encode($fictional, JSON_UNESCAPED_UNICODE), $policyId]);
+    try {
+        $cover = SubscriptionCoverage::forMember($pdo, $childId);
+        if (!$cover || empty($cover['startDate'])) fatal('the child is not covered by the active contract any more');
+        ok(keySorted($cover['schedule'] ?? null) === keySorted([
+            ['typeActe' => 'consultation', 'label' => 'Consultations (test)', 'rate' => $coverRate, 'ceiling' => 20000, 'ceilingPeriod' => 'par_an'],
+            ['typeActe' => 'maternite', 'label' => 'Maternité (test)', 'rate' => 100, 'ceiling' => 60000, 'ceilingPeriod' => 'par_an'],
+            ['typeActe' => 'maternite_simple', 'label' => 'Accouchement simple (test)', 'rate' => 100, 'ceiling' => 135000, 'ceilingPeriod' => 'par_evenement'],
+            ['typeActe' => 'hospitalisation', 'label' => 'Hospitalisation (test)', 'rate' => 90, 'ceiling' => null, 'ceilingPeriod' => null],
+        ]) && ($cover['familyLimit'] ?? null) === 100000, 'fictional schedule: display-only line left out, rate of the contract for the line without rate');
+        $lookup = fn(string $type, string $sub = '') => siteCall('lookupBareme', [$childId, $orgId, $type, $sub]);
+        $r = $lookup('maternite', 'maternite_simple');
+        $row = (array)$r['result'];
+        ok($r['ok'] && $r['stderr'] === '' && ($row['type_acte'] ?? '') === 'maternite_simple' && ($row['plafond_acte'] ?? null) === 135000
+            && ($row['periode_plafond'] ?? '') === 'par_evenement' && (float)($row['taux_couverture'] ?? -1) === 100.0, 'sous-type line first (accouchement simple, per event)', $r['stderr']);
+        $row = (array)$lookup('maternite', 'maternite_multiple')['result'];
+        ok(($row['type_acte'] ?? '') === 'maternite' && ($row['plafond_acte'] ?? null) === 60000 && ($row['periode_plafond'] ?? '') === 'par_an', 'sous-type without a line → line of the parent type');
+        $r = $lookup('consultation');
+        $consultation = (array)$r['result'];
+        ok((float)($consultation['taux_couverture'] ?? -1) === (float)$coverRate && ($consultation['plafond_acte'] ?? null) === 20000 && ($consultation['source'] ?? '') === 'contrat_en_ligne'
+            && ($consultation['contrat'] ?? '') === $policyRow['number'] && array_key_exists('id', $consultation) && $consultation['id'] === null
+            && ($consultation['plafond_par'] ?? '') === 'beneficiaire', 'line without a rate → coverage rate of the contract; baremes-row shape (id null, per beneficiary)');
+        $row = (array)$lookup('hospitalisation')['result'];
+        ok(($row['type_acte'] ?? '') === 'hospitalisation' && array_key_exists('plafond_acte', $row) && $row['plafond_acte'] === null && $row['periode_plafond'] === null
+            && (float)$row['taux_couverture'] === 90.0, 'frais réels: no ceiling, no period');
+        $r = $lookup('optique');
+        ok($r['ok'] && withoutTimestamps($r['result']) === legacyBareme($pdo, $childId, $orgId, 'optique'), 'type without a line → company barème (unchanged)');
+
+        $prestataire = (int)$pdo->query('SELECT id FROM prestataires ORDER BY org_id = ' . (int)$orgId . ' DESC, id LIMIT 1')->fetchColumn();
+        if (!$prestataire) {
+            echo "  (no provider in the local database: family limit and consumption not checked here, see tests/subscription_engine_test.php)\n";
+        } else {
+            $pec = function (int $adherentId, string $statut, int $part, string $date, string $type = 'consultation', ?string $sub = null) use ($pdo, $orgId, $prestataire, $stamp, &$pecIds): void {
+                $pdo->prepare("INSERT INTO prises_en_charge (org_id, numero, adherent_id, prestataire_id, type_acte, sous_type_acte, date_soins, montant_total, taux_couverture, part_ipm, part_adherent, motif, statut)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 100, ?, 0, 'Test souscription (fictif)', ?)")
+                    ->execute([$orgId, sprintf('PEC-FLOW-TEST-%s-%02d', $stamp, count($pecIds) + 1), $adherentId, $prestataire, $type, $sub, $date, $part, $part, $statut]);
+                $pecIds[] = (int)$pdo->lastInsertId();
+            };
+            $removePecs = function () use ($pdo, &$pecIds): void {
+                if ($pecIds) $pdo->prepare('DELETE FROM prises_en_charge WHERE id IN (' . implode(',', array_fill(0, count($pecIds), '?')) . ')')->execute($pecIds);
+                $pecIds = [];
+            };
+            $start = (string)$cover['startDate'];
+            $end = $cover['endDate'] ? (string)$cover['endDate'] : null;
+            // Contract year of the date of care (DESIGN §9.2): year 1 of the test contract unless a date is given.
+            $flag = fn(string $date = '') => SubscriptionCoverage::familyLimitFlag($pdo, SubscriptionCoverage::forMember($pdo, $childId), $date !== '' ? $date : $start);
+            ok($flag() === null && SubscriptionCoverage::familyConsumption($pdo, $cover, $start) === 0, 'family limit 100 000 (fictional), nothing consumed: no flag');
+            $pec($spouseId, 'approuvee', 50000, $start);
+            $pec($childId, 'facturee', 29999, $start);
+            ok($flag() === null, '79 999 consumed by the family: no flag yet');
+            $pec($principalId, 'reglee', 1, $start);
+            ok($flag() === 'Plafond annuel de la famille bientôt atteint : reste ' . SubSupport::money(20000) . ' sur ' . SubSupport::money(100000),
+                '80 % consumed (spouse + child + principal) → "bientôt atteint"', (string)$flag());
+            $pec($principalId, 'rejetee', 90000, $start);
+            $pec($spouseId, 'en_attente', 90000, $start);
+            $pec($childId, 'approuvee', 90000, (new DateTimeImmutable($start))->modify('-1 day')->format('Y-m-d'));
+            if ($end) $pec($childId, 'approuvee', 90000, (new DateTimeImmutable($end))->modify('+1 day')->format('Y-m-d'));
+            ok(SubscriptionCoverage::familyConsumption($pdo, $cover, $start) === 80000, 'rejected and pending care, care outside the contract year: not counted');
+            $pec($spouseId, 'approuvee', 20000, $end ?? $start);
+            ok($flag() === 'Plafond annuel de la famille atteint : ' . SubSupport::money(100000) . ' consommés sur ' . SubSupport::money(100000),
+                'limit reached → "atteint"', (string)$flag());
+            ok(SubscriptionCoverage::familyLimitFlag($pdo, ['familyLimit' => null] + $cover, $start) === null, 'no family limit → no flag');
+            $removePecs();
+            // Renewal: each contract year has its own family limit (synthetic care in years 1, 2 and 3 of the test contract).
+            $startDay = new DateTimeImmutable($start);
+            $year2 = [$startDay->modify('+1 year')->format('Y-m-d'), $startDay->modify('+2 years')->modify('-1 day')->format('Y-m-d')];
+            $year3Start = $startDay->modify('+2 years')->format('Y-m-d');
+            $pec($spouseId, 'approuvee', 31234, $start);
+            $pec($childId, 'approuvee', 85000, $year2[0]);
+            $pec($principalId, 'reglee', 5000, $year2[1]);
+            $pec($childId, 'approuvee', 41234, $year3Start);
+            ok(SubscriptionCoverage::contractYear($cover, $year2[0]) === $year2 && SubscriptionCoverage::contractYear($cover, $year2[1]) === $year2,
+                'contract year 2: from the first anniversary to the day before the second', short(SubscriptionCoverage::contractYear($cover, $year2[0])));
+            ok(SubscriptionCoverage::familyConsumption($pdo, $cover, $start) === 31234 && $flag() === null, 'year 1: only the care of year 1 (below 80 %, no flag)');
+            ok(SubscriptionCoverage::familyConsumption($pdo, $cover, $year2[0]) === 90000 && SubscriptionCoverage::familyConsumption($pdo, $cover, $year2[1]) === 90000,
+                'year 2: the care of year 2 only (first and last day included, years 1 and 3 left out)');
+            ok($flag($year2[1]) === 'Plafond annuel de la famille bientôt atteint : reste ' . SubSupport::money(10000) . ' sur ' . SubSupport::money(100000),
+                'year 2: its own flag (90 %)', (string)$flag($year2[1]));
+            ok(SubscriptionCoverage::familyConsumption($pdo, $cover, $year3Start) === 41234, 'year 3: starts again');
+            $removePecs();
+            // The per-act ceiling of the contract line goes through calculerConsommationActe() unchanged.
+            $pec($childId, 'approuvee', 5000, $start);
+            $firstConsultation = $pecIds[count($pecIds) - 1];
+            $pec($childId, 'approuvee', 7000, $start, 'maternite', 'maternite_simple');
+            $maternity = $pecIds[count($pecIds) - 1];
+            $c = siteCall('calculerConsommationActe', [$childId, $orgId, 'consultation', $consultation, $start]);
+            ok($c['ok'] && $c['result'] === 5000 && $c['stderr'] === '', 'calculerConsommationActe() with the contract line (per year): consumption of the child', $c['stderr']);
+            $simple = (array)$lookup('maternite', 'maternite_simple')['result'];
+            $c = siteCall('calculerConsommationActe', [$childId, $orgId, 'maternite_simple', $simple, $start]);
+            ok($c['ok'] && $c['result'] === 0, 'per-event line: no cumulative consumption (the ceiling applies to each prise en charge)');
+            // Editing a prise en charge (pec/update): the one being edited is left out of the consumption ($excludePecId).
+            $pec($childId, 'approuvee', 3000, $start);
+            $results = [];
+            foreach ([0, $firstConsultation, $maternity, end($pecIds)] as $exclude) {
+                $c = siteCall('calculerConsommationActe', [$childId, $orgId, 'consultation', $consultation, $start, $exclude]);
+                $results[] = $c['ok'] && $c['stderr'] === '' ? $c['result'] : 'error: ' . $c['stderr'];
+            }
+            ok($results === [8000, 3000, 8000, 5000], 'calculerConsommationActe() leaves out the excluded prise en charge only (none, each consultation, another type)', short($results));
+            // Same with a 2-year window and an excluded id (the exclusion is bound after the two years of the period).
+            $twoYears = ['plafond_acte' => 98765, 'periode_plafond' => 'par_2_ans'];
+            $c = siteCall('calculerConsommationActe', [$childId, $orgId, 'consultation', $twoYears, $start, $firstConsultation]);
+            $all = siteCall('calculerConsommationActe', [$childId, $orgId, 'consultation', $twoYears, $start]);
+            ok($c['ok'] && $c['result'] === 3000 && $all['ok'] && $all['result'] === 8000, 'per 2 years: the excluded prise en charge left out too', $c['stderr'] . $all['stderr']);
+            // Maternité sous-types are consumed per sous-type (the suivi line does not eat into the delivery line).
+            $pec($childId, 'approuvee', 4000, $start, 'maternite', 'maternite_suivi');
+            $perYear = ['plafond_acte' => 98765, 'periode_plafond' => 'par_an'];
+            $suivi = siteCall('calculerConsommationActe', [$childId, $orgId, 'maternite_suivi', $perYear, $start]);
+            $delivery = siteCall('calculerConsommationActe', [$childId, $orgId, 'maternite_simple', $perYear, $start]);
+            ok($suivi['ok'] && $suivi['result'] === 4000 && $delivery['ok'] && $delivery['result'] === 7000, 'consumption per maternité sous-type (suivi pré/post-natal apart from the delivery)',
+                $suivi['stderr'] . $delivery['stderr']);
+            $removePecs();
+        }
+    } finally {
+        if ($pecIds) $pdo->prepare('DELETE FROM prises_en_charge WHERE id IN (' . implode(',', array_fill(0, count($pecIds), '?')) . ')')->execute($pecIds);
+        $pdo->prepare('UPDATE mobile_policies SET snapshot = ? WHERE id = ?')->execute([$originalSnapshot, $policyId]);
+    }
+
     step('Company-plan member unchanged');
     $company = $pdo->prepare("SELECT a.* FROM adherents a JOIN entreprises e ON e.id = a.entreprise_id LEFT JOIN mobile_online_subscribers s ON s.adherent_id = a.id
         WHERE a.org_id = ? AND a.statut = 'actif' AND s.adherent_id IS NULL AND e.raison_sociale <> ? ORDER BY a.id LIMIT 1");
@@ -639,6 +918,13 @@ try {
             $r = http('GET', '/api/mobile/v1/me/card', null, $companyToken);
             ok($r['status'] === 200 && count($r['json']['beneficiaries']) === 1 && $r['json']['beneficiaries'][0]['memberNumber'] === $company['matricule'], 'company member: same card');
             ok(SubscriptionCoverage::forMember($pdo, (int)$company['id']) === null, 'company member: no online cover for providers');
+            $legacyType = $pdo->prepare("SELECT type_acte FROM baremes WHERE entreprise_id = ? AND org_id = ? AND is_active = 1 AND type_acte NOT LIKE 'maternite\\_%' ORDER BY id LIMIT 1");
+            $legacyType->execute([$company['entreprise_id'], $orgId]);
+            $legacyType = (string)($legacyType->fetchColumn() ?: 'consultation');
+            $call = siteCall('lookupBareme', [(int)$company['id'], $orgId, $legacyType, '']);
+            $legacy = legacyBareme($pdo, (int)$company['id'], $orgId, $legacyType);
+            ok($call['ok'] && $call['stderr'] === '' && withoutTimestamps($call['result']) === $legacy && !isset($call['result']['source']),
+                'company member: lookupBareme() returns the company barème row as before' . ($legacy === null ? ' (none for this company)' : ''), $call['stderr']);
         } finally {
             $pdo->prepare('DELETE FROM mobile_tokens WHERE id = ?')->execute([$tokenId]);
         }
@@ -980,6 +1266,7 @@ function cleanup(PDO $pdo, string $site, array $created): void
         $stmt = $pdo->prepare("SELECT id FROM mobile_uploads WHERE adherent_id IN ($in)");
         $stmt->execute($ids);
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $u) $files[] = "$site/storage/uploads/mobile-tmp/" . preg_replace('/[^a-f0-9]/', '', $u) . '.part';
+        $pdo->prepare("DELETE FROM prises_en_charge WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE d FROM remboursement_documents d JOIN remboursements r ON r.id = d.remboursement_id WHERE r.adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM remboursements WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM sub_notifications WHERE adherent_id IN ($in)")->execute($ids);

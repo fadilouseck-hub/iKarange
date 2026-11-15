@@ -2,8 +2,9 @@
 
 /**
  * GET /api/baremes/lookup?adherent_id={id}&type_acte={type}&sous_type_acte={sub}
- * Resolves bareme for an adherent's enterprise + act type.
- * Returns rate, ceiling info, consumed amount, and available amount.
+ * Resolves bareme for an adherent's enterprise + act type (online contracts: the contract's schedule line first,
+ * see lookupBareme()). Returns rate, ceiling info, consumed amount, and available amount; `source` says where the
+ * line comes from ('entreprise' | 'contrat_en_ligne').
  */
 
 $user = requireAuth();
@@ -21,14 +22,24 @@ if (!$adherent_id || !$type_acte) {
 
 $bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
 
-// Online-subscription contract (docs/subscription/DESIGN.md §9): the formula's coverage rate when the company has no
-// barème, and a flag when this care falls inside a waiting period (accepted, but staff decide). Others: unchanged.
+// Online-subscription contract (docs/subscription/DESIGN.md §9): the formula's coverage rate when neither the contract
+// schedule nor the company has a line, a flag when this care falls inside a waiting period (accepted, but staff
+// decide) and one when the family limit is reached or nearly (contract year of the care). Others: unchanged.
+// Adherents of another organization get no contract data (same reply as an unknown adherent).
 require_once basePath('src/core/Subscription/autoload.php');
-$online = SubscriptionCoverage::forMember(db(), $adherent_id);
+$own = db()->prepare('SELECT 1 FROM adherents WHERE id = ? AND org_id = ?');
+$own->execute([$adherent_id, $oid]);
+$online = $own->fetchColumn() ? SubscriptionCoverage::forMember(db(), $adherent_id) : null;
 $alertes = [];
 if ($online) {
     $flag = SubscriptionCoverage::waitingPeriodFlag($online, $type_acte, $date_soins ?: date('Y-m-d'), $sous_type_acte);
     if ($flag !== null) $alertes[] = $flag;
+    try {
+        $flag = SubscriptionCoverage::familyLimitFlag(db(), $online, $date_soins ?: date('Y-m-d'));
+        if ($flag !== null) $alertes[] = $flag;
+    } catch (Throwable $e) {
+        error_log('baremes/lookup family limit: ' . $e->getMessage());
+    }
 }
 
 if (!$bareme && $online) {
@@ -85,6 +96,8 @@ if ($bareme['plafond_acte'] !== null) {
 
 jsonResponse([
     'has_bareme'         => true,
+    'contrat_en_ligne'   => (bool)$online,
+    'source'             => $bareme['source'] ?? 'entreprise',
     'taux_couverture'    => (float)$bareme['taux_couverture'],
     'plafond_acte'       => $bareme['plafond_acte'] !== null ? (int)$bareme['plafond_acte'] : null,
     'periode_plafond'    => $bareme['periode_plafond'],

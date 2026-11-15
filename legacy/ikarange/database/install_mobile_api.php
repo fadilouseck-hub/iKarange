@@ -3,14 +3,19 @@
  * Installs the mobile API on an existing I'KARANGE site. Additive and idempotent:
  *  1. creates the mobile_* and sub_* tables (database/008_mobile_api.sql, 009_…, 010_…, 011_subscription_underwriting.sql
  *     — CREATE TABLE IF NOT EXISTS only);
- *  1b. seeds the online subscription of each active organization (settings defaults, provisional formulas, and the
- *     confidential matrix from config/subscription/matrix.local.json when that git-ignored file is present) —
- *     missing data only, see src/core/Subscription/Setup.php;
+ *  1a. adds the columns introduced after the first release of the 011 tables when missing (sites that already ran
+ *     011: sub_formulas.family_limit and the claim schedule of sub_formula_guarantees — SubscriptionSetup::upgradeSchema,
+ *     ALTER TABLE … ADD COLUMN only);
+ *  1b. seeds the online subscription of its organization (settings defaults; formulas when it has none: the insurer's
+ *     barème from config/subscription/formulas.local.json when that git-ignored file is present, else the provisional
+ *     ones; the confidential matrix from config/subscription/matrix.local.json when present) — missing data only, see
+ *     src/core/Subscription/Setup.php. An organization that already has formulas gets the barème with
+ *     database/import_subscription_formulas.php (the installer says when provisional formulas are still active);
  *  2. adds the /api/mobile/v1 hook to src/router.php if missing (backup kept next to it);
  *  2b. adds the public legal pages (/assurplus/confidentialite, /assurplus/suppression-compte) to src/router.php;
  *  2c. adds the public payment-link pages (/assurplus/paiement/{token}) to src/router.php;
  *  3. adds MOBILE_SECRET to .env if missing (random, generated here, never printed).
- * Existing tables, data and routes are not modified.
+ * Existing data and routes are not modified; existing tables only get the missing 011 columns of step 1a.
  *
  * Variables already set in the environment win over .env (same rule as src/bootstrap.php), so a local run with the
  * variables of dev/serve.sh uses the local database.
@@ -65,9 +70,14 @@ $tables = array_merge($pdo->query("SHOW TABLES LIKE 'sub\\_%'")->fetchAll(PDO::F
     $pdo->query("SHOW TABLES LIKE 'adherent\\_%'")->fetchAll(PDO::FETCH_COLUMN));
 echo "Online subscription tables: " . implode(', ', $tables) . "\n";
 
-// 1b. Online subscription seeding (idempotent: only what is missing)
+// 1a. Columns added to the 011 tables after their first release (no-op on fresh installs)
 require_once $root . '/src/core/Subscription/autoload.php';
+$added = SubscriptionSetup::upgradeSchema($pdo);
+echo $added ? 'Schema: added ' . implode(', ', $added) . "\n" : "Schema: up to date\n";
+
+// 1b. Online subscription seeding (idempotent: only what is missing)
 $matrixFile = $root . '/config/subscription/matrix.local.json';
+$formulasFile = $root . '/config/subscription/formulas.local.json';
 $subscriptionOrg = SubscriptionSetup::resolveOrgId($pdo);
 if ($subscriptionOrg > 0) {
     // The organization of the online subscription (SUBSCRIPTION_ORG_ID, else slug "assurplus", else the first active
@@ -77,6 +87,12 @@ if ($subscriptionOrg > 0) {
     printf("Online subscription (organization #%d): %d setting(s) added, %d formula(s) added, matrix %s\n",
         $subscriptionOrg, $done['settings'], $done['formulas'],
         $done['matrix'] ? 'imported' : ($matrix ? 'loaded (version ' . $matrix['version'] . ')' : 'NOT loaded'));
+    if ((new SubscriptionCatalog($pdo, $subscriptionOrg))->hasProvisional()) {
+        echo "Online subscription: organization #$subscriptionOrg still has provisional formulas (the apps show \"Tarif provisoire\").\n"
+            . (is_file($formulasFile)
+                ? "  The insurer's barème is present: php database/import_subscription_formulas.php --dry-run, then without --dry-run.\n"
+                : '');
+    }
 } else {
     echo "Online subscription: no active organization, nothing seeded\n";
 }
@@ -84,6 +100,11 @@ if (!is_file($matrixFile)) {
     echo "Reminder: the insurer's matrix (config/subscription/matrix.local.json) is confidential and never committed.\n"
         . "  Upload it separately, then: php database/import_subscription_matrix.php config/subscription/matrix.local.json\n"
         . "  Until then every application goes to staff review (\"Tarification par l'assureur\").\n";
+}
+if (!is_file($formulasFile)) {
+    echo "Reminder: the insurer's barème (config/subscription/formulas.local.json: premiums, limits, ceilings) is confidential and never committed.\n"
+        . "  Upload it separately, then: php database/import_subscription_formulas.php\n"
+        . "  Until then the provisional formulas stay in place (\"Tarif provisoire\").\n";
 }
 
 // 2. Router hook

@@ -2,7 +2,7 @@
 
 /**
  * GET /api/applications-mobiles/souscriptions
- * Contracts taken out in the apps (online subscription, test mode) with their payments.
+ * Contracts taken out in the apps (online subscription; payments still use the test checkout) with their payments.
  */
 
 require __DIR__ . '/_guard.php';
@@ -15,7 +15,7 @@ require_once basePath('src/api/mobile/subscription.php');
 
 $policies = db()->prepare("SELECT p.id, p.number, p.product_id, p.coverage_rate, p.total_premium, p.status,
         p.start_date, p.end_date, p.created_at, a.id AS adherent_id, a.nom, a.prenom, a.matricule, a.telephone,
-        JSON_LENGTH(p.snapshot, '$.members') AS members
+        JSON_LENGTH(p.snapshot, '$.members') AS members, JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.formula.name')) AS formula_name
     FROM mobile_policies p JOIN adherents a ON a.id = p.adherent_id
     WHERE a.org_id = ?
     ORDER BY p.created_at DESC
@@ -35,7 +35,11 @@ if ($rows) {
 }
 
 foreach ($rows as &$row) {
-    $row['product_name'] = subProduct($row['product_id'])['name'] ?? $row['product_id'];
+    // Contracts of approved applications carry their formula in the snapshot; former test contracts use the old catalogue.
+    // (Works with the mobile API before and after the November 2026 update: deploys are separate.)
+    $legacy = function_exists('subLegacyProduct') ? subLegacyProduct($row['product_id']) : (function_exists('subProduct') ? subProduct($row['product_id']) : null);
+    $row['product_name'] = $row['formula_name'] ?: ($legacy['name'] ?? $row['product_id']);
+    unset($row['formula_name']);
     $row['payments'] = $payments[$row['id']] ?? [];
 }
 unset($row);

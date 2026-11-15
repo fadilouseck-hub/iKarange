@@ -20,6 +20,12 @@ function route(string $uri, string $method): void
         mobileRoute($path, $method);
     }
 
+    // Public payment links of the online subscription (e-mail): /assurplus/paiement/{token}[/retour].
+    if (preg_match('#^/assurplus/paiement/([a-f0-9]{64})(/retour)?$#', $path, $paymentLink)) {
+        require basePath('src/pages/public/payment-link.php');
+        paymentLinkPage($paymentLink[1], !empty($paymentLink[2]), $method);
+    }
+
     $routes = [
         // ── Pages ──
         'GET /'                              => 'pages/dashboard.php',
@@ -42,6 +48,10 @@ function route(string $uri, string $method): void
         'GET /compagnies-assurance'          => 'pages/compagnies-assurance.php',
         'GET /gestion-acces'                 => 'pages/gestion-acces.php',
         'GET /applications-mobiles'          => 'pages/applications-mobiles.php',
+        'GET /souscriptions'                 => 'pages/souscriptions.php',
+        'GET /souscriptions/{id}'            => 'pages/souscription-detail.php',
+        'GET /baremes-cotation'              => 'pages/baremes-cotation.php',
+        'GET /ajustement-annuel'             => 'pages/ajustement-annuel.php',
 
         // ── Public legal pages of the mobile apps (no login; Google Play / App Store URLs) ──
         'GET /assurplus/confidentialite'     => 'pages/public/privacy.php',
@@ -187,6 +197,32 @@ function route(string $uri, string $method): void
         'GET /api/applications-mobiles/suppressions'      => 'api/applications-mobiles/suppressions.php',
         'GET /api/applications-mobiles/suppressions/{id}' => 'api/applications-mobiles/suppressions.php',
         'POST /api/applications-mobiles/suppressions/{id}' => 'api/applications-mobiles/suppressions.php',
+
+        // ── API – Souscriptions (online subscription underwriting, permission "souscriptions") ──
+        'GET /api/souscriptions'                         => 'api/souscriptions/list.php',
+        'GET /api/souscriptions/ajustement'              => 'api/souscriptions/ajustement.php',
+        'POST /api/souscriptions/ajustement'             => 'api/souscriptions/ajustement.php',
+        'GET /api/souscriptions/{id}'                    => 'api/souscriptions/show.php',
+        'POST /api/souscriptions/{id}/preview'           => 'api/souscriptions/preview.php',
+        'POST /api/souscriptions/{id}/approve'           => 'api/souscriptions/decision.php',
+        'POST /api/souscriptions/{id}/request-info'      => 'api/souscriptions/decision.php',
+        'POST /api/souscriptions/{id}/reject'            => 'api/souscriptions/decision.php',
+        'POST /api/souscriptions/{id}/resend-link'       => 'api/souscriptions/decision.php',
+        'POST /api/souscriptions/{id}/payment'           => 'api/souscriptions/decision.php',
+        'GET /api/souscriptions/{id}/documents/{doc}'    => 'api/souscriptions/document.php',
+        'GET /api/souscriptions/{id}/contrat'            => 'api/souscriptions/pdf.php',
+        'GET /api/souscriptions/{id}/facture'            => 'api/souscriptions/pdf.php',
+        'GET /api/baremes-cotation/formulas'             => 'api/baremes-cotation/formulas.php',
+        'POST /api/baremes-cotation/formulas'            => 'api/baremes-cotation/formulas.php',
+        'POST /api/baremes-cotation/formulas/{id}'       => 'api/baremes-cotation/formulas.php',
+        'DELETE /api/baremes-cotation/formulas/{id}'     => 'api/baremes-cotation/formulas.php',
+        'GET /api/baremes-cotation/settings'             => 'api/baremes-cotation/settings.php',
+        'POST /api/baremes-cotation/settings'            => 'api/baremes-cotation/settings.php',
+        'GET /api/baremes-cotation/matrix'               => 'api/baremes-cotation/matrix.php',
+        'POST /api/baremes-cotation/matrix'              => 'api/baremes-cotation/matrix.php',
+        'POST /api/baremes-cotation/matrix/import'       => 'api/baremes-cotation/matrix.php',
+        'GET /api/baremes-cotation/matrix/export'        => 'api/baremes-cotation/matrix.php',
+        'POST /api/baremes-cotation/matrix/{id}/activate' => 'api/baremes-cotation/matrix.php',
 
         // ── API – Assistant (smart search) ──
         'POST /api/assistant'                => 'api/assistant.php',

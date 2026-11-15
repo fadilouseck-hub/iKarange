@@ -98,6 +98,9 @@ legalHeader($tenant, $T('Supprimer mon compte', 'Delete my account'), $lang, $pa
   <ul>
     <li><?= $T("Votre accès à l'application (mot de passe), vos préférences, vos sessions et vos brouillons.", 'Your access to the app (password), your preferences, sessions and drafts.') ?></li>
     <li><?= $T('Les documents de votre dossier médical et vos messages (avis, assistant).', 'Your medical-records documents and your messages (feedback, assistant).') ?></li>
+    <li><?= $T(
+        "Si vous n'avez jamais eu de contrat (demande de souscription non aboutie) : vos demandes et leurs pièces, ainsi que votre identité et vos coordonnées (votre adresse e-mail pourra servir à un nouveau compte).",
+        'If you never had a contract (subscription application not completed): your applications and their documents, and your identity and contact details (your e-mail address can then be used for a new account).') ?></li>
   </ul>
   <h2><?= $T('Ce qui est conservé', 'What is kept') ?></h2>
   <p><?= $T(

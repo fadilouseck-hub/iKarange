@@ -1,0 +1,203 @@
+[
+ {
+  "id": "frm_1",
+  "code": "essentiel",
+  "name": "Essentiel",
+  "tagline": "Les soins courants",
+  "description": "Formule provisoire — barème en attente de l'assureur.",
+  "coverageRate": 70,
+  "territorialities": [
+   {
+    "code": "SN",
+    "label": "Sénégal"
+   }
+  ],
+  "annualLimit": 1000000,
+  "feesAmount": 0,
+  "maxDependents": 5,
+  "highlight": false,
+  "provisional": true,
+  "guarantees": [
+   {
+    "code": "consultation",
+    "label": "Consultations",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "70 %"
+   },
+   {
+    "code": "pharmacie",
+    "label": "Pharmacie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "70 %"
+   },
+   {
+    "code": "analyse",
+    "label": "Analyses",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "70 %"
+   }
+  ],
+  "prices": [
+   {
+    "beneficiary": "principal",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 95000
+   },
+   {
+    "beneficiary": "spouse",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 76000
+   },
+   {
+    "beneficiary": "child",
+    "ageMin": 0,
+    "ageMax": 25,
+    "amount": 33500
+   }
+  ]
+ },
+ {
+  "id": "frm_2",
+  "code": "serenite",
+  "name": "Sérénité",
+  "tagline": "Soins courants et hospitalisation",
+  "description": "Formule provisoire — barème en attente de l'assureur.",
+  "coverageRate": 80,
+  "territorialities": [
+   {
+    "code": "SN",
+    "label": "Sénégal"
+   }
+  ],
+  "annualLimit": 3000000,
+  "feesAmount": 0,
+  "maxDependents": 6,
+  "highlight": true,
+  "provisional": true,
+  "guarantees": [
+   {
+    "code": "consultation",
+    "label": "Consultations",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "80 %"
+   },
+   {
+    "code": "pharmacie",
+    "label": "Pharmacie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "80 %"
+   },
+   {
+    "code": "analyse",
+    "label": "Analyses et imagerie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "80 %"
+   },
+   {
+    "code": "hospitalisation",
+    "label": "Hospitalisation",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "80 %"
+   }
+  ],
+  "prices": [
+   {
+    "beneficiary": "principal",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 180000
+   },
+   {
+    "beneficiary": "spouse",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 144000
+   },
+   {
+    "beneficiary": "child",
+    "ageMin": 0,
+    "ageMax": 25,
+    "amount": 63000
+   }
+  ]
+ },
+ {
+  "id": "frm_3",
+  "code": "premium",
+  "name": "Premium",
+  "tagline": "La couverture la plus complète",
+  "description": "Formule provisoire — barème en attente de l'assureur.",
+  "coverageRate": 90,
+  "territorialities": [
+   {
+    "code": "SN",
+    "label": "Sénégal"
+   }
+  ],
+  "annualLimit": 6000000,
+  "feesAmount": 0,
+  "maxDependents": 8,
+  "highlight": false,
+  "provisional": true,
+  "guarantees": [
+   {
+    "code": "consultation",
+    "label": "Consultations",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   },
+   {
+    "code": "pharmacie",
+    "label": "Pharmacie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   },
+   {
+    "code": "analyse",
+    "label": "Analyses et imagerie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   },
+   {
+    "code": "hospitalisation",
+    "label": "Hospitalisation",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   },
+   {
+    "code": "optique",
+    "label": "Lunetterie",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   },
+   {
+    "code": "maternite",
+    "label": "Maternité",
+    "limitLabel": "Plafond à confirmer",
+    "rateLabel": "90 %"
+   }
+  ],
+  "prices": [
+   {
+    "beneficiary": "principal",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 300000
+   },
+   {
+    "beneficiary": "spouse",
+    "ageMin": 0,
+    "ageMax": 70,
+    "amount": 240000
+   },
+   {
+    "beneficiary": "child",
+    "ageMin": 0,
+    "ageMax": 25,
+    "amount": 105000
+   }
+  ]
+ }
+]

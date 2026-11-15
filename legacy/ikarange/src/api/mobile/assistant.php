@@ -76,10 +76,10 @@ function assistantContext(array $a): string
 {
     if (subIsOnline($a)) {
         $policy = subActivePolicy($a);
-        if (!$policy) return 'No contract yet. The member can subscribe from the Home screen ("Souscrire maintenant" / "Subscribe now"): choose a plan, answer the health questionnaire, get a quote and pay. Online subscription is currently in test mode: plans and prices are placeholders and the payment is simulated.';
+        if (!$policy) return 'No contract yet. The member can subscribe from the Home screen ("Nouvelle souscription" / "New subscription"): choose a plan, add the beneficiaries, answer the medical questionnaire for each of them, add the documents and send the application. The price shown is an estimate: the insurer reviews the application, then approves it (the member pays to activate the contract), asks for more information or rejects it. Prices may still be provisional and the payment page is a test page (no real payment provider yet).';
         $summary = subPolicySummary($policy);
-        return 'Individual contract ' . $summary['number'] . ' (test mode: placeholder plan and price), plan ' . $summary['formulaName']
-            . ', coverage rate ' . $summary['coverageRate'] . ' %, valid until ' . $summary['endDate'] . '. Guarantees and limits are listed in Home > contract.';
+        return 'Individual contract ' . $summary['number'] . ', plan ' . $summary['formulaName']
+            . ', coverage rate ' . $summary['coverageRate'] . ' %, valid until ' . $summary['endDate'] . '. Guarantees, waiting periods and limits are listed in Home > contract; each beneficiary has a card with their own member number.';
     }
     $lines = [
         'Plan: ' . ($a['entreprise_nom'] ?: 'company plan') . ' (managed by ' . ($a['org_name'] ?: 'the insurer') . ')',

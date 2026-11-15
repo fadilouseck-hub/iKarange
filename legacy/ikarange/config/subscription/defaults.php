@@ -1,0 +1,41 @@
+<?php
+
+/**
+ * Default online-subscription settings of an organization (docs/subscription/DESIGN.md §3).
+ * Copied into sub_settings the first time an organization uses online subscription; staff change them in the
+ * back-office (Barèmes de cotation › Paramètres). Nothing confidential here: the insurer's per-pathology rates live
+ * in sub_matrix only.
+ */
+return [
+    // Ages at the subscription date (renewal limit stored for renewals, which are not automated yet).
+    'ageRules' => [
+        'maxSubscriptionAge' => 60,
+        'maxRenewalAge' => 70,
+        'surchargeFromAge' => 56,
+        'surchargeToAge' => 70,
+        'surchargeRate' => 25,
+    ],
+    // Counted from the contract start date (payment date). Claims inside the period are flagged for staff.
+    // labelEn: shown to members using the apps in English.
+    'waitingPeriods' => [
+        ['code' => 'optique', 'label' => 'Lunetterie', 'months' => 6, 'labelEn' => 'Eyewear'],
+        ['code' => 'maternite', 'label' => 'Maternité', 'months' => 10, 'labelEn' => 'Maternity'],
+        ['code' => 'prothese', 'label' => 'Prothèses', 'months' => 10, 'labelEn' => 'Prostheses'],
+        ['code' => 'chronique', 'label' => 'Maladies chroniques', 'months' => 12, 'labelEn' => 'Chronic diseases'],
+    ],
+    // Annual adjustment: S/P ratio (claims / premiums, %) → proposed majoration. rate null = révision tarifaire.
+    'spAdjustment' => [
+        ['min' => 0, 'max' => 64, 'rate' => 0, 'label' => '0 – 64 %'],
+        ['min' => 65, 'max' => 79, 'rate' => 15, 'label' => '65 – 79 %'],
+        ['min' => 80, 'max' => 89, 'rate' => 30, 'label' => '80 – 89 %'],
+        ['min' => 90, 'max' => 99, 'rate' => 45, 'label' => '90 – 99 %'],
+        ['min' => 100, 'max' => 109, 'rate' => 60, 'label' => '100 – 109 %'],
+        ['min' => 110, 'max' => 119, 'rate' => 75, 'label' => '110 – 119 %'],
+        ['min' => 120, 'max' => 129, 'rate' => 90, 'label' => '120 – 129 %'],
+        ['min' => 130, 'max' => null, 'rate' => null, 'label' => '≥ 130 % : révision tarifaire'],
+    ],
+    // Insurer recipients of "new application" and "contract activated" e-mails (fallback: organizations.contact_email).
+    'notifyEmails' => [],
+    'paymentLinkDays' => 15,
+    'memberNumberPrefix' => 'ASP',
+];

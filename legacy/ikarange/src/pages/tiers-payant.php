@@ -343,7 +343,15 @@ function renderPortalContent(array $presta): void {
 
           <div style="font-size:0.78rem;color:#888;">
             Taux de couverture: <strong style="color:#1a3a3a;" x-text="coverage.taux + '%'"></strong>
+            <template x-if="coverage.contrat">
+              <span> &middot; Contrat <strong x-text="coverage.contrat.numero"></strong> (<span x-text="coverage.contrat.formule"></span>)</span>
+            </template>
           </div>
+          <template x-for="alerte in (coverage.alertes || [])" :key="alerte">
+            <div style="margin-top:0.5rem;padding:0.5rem 0.75rem;background:#fff3e0;color:#9a5b00;border-radius:8px;font-size:0.8rem;">
+              <i class="bx bx-time-five"></i> <span x-text="alerte"></span>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -734,7 +742,9 @@ function tiersPayantPortal() {
           plafond: res.plafond || 0,
           consomme: res.consomme || 0,
           disponible: res.disponible || 0,
-          taux: res.taux || 70
+          taux: res.taux || 70,
+          contrat: res.contrat || null,
+          alertes: res.alertes || []
         };
         this.historique = res.historique || [];
       } catch (e) {

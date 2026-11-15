@@ -23,6 +23,32 @@ FILES=(
   src/router.php
   src/bootstrap.php
   src/core/AccountDeletion.php
+  src/core/Mailer.php
+  src/core/Pdf.php
+  src/core/SecureFiles.php
+  src/core/Subscription/autoload.php
+  src/core/Subscription/Support.php
+  src/core/Subscription/Settings.php
+  src/core/Subscription/Catalog.php
+  src/core/Subscription/Matrix.php
+  src/core/Subscription/Questionnaire.php
+  src/core/Subscription/Engine.php
+  src/core/Subscription/Notifier.php
+  src/core/Subscription/Documents.php
+  src/core/Subscription/AiReview.php
+  src/core/Subscription/Adjustment.php
+  src/core/Subscription/Setup.php
+  src/core/Subscription/Applications.php
+  src/core/Subscription/Coverage.php
+  src/api/tiers-payant/couverture.php
+  src/api/baremes/lookup.php
+  src/pages/prises-en-charge.php
+  src/api/tiers-payant/pec.php
+  src/pages/tiers-payant.php
+  config/subscription/defaults.php
+  config/subscription/questionnaire.json
+  config/subscription/formulas.provisional.json
+  src/pages/public/payment-link.php
   src/pages/gestion-acces.php
   src/pages/applications-mobiles.php
   src/api/applications-mobiles/_guard.php
@@ -30,6 +56,22 @@ FILES=(
   src/api/applications-mobiles/souscriptions.php
   src/api/applications-mobiles/suppressions.php
   database/process_deletion_request.php
+  src/api/assistant.php
+  src/pages/souscriptions.php
+  src/pages/souscription-detail.php
+  src/pages/baremes-cotation.php
+  src/pages/ajustement-annuel.php
+  src/api/souscriptions/_guard.php
+  src/api/souscriptions/list.php
+  src/api/souscriptions/show.php
+  src/api/souscriptions/preview.php
+  src/api/souscriptions/decision.php
+  src/api/souscriptions/document.php
+  src/api/souscriptions/pdf.php
+  src/api/souscriptions/ajustement.php
+  src/api/baremes-cotation/formulas.php
+  src/api/baremes-cotation/settings.php
+  src/api/baremes-cotation/matrix.php
 )
 
 if [ -n "$(git -C "$REPO" status --porcelain -- "${FILES[@]/#/legacy/ikarange/}")" ]; then
@@ -65,7 +107,7 @@ echo "→ Backing up files that will change"
 "${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-website-$STAMP.tgz \$(for f in ${FILES[*]}; do test -f \"\$f\" && echo \"\$f\"; done)"
 
 echo "→ Uploading"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core src/api/applications-mobiles database"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database"
 for f in "${FILES[@]}"; do
   scp -o ControlPath="$CONTROL" -q "$LOCAL/$f" "$TARGET:$REMOTE_DIR/$f"
 done
@@ -77,8 +119,11 @@ echo "→ Smoke test"
 login=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/login")
 page=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/applications-mobiles")
 api=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SITE_URL/api/applications-mobiles/feedback")
+subPage=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/souscriptions")
+subApi=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SITE_URL/api/souscriptions")
 echo "  GET /login → $login · GET /applications-mobiles → $page · GET /api/applications-mobiles/feedback → $api"
-if [ "$login" = "200" ] && [ "$page" = "302" ] && [ "$api" = "401" ]; then
+echo "  GET /souscriptions → $subPage · GET /api/souscriptions → $subApi"
+if [ "$login" = "200" ] && [ "$page" = "302" ] && [ "$api" = "401" ] && [ "$subPage" = "302" ] && [ "$subApi" = "401" ]; then
   echo "✓ Website updated. Backup: $REMOTE_DIR/backups/pre-website-$STAMP.tgz"
 else
   echo "✗ Unexpected answer. Restore with: tar xzf backups/pre-website-$STAMP.tgz (in $REMOTE_DIR)"

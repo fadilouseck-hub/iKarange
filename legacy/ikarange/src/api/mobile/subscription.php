@@ -1,23 +1,30 @@
 <?php
 
 /**
- * Online subscription for the insured apps — TEST MODE.
+ * Online subscription for the insured apps (docs/subscription/DESIGN.md §1, §5, §9).
  *
- * The purchase journey (formulas → health questionnaire → quote → contract → payment) is implemented end to end
- * so it can be reviewed in the apps, but nothing in this file is a real business rule or a real payment:
- *  - the formulas, guarantees, prices, surcharges and eligibility rules are PLACEHOLDERS, to be replaced by the
- *    insurer's real ones (they are labelled "fictif" / "test" wherever the member sees them);
- *  - the payment page is hosted here and only simulates Wave / Orange Money / card. No provider is called and no
- *    money moves. Real providers plug in at subCreatePayment() (checkout URL) and subCheckoutSubmit() (webhook).
+ * The business rules live in src/core/Subscription/ (catalogue, questionnaire, underwriting engine, applications,
+ * activation, PDFs, e-mails), shared with the back-office. This file is the mobile-API glue:
+ *  - applicant account (POST auth/register), public products and questionnaire;
+ *  - the application (GET/PUT subscription/application, documents, submit, cancel) — approved by staff in the
+ *    back-office, which creates the contract `pending_payment` and the payment link;
+ *  - contract detail / PDFs, payments (the checkout is still the server's TEST page while no payment provider is
+ *    connected: no money moves), activation when a payment succeeds;
+ *  - waiting periods of online contracts (claims flagged for staff).
+ * Contracts created by the former test journey (snapshot without "version") keep their old display.
  *
- * Only members listed in mobile_online_subscribers get this journey (see database/create_subscription_tester.php);
- * members of company plans are unaffected. Tables: database/010_online_subscription.sql.
+ * Only members listed in mobile_online_subscribers get this journey; members of company plans are unaffected.
+ * Tables: database/010_online_subscription.sql, database/011_subscription_underwriting.sql.
  */
 
-const SUB_QUOTE_TTL = 7 * 86400;
+require_once dirname(__DIR__, 2) . '/core/Subscription/autoload.php';
+
 const SUB_PAYMENT_TTL = 1800;
-const SUB_CONDITIONS_VERSION = 'CP-TEST-1';
-const SUB_QUESTIONNAIRE_VERSION = 'HQ-TEST-1';
+const SUB_LEGACY_CONDITIONS_VERSION = 'CP-TEST-1';
+const SUB_LEGACY_QUESTIONNAIRE_VERSION = 'HQ-TEST-1';
+const SUB_APP_RETURN_URL = 'assurplus://payments/return';
+const SUB_REGISTER_MAX = 10;        // account creations per IP …
+const SUB_REGISTER_WINDOW = 3600;   // … per hour
 
 // ── Who ─────────────────────────────────────────────────
 
@@ -45,11 +52,18 @@ function subActivePolicy(array $a): ?array
     return $stmt->fetch() ?: null;
 }
 
+/**
+ * Applicant without an active contract: subscription.create, payments.create, payments.view, profile.edit (DESIGN §5.1).
+ * Once the contract is active: the member list below (DESIGN §5.7). GET subscription/application stays open to online
+ * members whatever their permissions, so the apps can still show the activated application.
+ */
+const SUB_APPLICANT_PERMISSIONS = ['subscription.create', 'payments.create', 'payments.view', 'profile.edit'];
+const SUB_MEMBER_PERMISSIONS = ['policy.view', 'card.view', 'claims.view', 'claims.create', 'family.view',
+    'vault.view', 'vault.manage', 'payments.view', 'profile.edit'];
+
 function subPermissions(array $a): array
 {
-    return subActivePolicy($a)
-        ? ['policy.view', 'card.view', 'claims.view', 'claims.create', 'vault.view', 'vault.manage', 'payments.view']
-        : ['subscription.create', 'payments.create', 'payments.view'];
+    return subActivePolicy($a) ? SUB_MEMBER_PERMISSIONS : SUB_APPLICANT_PERMISSIONS;
 }
 
 function subRequireOnline(array $a): void
@@ -57,9 +71,204 @@ function subRequireOnline(array $a): void
     if (!subIsOnline($a)) mNotAvailable();
 }
 
-// ── Placeholder catalogue ───────────────────────────────
+/** True when the online-subscription tables (011) are installed. */
+function subInstalled(): bool
+{
+    return SubscriptionSetup::installed(db());
+}
 
-function subProducts(): array
+/** The subscription service of an organization (default: the organization of the online subscription). */
+function subService(?int $orgId = null): SubscriptionApplications
+{
+    static $services = [];
+    $orgId ??= SubscriptionSetup::resolveOrgId(db());
+    if ($orgId <= 0 || !subInstalled()) mNotAvailable();
+    return $services[$orgId] ??= new SubscriptionApplications(db(), $orgId, mLang());
+}
+
+function subServiceFor(array $a): SubscriptionApplications
+{
+    return subService((int)$a['org_id']);
+}
+
+/** Runs a service call and turns business errors (and lock conflicts with a staff action) into the API error shape. */
+function subCall(callable $fn): mixed
+{
+    try {
+        return $fn();
+    } catch (SubscriptionException $e) {
+        mError($e->status, $e->errorCode, $e->getMessage(), $e->fields);
+    } catch (PDOException $e) {
+        if (($e->errorInfo[0] ?? $e->getCode()) === '40001' || in_array((int)($e->errorInfo[1] ?? 0), [1205, 1213], true)) {
+            mError(409, 'busy', t('Votre demande est en cours de traitement. Réessayez dans un instant.', 'Your application is being processed. Try again in a moment.'));
+        }
+        throw $e;
+    }
+}
+
+function subAppUpdateRequired(): never
+{
+    mError(410, 'app_update_required', t("Mettez à jour l'application pour souscrire", 'Update the app to subscribe'));
+}
+
+// ── Applicant account ───────────────────────────────────
+
+/**
+ * POST auth/register: creates the applicant (adherents row in the organization's online company, login = e-mail in
+ * lower case, adherent_contacts, mobile_online_subscribers) and returns the new adherent id.
+ * The applicant stays "suspendu" (no cover, invisible to providers) until the contract is paid and activated.
+ */
+function subRegister(array $in): int
+{
+    if (!subInstalled()) mNotAvailable();
+    $ip = 'reg:' . mClientIp();
+    $stmt = db()->prepare('SELECT COUNT(*) FROM login_attempts WHERE ip_address = ? AND attempted_at > (NOW() - INTERVAL ? SECOND)');
+    $stmt->execute([$ip, SUB_REGISTER_WINDOW]);
+    if ((int)$stmt->fetchColumn() >= SUB_REGISTER_MAX) {
+        mError(429, 'too_many_attempts', t('Trop de tentatives. Réessayez plus tard.', 'Too many attempts. Try again later.'));
+    }
+    db()->prepare('INSERT INTO login_attempts (ip_address) VALUES (?)')->execute([substr($ip, 0, 45)]);
+
+    $text = fn(string $key, int $max) => mb_substr(trim((string)($in[$key] ?? '')), 0, $max);
+    $fields = [];
+    $firstName = $text('firstName', 80);
+    $lastName = $text('lastName', 80);
+    if ($firstName === '') $fields['firstName'] = t('Prénom requis.', 'First name required.');
+    if ($lastName === '') $fields['lastName'] = t('Nom requis.', 'Last name required.');
+    $birthDate = (string)($in['birthDate'] ?? '');
+    $age = SubSupport::age($birthDate);
+    if ($age === null) $fields['birthDate'] = t('Date de naissance invalide (AAAA-MM-JJ).', 'Invalid birth date (YYYY-MM-DD).');
+    elseif ($age < 18) $fields['birthDate'] = t('Le souscripteur doit être majeur.', 'The policyholder must be an adult.');
+    $gender = (string)($in['gender'] ?? '');
+    if (!in_array($gender, ['F', 'M'], true)) $fields['gender'] = t('Sexe invalide (F ou M).', 'Invalid sex (F or M).');
+    $email = strtolower(trim((string)($in['email'] ?? '')));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) $fields['email'] = t('Adresse e-mail invalide.', 'Invalid e-mail address.');
+    $phone = SubSupport::phone((string)($in['phone'] ?? ''));
+    $phone = preg_replace('/[\s.-]+/', '', $phone);
+    if (str_starts_with($phone, '00')) $phone = '+' . substr($phone, 2);
+    if (!preg_match('/^\+\d{8,15}$/', $phone)) $fields['phone'] = t('Numéro de téléphone invalide.', 'Invalid phone number.');
+    $password = (string)($in['password'] ?? '');
+    if (mb_strlen($password) < 8) $fields['password'] = t('8 caractères minimum.', 'At least 8 characters.');
+    elseif (strlen($password) > 200) $fields['password'] = t('Mot de passe trop long.', 'Password too long.');
+    $cgu = $text('cguVersion', 30);
+    if ($cgu === '') $fields['cguVersion'] = t("Vous devez accepter les conditions générales d'utilisation.", 'You must accept the terms of use.');
+    if ($fields) mError(422, 'invalid_request', reset($fields), $fields);
+
+    $pdo = db();
+    $stmt = $pdo->prepare('SELECT 1 FROM adherents WHERE login = ? UNION SELECT 1 FROM adherent_contacts c JOIN mobile_online_subscribers s ON s.adherent_id = c.adherent_id WHERE c.email = ?');
+    $stmt->execute([$email, $email]);
+    if ($stmt->fetchColumn()) {
+        mError(409, 'email_taken', t('Un compte existe déjà avec cette adresse e-mail. Connectez-vous.', 'An account already exists with this e-mail address. Please sign in.'),
+            ['email' => t('Adresse déjà utilisée.', 'Address already in use.')]);
+    }
+    $orgId = SubscriptionSetup::resolveOrgId($pdo);
+    if ($orgId <= 0) mNotAvailable();
+    SubscriptionSetup::ensure($pdo, $orgId);
+
+    $pdo->beginTransaction();
+    try {
+        $companyId = SubscriptionSetup::onlineCompanyId($pdo, $orgId);
+        $pdo->prepare("INSERT INTO adherents (org_id, entreprise_id, nom, prenom, matricule, sexe, date_naissance, telephone, categorie, plafond_annuel, statut, login, password_hash)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'titulaire', 0, 'suspendu', ?, ?)")
+            ->execute([$orgId, $companyId, $lastName, $firstName, 'DEM-' . strtoupper(bin2hex(random_bytes(6))), $gender === 'F' ? 'feminin' : 'masculin',
+                $birthDate, $phone, $email, password_hash($password, PASSWORD_BCRYPT)]);
+        $id = (int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO adherent_contacts (adherent_id, email, address, city, cgu_version, cgu_accepted_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())')
+            ->execute([$id, $email, $text('address', 255) ?: null, $text('city', 120) ?: null, $cgu]);
+        $pdo->prepare('INSERT INTO mobile_online_subscribers (adherent_id) VALUES (?)')->execute([$id]);
+        $language = (string)($in['preferredLanguage'] ?? mLang());
+        $pdo->prepare('INSERT INTO mobile_preferences (adherent_id, language) VALUES (?, ?) ON DUPLICATE KEY UPDATE language = VALUES(language)')
+            ->execute([$id, $language === 'en' ? 'en' : 'fr']);
+        $pdo->commit();
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        if ($e->getCode() === '23000') {
+            mError(409, 'email_taken', t('Un compte existe déjà avec cette adresse e-mail. Connectez-vous.', 'An account already exists with this e-mail address. Please sign in.'),
+                ['email' => t('Adresse déjà utilisée.', 'Address already in use.')]);
+        }
+        throw $e;
+    }
+    return $id;
+}
+
+/**
+ * PATCH me for an online member (permission profile.edit): e-mail, address and city in adherent_contacts. Only the
+ * keys present (and not null) change; an empty address / city clears it. A new e-mail is also the sign-in login
+ * (lower case), unique like at registration (409 email_taken).
+ */
+function subUpdateContacts(array $a, array $in): void
+{
+    $fields = [];
+    $changes = [];
+    if (isset($in['email'])) {
+        $email = strtolower(trim((string)$in['email']));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) $fields['email'] = t('Adresse e-mail invalide.', 'Invalid e-mail address.');
+        else $changes['email'] = $email;
+    }
+    foreach (['address' => 255, 'city' => 120] as $key => $max) {
+        if (!isset($in[$key])) continue;
+        if (!is_scalar($in[$key])) { $fields[$key] = t('Valeur invalide.', 'Invalid value.'); continue; }
+        $value = trim((string)$in[$key]);
+        if (mb_strlen($value) > $max) $fields[$key] = sprintf(t('%d caractères maximum.', 'At most %d characters.'), $max);
+        else $changes[$key] = $value !== '' ? $value : null;
+    }
+    if ($fields) mError(422, 'invalid_request', reset($fields), $fields);
+    if (!$changes) return;
+
+    $taken = fn() => mError(409, 'email_taken', t('Un compte existe déjà avec cette adresse e-mail.', 'An account already exists with this e-mail address.'),
+        ['email' => t('Adresse déjà utilisée.', 'Address already in use.')]);
+    $pdo = db();
+    $current = subContacts((int)$a['id']);
+    $emailChanged = isset($changes['email']) && $changes['email'] !== strtolower((string)$current['email']);
+    if ($emailChanged) {
+        $stmt = $pdo->prepare('SELECT 1 FROM adherents WHERE login = ? AND id <> ? UNION SELECT 1 FROM adherent_contacts c JOIN mobile_online_subscribers s ON s.adherent_id = c.adherent_id
+            WHERE c.email = ? AND c.adherent_id <> ?');
+        $stmt->execute([$changes['email'], $a['id'], $changes['email'], $a['id']]);
+        if ($stmt->fetchColumn()) $taken();
+    }
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('INSERT INTO adherent_contacts (adherent_id) VALUES (?) ON DUPLICATE KEY UPDATE adherent_id = adherent_id')->execute([$a['id']]);
+        $sets = implode(', ', array_map(fn($k) => "$k = ?", array_keys($changes)));
+        $pdo->prepare("UPDATE adherent_contacts SET $sets WHERE adherent_id = ?")->execute([...array_values($changes), $a['id']]);
+        if ($emailChanged) $pdo->prepare('UPDATE adherents SET login = ? WHERE id = ?')->execute([$changes['email'], $a['id']]);
+        $pdo->commit();
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        if ($e->getCode() === '23000') $taken();
+        throw $e;
+    }
+}
+
+/** E-mail, address and city of a member (adherent_contacts), or nulls. */
+function subContacts(int $adherentId): array
+{
+    try {
+        $stmt = db()->prepare('SELECT email, address, city FROM adherent_contacts WHERE adherent_id = ?');
+        $stmt->execute([$adherentId]);
+        return $stmt->fetch() ?: ['email' => null, 'address' => null, 'city' => null];
+    } catch (PDOException) {
+        return ['email' => null, 'address' => null, 'city' => null];
+    }
+}
+
+// ── Catalogue and questionnaire (public) ────────────────
+
+/** GET products: the formulas of the organization of the online subscription (DESIGN §5.2). */
+function subPublicProducts(): array
+{
+    if (!subInstalled() || SubscriptionSetup::resolveOrgId(db()) <= 0) return [];
+    return subService()->products();
+}
+
+/** GET subscription/questionnaire (DESIGN §5.3). */
+function subPublicQuestionnaire(): array
+{
+    return subService()->questionnaire();
+}
+
+/** Former test catalogue, kept only to display contracts created by the test journey (product ids prd_*). */
+function subLegacyProduct(string $id): ?array
 {
     $fictif = fn(int $amount) => t('Plafond fictif : ', 'Placeholder limit: ') . number_format($amount, 0, ',', ' ') . ' FCFA';
     $common = [
@@ -67,62 +276,29 @@ function subProducts(): array
         'waitingPeriods' => [t('Délais de carence à définir par l\'assureur (formule de test).', 'Waiting periods to be defined by the insurer (test plan).')],
         'deductibleLabel' => t('Franchise à définir (formule de test)', 'Deductible to be defined (test plan)'),
     ];
-    return [
-        [
-            'id' => 'prd_essentiel', 'name' => 'Essentiel',
-            'tagline' => t('Les soins courants, l\'essentiel pour bien démarrer', 'Everyday care, the essentials to get started'),
-            'description' => t('Formule de test : garanties et tarifs fictifs, en attente des valeurs de l\'assureur.', 'Test plan: placeholder guarantees and prices, pending the insurer\'s values.'),
-            'premiumFrom' => 95000, 'highlight' => false, 'annualLimit' => 1000000,
-            'guarantees' => [
-                ['code' => 'consult', 'label' => t('Consultations', 'Consultations'), 'limitLabel' => $fictif(150000), 'rateLabel' => null, 'description' => null],
-                ['code' => 'pharma', 'label' => t('Pharmacie', 'Pharmacy'), 'limitLabel' => $fictif(300000), 'rateLabel' => null, 'description' => null],
-                ['code' => 'lab', 'label' => t('Analyses', 'Lab tests'), 'limitLabel' => $fictif(150000), 'rateLabel' => null, 'description' => null],
-            ],
-            'coverageRates' => [70, 80],
-            'territorialities' => [['code' => 'SN', 'label' => t('Sénégal', 'Senegal')]],
-            'maxDependents' => 5,
-        ] + $common,
-        [
-            'id' => 'prd_serenite', 'name' => 'Sérénité',
-            'tagline' => t('Une couverture complète pour toute la famille', 'Full cover for the whole family'),
-            'description' => t('Formule de test : garanties et tarifs fictifs, en attente des valeurs de l\'assureur.', 'Test plan: placeholder guarantees and prices, pending the insurer\'s values.'),
-            'premiumFrom' => 180000, 'highlight' => true, 'annualLimit' => 3000000,
-            'guarantees' => [
-                ['code' => 'consult', 'label' => t('Consultations', 'Consultations'), 'limitLabel' => $fictif(300000), 'rateLabel' => null, 'description' => null],
-                ['code' => 'pharma', 'label' => t('Pharmacie', 'Pharmacy'), 'limitLabel' => $fictif(600000), 'rateLabel' => null, 'description' => null],
-                ['code' => 'lab', 'label' => t('Analyses et imagerie', 'Lab tests and imaging'), 'limitLabel' => $fictif(400000), 'rateLabel' => null, 'description' => null],
-                ['code' => 'hospital', 'label' => t('Hospitalisation', 'Hospital stay'), 'limitLabel' => $fictif(1500000), 'rateLabel' => null, 'description' => null],
-            ],
-            'coverageRates' => [70, 80, 90, 100],
-            'territorialities' => [['code' => 'SN', 'label' => t('Sénégal', 'Senegal')], ['code' => 'CIMA', 'label' => t('Zone CIMA', 'CIMA zone')]],
-            'maxDependents' => 8,
-        ] + $common,
+    $products = [
+        'prd_essentiel' => ['name' => 'Essentiel', 'annualLimit' => 1000000, 'guarantees' => [
+            ['code' => 'consult', 'label' => t('Consultations', 'Consultations'), 'limitLabel' => $fictif(150000), 'rateLabel' => null, 'description' => null],
+            ['code' => 'pharma', 'label' => t('Pharmacie', 'Pharmacy'), 'limitLabel' => $fictif(300000), 'rateLabel' => null, 'description' => null],
+            ['code' => 'lab', 'label' => t('Analyses', 'Lab tests'), 'limitLabel' => $fictif(150000), 'rateLabel' => null, 'description' => null],
+        ]] + $common,
+        'prd_serenite' => ['name' => 'Sérénité', 'annualLimit' => 3000000, 'guarantees' => [
+            ['code' => 'consult', 'label' => t('Consultations', 'Consultations'), 'limitLabel' => $fictif(300000), 'rateLabel' => null, 'description' => null],
+            ['code' => 'pharma', 'label' => t('Pharmacie', 'Pharmacy'), 'limitLabel' => $fictif(600000), 'rateLabel' => null, 'description' => null],
+            ['code' => 'lab', 'label' => t('Analyses et imagerie', 'Lab tests and imaging'), 'limitLabel' => $fictif(400000), 'rateLabel' => null, 'description' => null],
+            ['code' => 'hospital', 'label' => t('Hospitalisation', 'Hospital stay'), 'limitLabel' => $fictif(1500000), 'rateLabel' => null, 'description' => null],
+        ]] + $common,
     ];
+    return $products[$id] ?? null;
 }
 
-function subProduct(string $id): ?array
-{
-    foreach (subProducts() as $product) {
-        if ($product['id'] === $id) return $product;
-    }
-    return null;
-}
-
-/** Products as the apps expect them (internal keys removed). */
-function subPublicProducts(): array
-{
-    return array_map(function (array $p) {
-        unset($p['annualLimit']);
-        return $p;
-    }, subProducts());
-}
-
+/** GET health-questionnaire: the former payload, kept for app builds released before November 2026. */
 function subQuestionnaire(): array
 {
     $q = fn(string $id, string $label, ?string $help, bool $required, ?string $dependsOn = null, string $kind = 'boolean', ?array $options = null) =>
         ['id' => $id, 'label' => $label, 'help' => $help, 'kind' => $kind, 'options' => $options, 'required' => $required, 'dependsOn' => $dependsOn];
     return [
-        'version' => SUB_QUESTIONNAIRE_VERSION,
+        'version' => SUB_LEGACY_QUESTIONNAIRE_VERSION,
         'questions' => [
             $q('q_chronic', t('Suivez-vous un traitement pour une maladie chronique ?', 'Are you being treated for a chronic condition?'), t('Diabète, hypertension, asthme…', 'Diabetes, hypertension, asthma…'), true),
             $q('q_chronic_detail', t('Laquelle ?', 'Which one?'), null, true, 'q_chronic', 'single_choice', [
@@ -136,161 +312,155 @@ function subQuestionnaire(): array
     ];
 }
 
-// ── Quote (placeholder pricing) ─────────────────────────
+// ── Application (DESIGN §5.5, §5.7) ─────────────────────
 
-function subAge(?string $day): ?int
+function subApplicationGet(array $a): array
 {
-    $date = $day ? DateTime::createFromFormat('!Y-m-d', $day) : false;
-    return $date ? (int)$date->diff(new DateTime('today'))->y : null;
+    $service = subServiceFor($a);
+    $app = $service->currentFor((int)$a['id']);
+    return ['application' => $app ? $service->toPublic($app) : null];
 }
 
-function subQuote(array $a, array $in): array
+function subApplicationSave(array $a, array $in): array
 {
-    $product = subProduct((string)($in['productId'] ?? ''));
-    if (!$product) mError(422, 'invalid_product', t('Formule inconnue.', 'Unknown plan.'), ['productId' => t('Formule inconnue.', 'Unknown plan.')]);
-    $rate = (int)($in['coverageRate'] ?? 0);
-    $zone = (string)($in['territoriality'] ?? '');
-    $age = subAge((string)($in['birthDate'] ?? ''));
-    $dependents = array_values(array_filter((array)($in['dependents'] ?? []), 'is_array'));
-    $errors = [];
-    if (!in_array($rate, $product['coverageRates'], true)) $errors['coverageRate'] = t('Taux de couverture non proposé pour cette formule.', 'Coverage rate not offered for this plan.');
-    if (!in_array($zone, array_column($product['territorialities'], 'code'), true)) $errors['territoriality'] = t('Territorialité non proposée pour cette formule.', 'Territory not offered for this plan.');
-    if ($age === null || $age < 18) $errors['birthDate'] = t('Le souscripteur doit être majeur.', 'The policyholder must be an adult.');
-    if (count($dependents) > $product['maxDependents']) $errors['dependents'] = t('Trop de bénéficiaires pour cette formule.', 'Too many dependants for this plan.');
-    if ($errors) mError(422, 'invalid_quote', reset($errors), $errors);
+    $service = subServiceFor($a);
+    return subCall(fn() => $service->toPublic($service->saveDraft((int)$a['id'], $in)));
+}
 
-    // Placeholder tariff: base price × coverage rate × territory × age band, rounded to 500 FCFA.
-    $round = fn(float $value) => (int)(round($value / 500) * 500);
-    $base = $product['premiumFrom'] * (1 + ($rate - 70) / 100 * 1.5) * ($zone === 'CIMA' ? 1.2 : 1);
-    $ageFactor = $age < 30 ? 1.0 : ($age < 45 ? 1.15 : ($age < 60 ? 1.4 : 1.8));
-    $perMember = [['label' => t('Assuré principal', 'Main policyholder'), 'amount' => $round($base * $ageFactor)]];
-    $members = [];
-    foreach ($dependents as $member) {
-        $relation = in_array($member['relation'] ?? '', ['spouse', 'child', 'other'], true) ? $member['relation'] : 'other';
-        $first = mb_substr(trim((string)($member['firstName'] ?? '')), 0, 80);
-        $last = mb_substr(trim((string)($member['lastName'] ?? '')), 0, 80);
-        $relationLabel = match ($relation) {
-            'spouse' => t('Conjoint(e)', 'Spouse'),
-            'child' => t('Enfant', 'Child'),
-            default => t('Autre ayant droit', 'Other dependant'),
-        };
-        $perMember[] = ['label' => "$first ($relationLabel)", 'amount' => $round($base * ($relation === 'child' ? 0.35 : 0.8))];
-        $members[] = ['fullName' => trim("$first $last"), 'relationLabel' => $relationLabel, 'birthDate' => mDay((string)($member['birthDate'] ?? ''))];
+/** POST subscription/application/documents: moves a completed upload (purpose subscription_document) into the application, encrypted. */
+function subApplicationAttach(array $a, array $in): array
+{
+    $service = subServiceFor($a);
+    $memberRef = (string)($in['memberRef'] ?? '');
+    $kind = (string)($in['kind'] ?? '');
+    $current = $service->currentFor((int)$a['id']);
+    if (!$current) mError(404, 'not_found', t('Aucune demande en cours.', 'No application in progress.'));
+    if (!in_array($current['status'], SubSupport::EDITABLE, true)) {
+        mError(409, 'not_editable', t('Votre demande ne peut plus être modifiée.', 'Your application can no longer be changed.'));
     }
-    $basePremium = array_sum(array_column($perMember, 'amount'));
+    $upload = mCompletedUpload((string)($in['uploadId'] ?? ''), (int)$a['id']);
+    $content = (string)file_get_contents(mUploadPath($upload['id']));
+    $document = subCall(fn() => $service->attachDocument((int)$a['id'], $memberRef, $kind, (string)$upload['file_name'], $upload['detected_mime'], $content));
+    @unlink(mUploadPath($upload['id']));
+    mConsumeUpload($upload['id']);
+    return $document;
+}
 
-    $answers = [];
-    foreach ((array)($in['answers'] ?? []) as $answer) {
-        if (is_array($answer) && isset($answer['questionId'])) $answers[(string)$answer['questionId']] = (string)($answer['value'] ?? '');
-    }
-    $messages = [];
-    $surcharges = [];
-    $eligible = true;
-    if (($answers['q_chronic'] ?? '') === 'true') {
-        $surcharges[] = ['label' => t('Surprime santé (fictive)', 'Health surcharge (placeholder)'), 'amount' => $round($basePremium * 0.15)];
-        $messages[] = ['level' => 'warning', 'text' => t("Une surprime s'applique selon vos réponses au questionnaire de santé.", 'A surcharge applies based on your health questionnaire answers.')];
-    }
-    if (($answers['q_incurable'] ?? '') === 'true') {
-        $eligible = false;
-        $messages[] = ['level' => 'error', 'text' => t('Selon vos réponses, une étude médicale est nécessaire avant toute souscription. Un conseiller vous contactera.', 'Based on your answers, a medical review is required before subscribing. An adviser will contact you.')];
-    }
-    if ($age > 70) {
-        $eligible = false;
-        $messages[] = ['level' => 'error', 'text' => t("L'âge limite de souscription en ligne est dépassé (règle fictive).", 'The age limit for online subscription is exceeded (placeholder rule).')];
-    }
-    if ($eligible && !$messages) $messages[] = ['level' => 'success', 'text' => t('Vous êtes éligible à cette formule.', 'You are eligible for this plan.')];
-    $messages[] = ['level' => 'info', 'text' => t('Mode test : tarifs et règles fictifs, sans valeur contractuelle.', 'Test mode: placeholder prices and rules, with no contractual value.')];
+function subApplicationDetach(array $a, string $publicId): void
+{
+    if (!preg_match('/^doc_(\d+)$/', $publicId, $m)) mError(404, 'not_found', t('Document introuvable.', 'Document not found.'));
+    $service = subServiceFor($a);
+    subCall(fn() => $service->deleteDocument((int)$a['id'], (int)$m[1]));
+}
 
-    $fees = [['label' => t('Frais de dossier (fictifs)', 'Administration fee (placeholder)'), 'amount' => 5000]];
-    $total = $basePremium + array_sum(array_column($surcharges, 'amount')) + array_sum(array_column($fees, 'amount'));
-    $zoneLabel = '';
-    foreach ($product['territorialities'] as $option) {
-        if ($option['code'] === $zone) $zoneLabel = $option['label'];
-    }
-    $quote = [
-        'eligible' => $eligible, 'messages' => $messages, 'basePremium' => $basePremium, 'surcharges' => $surcharges, 'fees' => $fees,
-        'totalPremium' => $total, 'periodLabel' => t('par an', 'per year'), 'perMember' => $perMember,
-        'validUntil' => gmdate('Y-m-d\TH:i:s\Z', time() + SUB_QUOTE_TTL), 'conditionsVersion' => SUB_CONDITIONS_VERSION,
-        'specialConditions' => [
-            t('Formule ', 'Plan ') . $product['name'] . t(', taux de couverture ', ', coverage rate ') . $rate . ' %.',
-            t('Territorialité : ', 'Territory: ') . $zoneLabel . '.',
-            t("Conditions particulières de test — le texte réel sera fourni par l'assureur.", "Test policy conditions — the real text will be provided by the insurer."),
-        ],
-    ];
-    $snapshot = ['productId' => $product['id'], 'coverageRate' => $rate, 'territoriality' => $zoneLabel, 'members' => $members, 'quote' => $quote];
-    db()->prepare('INSERT INTO mobile_quotes (adherent_id, snapshot, total, eligible, expires_at) VALUES (?, ?, ?, ?, FROM_UNIXTIME(?))')
-        ->execute([$a['id'], json_encode($snapshot, JSON_UNESCAPED_UNICODE), $total, $eligible ? 1 : 0, time() + SUB_QUOTE_TTL]);
-    return ['id' => 'qte_' . (int)db()->lastInsertId()] + $quote;
+function subApplicationSubmit(array $a, array $in): array
+{
+    $service = subServiceFor($a);
+    $accepted = ($in['acceptedDeclaration'] ?? false) === true || ($in['acceptedDeclaration'] ?? null) === 'true';
+    return subCall(fn() => $service->toPublic($service->submit((int)$a['id'], (string)($in['declarationVersion'] ?? ''), $accepted)));
+}
+
+function subApplicationCancel(array $a): array
+{
+    $service = subServiceFor($a);
+    return subCall(fn() => $service->toPublic($service->cancel((int)$a['id'])));
 }
 
 // ── Contract ────────────────────────────────────────────
 
-function subCreatePolicy(array $a, array $in): array
+function subSnapshot(array $policy): array
 {
-    if (subActivePolicy($a)) mError(409, 'already_insured', t('Vous avez déjà un contrat actif.', 'You already have an active contract.'));
-    $stmt = db()->prepare('SELECT *, expires_at < NOW() AS expired FROM mobile_quotes WHERE id = ? AND adherent_id = ?');
-    $stmt->execute([(int)preg_replace('/\D+/', '', (string)($in['quoteId'] ?? '')), $a['id']]);
-    $quote = $stmt->fetch();
-    if (!$quote) mError(404, 'not_found', t('Devis introuvable.', 'Quote not found.'));
-    if ($quote['expired']) mError(410, 'quote_expired', t('Ce devis a expiré. Il va être recalculé.', 'This quote has expired. It will be recalculated.'));
-    if (!$quote['eligible']) mError(422, 'not_eligible', t("Ce devis ne permet pas la souscription en ligne.", 'This quote cannot be subscribed online.'));
-    if (($in['acceptedConditionsVersion'] ?? '') !== SUB_CONDITIONS_VERSION) {
-        mError(422, 'conditions_not_accepted', t('Vous devez accepter les conditions particulières.', 'You must accept the policy conditions.'));
-    }
-    $snapshot = json_decode($quote['snapshot'], true);
-    $pdo = db();
-    $pdo->beginTransaction();
-    // One contract awaiting payment at a time: a new attempt replaces the previous one.
-    $pdo->prepare("UPDATE mobile_policies SET status = 'cancelled' WHERE adherent_id = ? AND status = 'pending_payment'")->execute([$a['id']]);
-    $pdo->prepare("INSERT INTO mobile_policies (adherent_id, quote_id, number, product_id, coverage_rate, total_premium, snapshot, status)
-                   VALUES (?, ?, '', ?, ?, ?, ?, 'pending_payment')")
-        ->execute([$a['id'], $quote['id'], $snapshot['productId'], $snapshot['coverageRate'], $quote['total'], $quote['snapshot']]);
-    $id = (int)$pdo->lastInsertId();
-    $number = sprintf('ASP-TEST-%s-%05d', date('Y'), $id);
-    $pdo->prepare('UPDATE mobile_policies SET number = ? WHERE id = ?')->execute([$number, $id]);
-    $pdo->commit();
-    return ['id' => 'pol_' . $id, 'number' => $number, 'status' => mStatus('pending_payment', 'En attente de paiement', 'Awaiting payment'),
-        'amountDue' => (int)$quote['total'], 'startDate' => date('Y-m-d')];
+    return SubSupport::decode($policy['snapshot'] ?? null);
+}
+
+/** True for contracts created by an approved application (snapshot version 2); false for the former test contracts. */
+function subIsUnderwritten(array $policy): bool
+{
+    return (int)(subSnapshot($policy)['version'] ?? 0) >= 2;
 }
 
 function subPolicySummary(array $policy): array
 {
-    $snapshot = json_decode($policy['snapshot'], true);
-    $product = subProduct($policy['product_id']);
+    $snapshot = subSnapshot($policy);
+    $underwritten = subIsUnderwritten($policy);
     return [
         'id' => 'pol_' . $policy['id'],
         'number' => $policy['number'],
-        'productName' => t('Santé individuelle (test)', 'Individual health (test)'),
-        'formulaName' => $product['name'] ?? $policy['product_id'],
+        'productName' => $underwritten ? t('Santé individuelle', 'Individual health') : t('Santé individuelle (test)', 'Individual health (test)'),
+        'formulaName' => $underwritten ? (string)($snapshot['formula']['name'] ?? '') : (subLegacyProduct($policy['product_id'])['name'] ?? $policy['product_id']),
         'startDate' => mDay($policy['start_date']) ?? date('Y-m-d'),
         'endDate' => mDay($policy['end_date']) ?? date('Y-m-d', strtotime('+1 year -1 day')),
         'status' => $policy['status'] === 'active' ? mStatus('active', 'Actif', 'Active') : mStatus('pending_payment', 'En attente de paiement', 'Awaiting payment'),
         'coverageRate' => (int)$policy['coverage_rate'],
-        'territoriality' => $snapshot['territoriality'] ?? null,
+        'territoriality' => ($snapshot['territorialityLabel'] ?? $snapshot['territoriality'] ?? null) ?: null,
     ];
+}
+
+/** "Lunetterie : 6 mois (jusqu'au 15/05/2027)" lines of an online contract. */
+function subWaitingPeriodLines(array $policy): array
+{
+    $lines = [];
+    foreach (subSnapshot($policy)['waitingPeriods'] ?? [] as $w) {
+        $months = (int)$w['months'] . ' ' . t('mois', (int)$w['months'] === 1 ? 'month' : 'months');
+        $lines[] = SubscriptionSettings::waitingPeriodLabel($w, mLang()) . t(' : ', ': ') . $months . (!empty($w['endDate'])
+            ? t(" (jusqu'au ", ' (until ') . (mLang() === 'en' ? $w['endDate'] : SubSupport::frDate($w['endDate'])) . ')'
+            : t(' à compter du début du contrat', ' from the start of the contract'));
+    }
+    return $lines;
 }
 
 function subPolicyDetail(array $a, array $policy): array
 {
-    $snapshot = json_decode($policy['snapshot'], true);
-    $product = subProduct($policy['product_id']) ?? ['guarantees' => [], 'exclusions' => [], 'waitingPeriods' => [], 'deductibleLabel' => null];
-    $members = [['id' => 'adh_' . $a['id'], 'fullName' => trim($a['prenom'] . ' ' . $a['nom']),
-        'relationLabel' => t('Assuré(e) principal(e)', 'Main policyholder'), 'birthDate' => mDay($a['date_naissance'])]];
-    foreach ($snapshot['members'] ?? [] as $index => $member) {
-        $members[] = ['id' => 'dep_' . $policy['id'] . '_' . $index] + $member;
+    $snapshot = subSnapshot($policy);
+    if (!subIsUnderwritten($policy)) {
+        $product = subLegacyProduct($policy['product_id']) ?? ['guarantees' => [], 'exclusions' => [], 'waitingPeriods' => [], 'deductibleLabel' => null];
+        $members = [['id' => 'adh_' . $a['id'], 'fullName' => trim($a['prenom'] . ' ' . $a['nom']),
+            'relationLabel' => t('Assuré(e) principal(e)', 'Main policyholder'), 'birthDate' => mDay($a['date_naissance'])]];
+        foreach ($snapshot['members'] ?? [] as $index => $member) {
+            $members[] = ['id' => 'dep_' . $policy['id'] . '_' . $index] + $member;
+        }
+        return [
+            'summary' => subPolicySummary($policy),
+            'insurerName' => $a['org_name'] ?: "I'KARANGE",
+            'premiumLabel' => number_format((int)$policy['total_premium'], 0, ',', ' ') . ' FCFA ' . t('/ an (tarif de test)', '/ year (test price)'),
+            'members' => $members,
+            'guarantees' => $product['guarantees'],
+            'exclusions' => $product['exclusions'], 'waitingPeriods' => $product['waitingPeriods'], 'deductibleLabel' => $product['deductibleLabel'],
+            'renewal' => $policy['end_date'] ? [
+                'renewalDate' => date('Y-m-d', strtotime($policy['end_date'] . ' +1 day')), 'tacitRenewal' => true, 'terminationDeadline' => null,
+                'canRequestTermination' => false, 'info' => t('Contrat de test à tacite reconduction.', 'Test contract with tacit renewal.'),
+            ] : null,
+            'conditionsVersion' => SUB_LEGACY_CONDITIONS_VERSION, 'pendingTermination' => null,
+        ];
     }
+
+    $members = [];
+    $exclusions = [];
+    foreach ($snapshot['beneficiaries'] ?? [] as $b) {
+        $relationLabel = SubSupport::relationLabel((string)$b['relation'], mLang());
+        $members[] = ['id' => !empty($b['adherentId']) ? 'adh_' . $b['adherentId'] : 'ben_' . $policy['id'] . '_' . $b['ref'],
+            'fullName' => $b['fullName'], 'relationLabel' => $relationLabel, 'birthDate' => $b['birthDate'] ?? null];
+        if (!empty($b['exclusions'])) $exclusions[] = $b['fullName'] . ' : ' . implode(', ', $b['exclusions']);
+    }
+    foreach ($snapshot['formula']['exclusions'] ?? [] as $exclusion) $exclusions[] = $exclusion;
+    $guarantees = array_map(fn($g) => ['code' => (string)($g['code'] ?? ''), 'label' => (string)$g['label'], 'limitLabel' => $g['limitLabel'] ?? null,
+        'rateLabel' => $g['rateLabel'] ?? null, 'description' => $g['description'] ?? null], $snapshot['formula']['guarantees'] ?? []);
     return [
         'summary' => subPolicySummary($policy),
         'insurerName' => $a['org_name'] ?: "I'KARANGE",
-        'premiumLabel' => number_format((int)$policy['total_premium'], 0, ',', ' ') . ' FCFA ' . t('/ an (tarif de test)', '/ year (test price)'),
+        'premiumLabel' => number_format((int)$policy['total_premium'], 0, ',', ' ') . ' FCFA ' . t('/ an', '/ year')
+            . (!empty($snapshot['formula']['provisional']) ? t(' (tarif provisoire)', ' (provisional price)') : ''),
         'members' => $members,
-        'guarantees' => $product['guarantees'],
-        'exclusions' => $product['exclusions'], 'waitingPeriods' => $product['waitingPeriods'], 'deductibleLabel' => $product['deductibleLabel'],
+        'guarantees' => $guarantees,
+        'exclusions' => $exclusions,
+        'waitingPeriods' => subWaitingPeriodLines($policy),
+        'deductibleLabel' => $snapshot['formula']['deductibleLabel'] ?? null,
         'renewal' => $policy['end_date'] ? [
             'renewalDate' => date('Y-m-d', strtotime($policy['end_date'] . ' +1 day')), 'tacitRenewal' => true, 'terminationDeadline' => null,
-            'canRequestTermination' => false, 'info' => t('Contrat de test à tacite reconduction.', 'Test contract with tacit renewal.'),
+            'canRequestTermination' => false, 'info' => t('Contrat annuel à tacite reconduction.', 'Annual contract with tacit renewal.'),
         ] : null,
-        'conditionsVersion' => SUB_CONDITIONS_VERSION, 'pendingTermination' => null,
+        'conditionsVersion' => $snapshot['declarationVersion'] ?? null,
+        'pendingTermination' => null,
     ];
 }
 
@@ -303,10 +473,27 @@ function subPolicyFor(array $a, string $publicId): array
     return $policy;
 }
 
-function subConditionsLines(array $a, array $policy): array
+/** Conditions particulières PDF: the contract issued for an approved application, or the former test document. */
+function subConditionsPdf(array $a, array $policy): string
+{
+    if (subIsUnderwritten($policy)) {
+        $pdf = subServiceFor($a)->contractPdf((int)$policy['id']);
+        if ($pdf !== null) return $pdf;
+    }
+    return Pdf::simple(t('Conditions particulières', 'Policy conditions'), subLegacyConditionsLines($a, $policy));
+}
+
+/** Invoice PDF of a paid online contract, or null (not paid yet / former test contract). */
+function subInvoicePdf(array $a, array $policy): ?string
+{
+    if (!subIsUnderwritten($policy) || $policy['status'] !== 'active') return null;
+    return subServiceFor($a)->invoicePdf((int)$policy['id']);
+}
+
+function subLegacyConditionsLines(array $a, array $policy): array
 {
     $detail = subPolicyDetail($a, $policy);
-    $snapshot = json_decode($policy['snapshot'], true);
+    $snapshot = subSnapshot($policy);
     $lines = [
         t('DOCUMENT DE TEST — SANS VALEUR CONTRACTUELLE', 'TEST DOCUMENT — NO CONTRACTUAL VALUE'), '',
         t('Contrat n° ', 'Contract no. ') . $policy['number'],
@@ -324,7 +511,128 @@ function subConditionsLines(array $a, array $policy): array
     return $lines;
 }
 
-// ── Test payment ────────────────────────────────────────
+/** Annual limit and consumption of an online member (plafond set at activation; former test contracts: product limit). */
+function subLimits(array $a, array $policy): ?array
+{
+    $limit = (int)($a['plafond_annuel'] ?? 0);
+    if ($limit <= 0) $limit = (int)(subSnapshot($policy)['formula']['annualLimit'] ?? subLegacyProduct($policy['product_id'])['annualLimit'] ?? 0);
+    return mLimits(['plafond_annuel' => $limit] + $a);
+}
+
+// ── Beneficiaries of an online contract ─────────────────
+
+/** Dependants (adherents rows + relation) created at activation of the member's active online contract. */
+function subDependants(array $a, ?array $policy = null): array
+{
+    $policy ??= subActivePolicy($a);
+    if (!$policy || !subInstalled()) return [];
+    $stmt = db()->prepare('SELECT d.*, l.relation FROM adherent_links l JOIN adherents d ON d.id = l.dependent_id
+        WHERE l.principal_id = ? AND l.policy_id = ? AND d.org_id = ? ORDER BY FIELD(l.relation, \'spouse\', \'child\'), d.date_naissance, d.id');
+    $stmt->execute([$a['id'], $policy['id'], $a['org_id']]);
+    return $stmt->fetchAll();
+}
+
+/** GET me/card for an online member: one beneficiary per member of the contract, each with its own member number. */
+function subCardBeneficiaries(array $a, array $policy): array
+{
+    $snapshot = subSnapshot($policy);
+    $formulaName = subPolicySummary($policy)['formulaName'];
+    $card = fn(array $m, string $relationLabel) => [
+        'id' => 'adh_' . $m['id'],
+        'fullName' => trim($m['prenom'] . ' ' . $m['nom']),
+        'relationLabel' => $relationLabel,
+        'memberNumber' => $m['matricule'],
+        'policyNumber' => $policy['number'],
+        'insurerName' => $a['org_name'] ?: "I'KARANGE",
+        'formulaName' => $formulaName,
+        'coverageRate' => (int)$policy['coverage_rate'],
+        'validUntil' => $policy['end_date'],
+        'photoURL' => null,
+        'status' => mMemberStatus($m['statut']),
+        'birthDate' => mDay($m['date_naissance']),
+    ];
+    $out = [$card($a, t('Assuré(e) principal(e)', 'Main policyholder'))];
+    if (($snapshot['version'] ?? 0) >= 2) {
+        foreach (subDependants($a, $policy) as $d) $out[] = $card($d, SubSupport::relationLabel((string)$d['relation'], mLang()));
+    }
+    return $out;
+}
+
+/** GET dependents for an online member. */
+function subDependentsResponse(array $a): array
+{
+    $policy = subActivePolicy($a);
+    if (!$policy) {
+        return ['dependents' => [], 'requests' => [], 'canRequestChanges' => false,
+            'info' => t("Vos ayants droit seront ajoutés à l'activation de votre contrat.", 'Your dependants will be added when your contract is activated.')];
+    }
+    $guarantees = array_map(fn($g) => (string)$g['label'], subSnapshot($policy)['formula']['guarantees'] ?? []);
+    $dependents = array_map(fn($d) => [
+        'id' => 'adh_' . $d['id'],
+        'firstName' => $d['prenom'],
+        'lastName' => $d['nom'],
+        'relation' => $d['relation'] === 'spouse' ? 'spouse' : 'child',
+        'relationLabel' => SubSupport::relationLabel((string)$d['relation'], mLang()),
+        'birthDate' => mDay($d['date_naissance']),
+        'status' => mMemberStatus($d['statut']),
+        'guarantees' => $guarantees,
+        'limits' => mLimits($d),
+        'pendingRequest' => null,
+    ], subDependants($a, $policy));
+    return ['dependents' => $dependents, 'requests' => [], 'canRequestChanges' => false,
+        'info' => t('Ayants droit de votre contrat. Pour ajouter ou retirer un bénéficiaire, contactez votre assureur.', 'Dependants of your contract. To add or remove a beneficiary, contact your insurer.')];
+}
+
+/**
+ * Waiting periods (DESIGN §9): French flag for staff when a claim of an online contract falls inside a waiting
+ * period (SubscriptionCoverage::waitingPeriodFlag), or null. Company-plan members are never flagged.
+ */
+function subWaitingPeriodFlag(int $beneficiaryId, string $type, string $dateOfCare, string $description): ?string
+{
+    $cover = SubscriptionCoverage::forMember(db(), $beneficiaryId);
+    return $cover ? SubscriptionCoverage::waitingPeriodFlag($cover, $type, $dateOfCare, $description) : null;
+}
+
+// ── Notifications ───────────────────────────────────────
+
+function subNotifications(array $a): array
+{
+    if (!subInstalled()) return ['notifications' => [], 'unreadCount' => 0];
+    $stmt = db()->prepare('SELECT * FROM sub_notifications WHERE adherent_id = ? AND org_id = ? ORDER BY id DESC LIMIT 100');
+    $stmt->execute([$a['id'], $a['org_id']]);
+    $notifications = array_map(fn($n) => [
+        'id' => 'ntf_' . $n['id'],
+        'category' => $n['category'],
+        'title' => $n['title'],
+        'body' => $n['body'],
+        'createdAt' => mIso($n['created_at']),
+        'read' => $n['read_at'] !== null,
+        'target' => $n['target_kind'] ? ['kind' => $n['target_kind'], 'id' => $n['target_id']] : null,
+    ], $stmt->fetchAll());
+    return ['notifications' => $notifications, 'unreadCount' => subUnreadNotifications($a)];
+}
+
+function subUnreadNotifications(array $a): int
+{
+    if (!subInstalled()) return 0;
+    $stmt = db()->prepare('SELECT COUNT(*) FROM sub_notifications WHERE adherent_id = ? AND org_id = ? AND read_at IS NULL');
+    $stmt->execute([$a['id'], $a['org_id']]);
+    return (int)$stmt->fetchColumn();
+}
+
+/** Marks one notification ("ntf_5") or all (null) as read. */
+function subMarkNotificationsRead(array $a, ?string $publicId): void
+{
+    if (!subInstalled()) return;
+    if ($publicId === null) {
+        db()->prepare('UPDATE sub_notifications SET read_at = UTC_TIMESTAMP() WHERE adherent_id = ? AND org_id = ? AND read_at IS NULL')->execute([$a['id'], $a['org_id']]);
+        return;
+    }
+    if (!preg_match('/^ntf_(\d+)$/', $publicId, $m)) return;
+    db()->prepare('UPDATE sub_notifications SET read_at = UTC_TIMESTAMP() WHERE id = ? AND adherent_id = ? AND org_id = ? AND read_at IS NULL')->execute([$m[1], $a['id'], $a['org_id']]);
+}
+
+// ── Payments (test checkout until a provider is connected) ──
 
 function subPaymentMethods(): array
 {
@@ -345,9 +653,11 @@ function subBaseUrl(): string
 
 function subPaymentJson(array $p, ?string $token = null): array
 {
-    $labels = array_column(subPaymentMethods(), 'label', 'code');
+    $labels = array_column(subPaymentMethods(), 'label', 'code')
+        + ['cash' => t('Espèces', 'Cash'), 'transfer' => t('Virement', 'Bank transfer'), 'cheque' => t('Chèque', 'Cheque')];
+    $manual = isset(SubscriptionApplications::MANUAL_METHODS[$p['method']]);
     $status = match ($p['status']) {
-        'succeeded' => mStatus('succeeded', 'Payé (test)', 'Paid (test)'),
+        'succeeded' => $manual ? mStatus('succeeded', 'Payé', 'Paid') : mStatus('succeeded', 'Payé (test)', 'Paid (test)'),
         'failed' => mStatus('failed', 'Échoué', 'Failed'),
         'cancelled' => mStatus('cancelled', 'Annulé', 'Cancelled'),
         'expired' => mStatus('expired', 'Expiré', 'Expired'),
@@ -357,7 +667,7 @@ function subPaymentJson(array $p, ?string $token = null): array
         'id' => 'pay_' . $p['id'],
         'reference' => $p['reference'],
         'amount' => (int)$p['amount'],
-        'methodLabel' => ($labels[$p['method']] ?? $p['method']) . ' (test)',
+        'methodLabel' => ($labels[$p['method']] ?? $p['method']) . ($manual ? '' : ' (test)'),
         'status' => $status,
         'createdAt' => mIso($p['created_at']),
         'policyNumber' => $p['policy_number'] ?? null,
@@ -366,6 +676,14 @@ function subPaymentJson(array $p, ?string $token = null): array
         'checkoutURL' => $token !== null ? subBaseUrl() . '/payments/pay_' . $p['id'] . '/checkout?lang=' . mLang() . '&token=' . $token : null,
         'appURL' => null,
     ];
+}
+
+/** Return URLs allowed after the checkout: the apps' scheme, or the e-mail payment-link result page of this site. */
+function subReturnUrlAllowed(string $url): bool
+{
+    if ($url === SUB_APP_RETURN_URL) return true;
+    $base = preg_quote(SubSupport::appUrl() . '/assurplus/paiement/', '#');
+    return (bool)preg_match('#^' . $base . '[a-f0-9]{64}/retour$#', $url);
 }
 
 function subCreatePayment(array $a, array $in): array
@@ -379,9 +697,9 @@ function subCreatePayment(array $a, array $in): array
     if ($methods[$method]['requiresPhone'] && !preg_match('/^\+221\d{9}$/', $phone)) {
         mError(422, 'invalid_phone', t('Numéro de téléphone invalide.', 'Invalid phone number.'), ['phone' => t('Numéro de téléphone invalide.', 'Invalid phone number.')]);
     }
-    // Only the apps' own scheme may receive the return redirect.
+    // Only the apps' own scheme or this site's payment-link result page may receive the return redirect.
     $returnUrl = (string)($in['returnURL'] ?? '');
-    if (!preg_match('#^assurplus://payments/return$#', $returnUrl)) mError(422, 'invalid_return_url', t('Requête invalide.', 'Invalid request.'));
+    if (!subReturnUrlAllowed($returnUrl)) mError(422, 'invalid_return_url', t('Requête invalide.', 'Invalid request.'));
 
     $token = bin2hex(random_bytes(24));
     db()->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policy['id']]);
@@ -407,6 +725,32 @@ function subPayments(array $a): array
                            WHERE p.adherent_id = ? AND p.status IN ('succeeded', 'failed') ORDER BY p.id DESC LIMIT 50");
     $stmt->execute([$a['id']]);
     return array_map(fn($p) => subPaymentJson($p), $stmt->fetchAll());
+}
+
+/**
+ * After a succeeded payment: activates the contract of an approved application (members, member numbers, invoice,
+ * PDFs, e-mails, notification — SubscriptionApplications::activateFromPayment), or, for a contract of the former
+ * test journey, only switches it to active as before. A failure is logged and never undoes the payment.
+ */
+function subActivateAfterPayment(int $paymentId): void
+{
+    try {
+        $stmt = db()->prepare('SELECT p.policy_id, a.org_id FROM mobile_payments p JOIN adherents a ON a.id = p.adherent_id WHERE p.id = ?');
+        $stmt->execute([$paymentId]);
+        $row = $stmt->fetch();
+        if (!$row) return;
+        if (subInstalled()) {
+            $service = subService((int)$row['org_id']);
+            if ($service->forPolicy((int)$row['policy_id'])) {
+                $service->activateFromPayment($paymentId);
+                return;
+            }
+        }
+        db()->prepare("UPDATE mobile_policies SET status = 'active', start_date = CURDATE(), end_date = DATE_SUB(DATE_ADD(CURDATE(), INTERVAL 1 YEAR), INTERVAL 1 DAY)
+                       WHERE id = ? AND status = 'pending_payment'")->execute([$row['policy_id']]);
+    } catch (Throwable $e) {
+        error_log('subscription activation (payment ' . $paymentId . '): ' . $e->getMessage());
+    }
 }
 
 /** The payment behind a checkout link (no bearer token: the link itself carries a one-time secret). */
@@ -462,7 +806,12 @@ function subCheckoutPage(string $publicId): never
     exit;
 }
 
-/** Outcome chosen on the test page. With a real provider this is the provider's signed webhook. */
+/**
+ * Outcome chosen on the test page. With a real provider this is the provider's signed webhook.
+ * Recorded on the locked contract: when the contract is no longer awaiting payment, or another payment of it already
+ * succeeded (manual payment recorded by staff, another checkout), this payment is cancelled instead of being counted
+ * a second time.
+ */
 function subCheckoutSubmit(string $publicId): never
 {
     $payment = subCheckoutPayment($publicId, (string)($_POST['token'] ?? ''));
@@ -470,13 +819,24 @@ function subCheckoutSubmit(string $publicId): never
     if ($payment['status'] === 'pending') {
         $pdo = db();
         $pdo->beginTransaction();
-        $update = $pdo->prepare("UPDATE mobile_payments SET status = ?, completed_at = NOW() WHERE id = ? AND status = 'pending'");
-        $update->execute([$outcome, $payment['id']]);
-        if ($update->rowCount() === 1 && $outcome === 'succeeded') {
-            $pdo->prepare("UPDATE mobile_policies SET status = 'active', start_date = CURDATE(), end_date = DATE_SUB(DATE_ADD(CURDATE(), INTERVAL 1 YEAR), INTERVAL 1 DAY)
-                           WHERE id = ? AND status = 'pending_payment'")->execute([$payment['policy_id']]);
+        try {
+            $lock = $pdo->prepare('SELECT status FROM mobile_policies WHERE id = ? FOR UPDATE');
+            $lock->execute([$payment['policy_id']]);
+            $policyStatus = $lock->fetchColumn();
+            if ($outcome === 'succeeded') {
+                $paid = $pdo->prepare("SELECT COUNT(*) FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded' AND id <> ?");
+                $paid->execute([$payment['policy_id'], $payment['id']]);
+                if ($policyStatus !== 'pending_payment' || (int)$paid->fetchColumn() > 0) $outcome = 'cancelled';
+            }
+            $update = $pdo->prepare("UPDATE mobile_payments SET status = ?, completed_at = NOW() WHERE id = ? AND status = 'pending'");
+            $update->execute([$outcome, $payment['id']]);
+            $changed = $update->rowCount() === 1;
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
         }
-        $pdo->commit();
+        if ($changed && $outcome === 'succeeded') subActivateAfterPayment((int)$payment['id']);
     }
     header('Cache-Control: no-store');
     header('Location: ' . $payment['return_url'], true, 303);

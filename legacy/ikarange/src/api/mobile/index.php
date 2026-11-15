@@ -8,8 +8,9 @@
  * { "error": { "code", "message", "fields" } } with messages in the request language (fr default, en).
  *
  * Built on the existing I'KARANGE tables (adherents, entreprises, baremes, prestataires, remboursements…)
- * plus the mobile_* tables from database/008_mobile_api.sql. Features the platform does not support yet
- * (SMS OTP, self-registration, online subscription and payments, OCR) answer 501/"failed" explicitly.
+ * plus the mobile_* tables from database/008_mobile_api.sql and the online-subscription tables (010, 011; see
+ * subscription.php and docs/subscription/DESIGN.md). Features the platform does not support yet (SMS OTP, OCR,
+ * real payment providers) answer 501/"failed" or use the server's test checkout explicitly.
  */
 
 const MOBILE_ACCESS_TTL = 900;
@@ -20,6 +21,8 @@ const MOBILE_CHUNK_SIZE = 256 * 1024;
 require_once __DIR__ . '/subscription.php';
 
 const MOBILE_FEEDBACK_CATEGORIES = ['information', 'suggestion', 'bug', 'other'];
+/** Reserved key of mobile_claim_drafts.fields: the dependant a claim is for (online contracts). */
+const MOBILE_CLAIM_BENEFICIARY_KEY = '_beneficiary';
 const MOBILE_ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
 // ── Responses ───────────────────────────────────────────
@@ -188,23 +191,50 @@ function mLanguage(int $adherentId): ?string
 
 function mMe(array $a): array
 {
+    $online = subIsOnline($a);
+    $active = $online ? subActivePolicy($a) !== null : $a['statut'] === 'actif';
+    // Online-subscription members: e-mail and address from adherent_contacts; no member number before activation
+    // (the applicant's matricule is a temporary DEM-… value until the contract is paid).
+    $contacts = $online ? subContacts((int)$a['id']) : ['email' => null, 'address' => null, 'city' => null];
     return [
         'id' => 'adh_' . $a['id'],
         'firstName' => $a['prenom'],
         'lastName' => $a['nom'],
         'phone' => mPhone($a['telephone']),
-        'email' => null,
+        'email' => $contacts['email'],
         'birthDate' => mDay($a['date_naissance']),
         'gender' => $a['sexe'] === 'feminin' ? 'F' : ($a['sexe'] === 'masculin' ? 'M' : null),
-        'address' => null,
-        'city' => null,
+        'address' => $contacts['address'],
+        'city' => $contacts['city'],
         'photoURL' => null,
         'role' => 'principal',
         'permissions' => mPermissions($a),
-        'memberNumber' => $a['matricule'],
-        'hasActivePolicy' => subIsOnline($a) ? subActivePolicy($a) !== null : $a['statut'] === 'actif',
+        'memberNumber' => $online && !$active ? null : $a['matricule'],
+        'hasActivePolicy' => $active,
         'preferredLanguage' => mLanguage((int)$a['id']),
     ];
+}
+
+/** The authenticated member and the full row used by mMe() (company, organization). */
+function mMemberRow(int $adherentId): array
+{
+    $stmt = db()->prepare('SELECT a.*, e.raison_sociale AS entreprise_nom, e.taux_prise_en_charge, e.date_adhesion AS entreprise_adhesion, o.name AS org_name
+        FROM adherents a LEFT JOIN entreprises e ON e.id = a.entreprise_id LEFT JOIN organizations o ON o.id = a.org_id WHERE a.id = ?');
+    $stmt->execute([$adherentId]);
+    return $stmt->fetch();
+}
+
+/**
+ * Members whose claims the authenticated member sees and submits: themself, plus, for an online contract, the
+ * dependants created at activation. id => adherents row. Company-plan members: themself only.
+ */
+function mClaimOwners(array $a): array
+{
+    $owners = [(int)$a['id'] => $a];
+    if (subIsOnline($a)) {
+        foreach (subDependants($a) as $d) $owners[(int)$d['id']] = $d;
+    }
+    return $owners;
 }
 
 function mMemberStatus(string $statut): array
@@ -371,6 +401,8 @@ function mClaim(array $r, array $a): array
 function mDraftClaim(array $d, array $a): array
 {
     $fields = json_decode($d['fields'] ?? 'null', true) ?: [];
+    $beneficiary = mDraftBeneficiary($d, $a);
+    unset($fields[MOBILE_CLAIM_BENEFICIARY_KEY]);
     $labels = [
         'invoiceNumber' => t('N° de facture', 'Invoice no.'), 'date' => t('Date', 'Date'), 'provider' => t('Prestataire', 'Provider'),
         'patient' => t('Patient', 'Patient'), 'act' => t('Acte', 'Service'), 'total' => t('Montant total', 'Total amount'),
@@ -379,7 +411,7 @@ function mDraftClaim(array $d, array $a): array
     return [
         'id' => 'd' . $d['id'], 'number' => null, 'status' => 'draft',
         'typeCode' => $d['type_acte'], 'typeLabel' => mClaimTypeLabel($d['type_acte']),
-        'beneficiaryId' => 'adh_' . $a['id'], 'beneficiaryName' => trim($a['prenom'] . ' ' . $a['nom']),
+        'beneficiaryId' => 'adh_' . $beneficiary['id'], 'beneficiaryName' => trim($beneficiary['prenom'] . ' ' . $beneficiary['nom']),
         'createdAt' => mIso($d['created_at']), 'submittedAt' => null,
         'fields' => array_map(fn($k, $v) => ['key' => $k, 'label' => $labels[$k] ?? $k, 'value' => (string)$v, 'confidence' => null], array_keys($fields), $fields),
         'lines' => json_decode($d['lines'] ?? 'null', true) ?: [],
@@ -387,6 +419,18 @@ function mDraftClaim(array $d, array $a): array
         'timeline' => [['status' => 'draft', 'date' => mIso($d['created_at']), 'message' => null]],
         'documentRequests' => [], 'settlement' => null, 'rejectionReason' => null,
     ];
+}
+
+/** The member a claim draft is for: a dependant of an online contract (reserved key of the fields), else the author. */
+function mDraftBeneficiary(array $d, array $a): array
+{
+    $fields = json_decode($d['fields'] ?? 'null', true) ?: [];
+    $id = (int)($fields[MOBILE_CLAIM_BENEFICIARY_KEY] ?? 0);
+    if ($id && $id !== (int)$a['id']) {
+        $owners = mClaimOwners($a);
+        if (isset($owners[$id])) return $owners[$id];
+    }
+    return $a;
 }
 
 /**
@@ -471,71 +515,35 @@ function mAttachToRemboursement(array $upload, int $rembId): void
 
 // ── Vault encryption (AES-256-GCM, key derived from MOBILE_SECRET) ───────────
 
+// Same format and key as src/core/SecureFiles.php (also used for subscription documents and contract PDFs).
+
 function mVaultKey(): string
 {
-    $secret = mSecret();
-    if (!$secret) {
+    $key = SecureFiles::key();
+    if ($key === null) {
         mError(503, 'vault_unavailable', t('Le dossier médical est momentanément indisponible.', 'The medical record is temporarily unavailable.'));
     }
-    return hash_hmac('sha256', 'vault-v1', $secret, true);
+    return $key;
 }
 
 function mEncrypt(string $plain): string
 {
-    $iv = random_bytes(12);
-    $cipher = openssl_encrypt($plain, 'aes-256-gcm', mVaultKey(), OPENSSL_RAW_DATA, $iv, $tag);
-    return 'V1' . $iv . $tag . $cipher;
+    mVaultKey();
+    return SecureFiles::encrypt($plain);
 }
 
 function mDecrypt(string $blob): ?string
 {
-    if (!str_starts_with($blob, 'V1') || strlen($blob) < 30) return null;
-    $iv = substr($blob, 2, 12);
-    $tag = substr($blob, 14, 16);
-    $plain = openssl_decrypt(substr($blob, 30), 'aes-256-gcm', mVaultKey(), OPENSSL_RAW_DATA, $iv, $tag);
-    return $plain === false ? null : $plain;
+    mVaultKey();
+    return SecureFiles::decrypt($blob);
 }
 
-// ── Minimal text PDF (care network list) ────────────────
+// ── Text PDF (care network list, former test contracts) ──
 
+/** A simple PDF: a title and plain lines, wrapped, on as many pages as needed (src/core/Pdf.php). */
 function mPdf(string $title, array $lines): string
 {
-    $enc = fn(string $s) => str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], iconv('UTF-8', 'Windows-1252//TRANSLIT', $s) ?: '');
-    $pages = array_chunk($lines, 48);
-    if (!$pages) $pages = [[]];
-    $objects = [];
-    $objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
-    $objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
-    $objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
-    $kids = [];
-    $next = 5;
-    foreach ($pages as $index => $pageLines) {
-        $stream = "BT /F2 16 Tf 48 800 Td (" . $enc($title) . ") Tj ET\n";
-        $y = 770;
-        foreach ($pageLines as $line) {
-            $stream .= "BT /F1 10 Tf 48 $y Td (" . $enc($line) . ") Tj ET\n";
-            $y -= 15;
-        }
-        $stream .= "BT /F1 8 Tf 48 30 Td (" . $enc(($index + 1) . ' / ' . count($pages)) . ") Tj ET\n";
-        $contentId = $next++;
-        $pageId = $next++;
-        $objects[$contentId] = "<< /Length " . strlen($stream) . " >>\nstream\n" . $stream . "endstream";
-        $objects[$pageId] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents $contentId 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>";
-        $kids[] = "$pageId 0 R";
-    }
-    $objects[2] = '<< /Type /Pages /Kids [' . implode(' ', $kids) . '] /Count ' . count($kids) . ' >>';
-    ksort($objects);
-    $pdf = "%PDF-1.4\n";
-    $offsets = [];
-    foreach ($objects as $id => $body) {
-        $offsets[$id] = strlen($pdf);
-        $pdf .= "$id 0 obj\n$body\nendobj\n";
-    }
-    $xref = strlen($pdf);
-    $pdf .= "xref\n0 " . (count($objects) + 1) . "\n0000000000 65535 f \n";
-    foreach ($offsets as $offset) $pdf .= sprintf("%010d 00000 n \n", $offset);
-    $pdf .= "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n$xref\n%%EOF";
-    return $pdf;
+    return Pdf::simple($title, $lines);
 }
 
 // ── Router ──────────────────────────────────────────────
@@ -549,7 +557,8 @@ function mobileRoute(string $path, string $method): never
         'me', 'dashboard', 'card', 'qr-token', 'wallet-pass', 'photo', 'notification-preferences', 'deletion-request', 'products',
         'health-questionnaire', 'quotes', 'policies', 'conditions.pdf', 'termination-requests', 'dependents', 'requests',
         'payment-methods', 'payments', 'claim-types', 'claims', 'ocr', 'submit', 'vault', 'file', 'providers', 'network.pdf',
-        'notifications', 'read-all', 'read', 'devices', 'uploads', 'feedback', 'assistant', 'messages', 'checkout'];
+        'notifications', 'read-all', 'read', 'devices', 'uploads', 'feedback', 'assistant', 'messages', 'checkout',
+        'subscription', 'questionnaire', 'application', 'cancel', 'invoice.pdf'];
     $template = implode('/', array_map(function ($part) use ($static, &$ids) {
         if (in_array($part, $static, true)) return $part;
         $ids[] = $part;
@@ -577,6 +586,7 @@ function mobileDispatch(string $route, array $ids): void
             }
             $in = mBody();
             $identifier = trim((string)($in['identifier'] ?? $in['phone'] ?? ''));
+            if (str_contains($identifier, '@')) $identifier = strtolower($identifier);
             $password = (string)($in['password'] ?? '');
             if ($identifier === '' || $password === '') {
                 if (!empty($in['verificationToken'])) mNotAvailable();
@@ -589,10 +599,7 @@ function mobileDispatch(string $route, array $ids): void
                 db()->prepare('INSERT INTO login_attempts (ip_address) VALUES (?)')->execute([mClientIp()]);
                 mError(401, 'invalid_credentials', t('Identifiant ou mot de passe incorrect.', 'Incorrect username or password.'));
             }
-            $stmt = db()->prepare('SELECT a.*, e.raison_sociale AS entreprise_nom, e.taux_prise_en_charge, o.name AS org_name
-                FROM adherents a LEFT JOIN entreprises e ON e.id = a.entreprise_id LEFT JOIN organizations o ON o.id = a.org_id WHERE a.id = ?');
-            $stmt->execute([$adherent['id']]);
-            mJson(['tokens' => mIssueTokens((int)$adherent['id']), 'user' => mMe($stmt->fetch())]);
+            mJson(['tokens' => mIssueTokens((int)$adherent['id']), 'user' => mMe(mMemberRow((int)$adherent['id']))]);
 
         case 'POST auth/refresh':
             $token = (string)(mBody()['refreshToken'] ?? '');
@@ -614,9 +621,13 @@ function mobileDispatch(string $route, array $ids): void
             db()->prepare('UPDATE mobile_tokens SET revoked_at = NOW() WHERE refresh_hash = ? AND revoked_at IS NULL')->execute([hash('sha256', $token)]);
             mEmpty();
 
+        // Online-subscription applicant account (e-mail + password, no SMS code): DESIGN §5.1.
+        case 'POST auth/register':
+            $id = subRegister(mBody());
+            mJson(['tokens' => mIssueTokens($id), 'user' => mMe(mMemberRow($id))], 201);
+
         case 'POST auth/otp/send':
         case 'POST auth/otp/verify':
-        case 'POST auth/register':
         case 'POST auth/password/reset':
             mNotAvailable();
 
@@ -630,11 +641,13 @@ function mobileDispatch(string $route, array $ids): void
         case 'PATCH me':
             $a = mAuth();
             $in = mBody();
+            // Online members (profile.edit) edit their e-mail, address and city; company-plan contacts stay with the employer.
+            if (subIsOnline($a) && subInstalled()) subUpdateContacts($a, $in);
             if (isset($in['preferredLanguage']) && in_array($in['preferredLanguage'], ['fr', 'en'], true)) {
                 db()->prepare('INSERT INTO mobile_preferences (adherent_id, language) VALUES (?, ?) ON DUPLICATE KEY UPDATE language = VALUES(language)')
                     ->execute([$a['id'], $in['preferredLanguage']]);
             }
-            mJson(mMe($a));
+            mJson(mMe(mMemberRow((int)$a['id'])));
 
         case 'POST me/password':
             $a = mAuth();
@@ -679,21 +692,28 @@ function mobileDispatch(string $route, array $ids): void
         // ── Dashboard & card ──
         case 'GET me/dashboard':
             $a = mAuth();
+            $online = subIsOnline($a);
             $cover = mCover($a);
-            $stmt = db()->prepare('SELECT * FROM remboursements WHERE adherent_id = ? ORDER BY created_at DESC LIMIT 3');
-            $stmt->execute([$a['id']]);
+            $owners = mClaimOwners($a);
+            $in = implode(',', array_fill(0, count($owners), '?'));
+            $stmt = db()->prepare("SELECT * FROM remboursements WHERE adherent_id IN ($in) ORDER BY created_at DESC LIMIT 3");
+            $stmt->execute(array_keys($owners));
             $alerts = [];
-            if ($a['statut'] === 'suspendu') {
+            // Online applicants stay "suspendu" until their contract is activated: not a suspension of cover.
+            if ($a['statut'] === 'suspendu' && (!$online || $cover)) {
                 $alerts[] = ['level' => 'warning', 'text' => t('Votre couverture est suspendue. Contactez votre gestionnaire.', 'Your coverage is suspended. Please contact your account manager.')];
             }
             mJson([
                 'fullName' => trim($a['prenom'] . ' ' . $a['nom']),
-                'memberNumber' => null,
-                'policy' => subIsOnline($a) ? ($cover ? subPolicySummary($cover) : null) : mPolicySummary($a),
-                'limits' => subIsOnline($a) ? ($cover ? mLimits(['plafond_annuel' => subProduct($cover['product_id'])['annualLimit'] ?? 0] + $a) : null) : mLimits($a),
-                'dependents' => [],
-                'recentClaims' => array_map(fn($r) => mClaimSummary($r, $a), $stmt->fetchAll()),
-                'unreadNotifications' => 0,
+                'memberNumber' => $online && $cover ? $a['matricule'] : null,
+                'policy' => $online ? ($cover ? subPolicySummary($cover) : null) : mPolicySummary($a),
+                'limits' => $online ? ($cover ? subLimits($a, $cover) : null) : mLimits($a),
+                'dependents' => $online && $cover ? array_map(fn($d) => [
+                    'id' => 'adh_' . $d['id'], 'fullName' => trim($d['prenom'] . ' ' . $d['nom']),
+                    'relationLabel' => SubSupport::relationLabel((string)$d['relation'], mLang()), 'status' => mMemberStatus($d['statut']),
+                ], subDependants($a, $cover)) : [],
+                'recentClaims' => array_map(fn($r) => mClaimSummary($r, $owners[(int)$r['adherent_id']] ?? $a), $stmt->fetchAll()),
+                'unreadNotifications' => $online ? subUnreadNotifications($a) : 0,
                 'alerts' => $alerts,
             ]);
 
@@ -701,6 +721,7 @@ function mobileDispatch(string $route, array $ids): void
             $a = mAuth();
             mRequireCover($a);
             $cover = mCover($a);
+            if ($cover) mJson(['beneficiaries' => subCardBeneficiaries($a, $cover)]);
             mJson(['beneficiaries' => [[
                 'id' => 'adh_' . $a['id'],
                 'fullName' => trim($a['prenom'] . ' ' . $a['nom']),
@@ -728,6 +749,7 @@ function mobileDispatch(string $route, array $ids): void
 
         case 'GET me/card/wallet-pass':
             $a = mAuth();
+            mRequireCover($a);
             require_once basePath('src/core/AppleWallet.php');
             try {
                 $pkpass = (new AppleWallet())->generate($a);
@@ -773,37 +795,76 @@ function mobileDispatch(string $route, array $ids): void
         case 'GET policies/:id/conditions.pdf':
             $a = mAuth();
             if (subIsOnline($a)) {
-                $policy = subPolicyFor($a, $ids[0]);
+                $pdf = subConditionsPdf($a, subPolicyFor($a, $ids[0]));
                 header('Content-Type: application/pdf');
+                header('Content-Disposition: inline; filename="conditions-particulieres.pdf"');
                 header('Cache-Control: no-store');
-                echo mPdf(t('Conditions particulières', 'Policy conditions'), subConditionsLines($a, $policy));
+                echo $pdf;
                 exit;
             }
             mError(404, 'not_available', t('Les conditions particulières ne sont pas encore disponibles en ligne.', 'The policy conditions are not available online yet.'));
+
+        case 'GET policies/:id/invoice.pdf':
+            $a = mAuth();
+            $pdf = subIsOnline($a) ? subInvoicePdf($a, subPolicyFor($a, $ids[0])) : null;
+            if ($pdf === null) mError(404, 'not_found', t("La facture sera disponible après le paiement.", 'The invoice will be available after payment.'));
+            header('Content-Type: application/pdf');
+            header('Content-Disposition: inline; filename="facture.pdf"');
+            header('Cache-Control: no-store');
+            echo $pdf;
+            exit;
 
         case 'POST policies/:id/termination-requests':
             mAuth();
             mNotAvailable();
 
-        // ── Online subscription (test mode, see subscription.php) ──
+        // ── Online subscription (see subscription.php and docs/subscription/DESIGN.md §5) ──
         case 'GET products':
+            mJson(subPublicProducts());
+
+        case 'GET subscription/questionnaire':
+            mJson(subPublicQuestionnaire());
+
+        case 'GET subscription/application':
             $a = mAuth();
-            mJson(subIsOnline($a) ? subPublicProducts() : []);
+            subRequireOnline($a);
+            mJson(subApplicationGet($a));
+
+        case 'PUT subscription/application':
+            $a = mAuth();
+            subRequireOnline($a);
+            mJson(subApplicationSave($a, mBody()));
+
+        case 'POST subscription/application/documents':
+            $a = mAuth();
+            subRequireOnline($a);
+            mJson(subApplicationAttach($a, mBody()), 201);
+
+        case 'DELETE subscription/application/documents/:id':
+            $a = mAuth();
+            subRequireOnline($a);
+            subApplicationDetach($a, $ids[0]);
+            mEmpty();
+
+        case 'POST subscription/application/submit':
+            $a = mAuth();
+            subRequireOnline($a);
+            mJson(subApplicationSubmit($a, mBody()));
+
+        case 'POST subscription/application/cancel':
+            $a = mAuth();
+            subRequireOnline($a);
+            mJson(subApplicationCancel($a));
 
         case 'GET health-questionnaire':
             $a = mAuth();
             subRequireOnline($a);
             mJson(subQuestionnaire());
 
+        // Former test journey: a contract now exists only after staff approval of an application.
         case 'POST quotes':
-            $a = mAuth();
-            subRequireOnline($a);
-            mJson(subQuote($a, mBody()), 201);
-
         case 'POST policies':
-            $a = mAuth();
-            subRequireOnline($a);
-            mJson(subCreatePolicy($a, mBody()), 201);
+            subAppUpdateRequired();
 
         case 'GET payment-methods':
             $a = mAuth();
@@ -837,7 +898,8 @@ function mobileDispatch(string $route, array $ids): void
             mNotAvailable();
 
         case 'GET dependents':
-            mAuth();
+            $a = mAuth();
+            if (subIsOnline($a)) mJson(subDependentsResponse($a));
             mJson(['dependents' => [], 'requests' => [], 'canRequestChanges' => false,
                 'info' => t('Les ayants droit sont gérés par votre entreprise.', 'Dependants are managed by your employer.')]);
 
@@ -848,9 +910,11 @@ function mobileDispatch(string $route, array $ids): void
 
         case 'GET claims':
             $a = mAuth();
-            $stmt = db()->prepare('SELECT * FROM remboursements WHERE adherent_id = ? ORDER BY created_at DESC');
-            $stmt->execute([$a['id']]);
-            mJson(array_map(fn($r) => mClaimSummary($r, $a), $stmt->fetchAll()));
+            $owners = mClaimOwners($a);
+            $in = implode(',', array_fill(0, count($owners), '?'));
+            $stmt = db()->prepare("SELECT * FROM remboursements WHERE adherent_id IN ($in) ORDER BY created_at DESC");
+            $stmt->execute(array_keys($owners));
+            mJson(array_map(fn($r) => mClaimSummary($r, $owners[(int)$r['adherent_id']] ?? $a), $stmt->fetchAll()));
 
         case 'POST claims':
             $a = mAuth();
@@ -858,10 +922,17 @@ function mobileDispatch(string $route, array $ids): void
             $in = mBody();
             $type = (string)($in['typeCode'] ?? '');
             if (!in_array($type, array_column(mClaimTypes(), 'code'), true)) mError(422, 'invalid_type', t("Type d'acte invalide.", 'Invalid type of care.'));
-            if (($in['beneficiaryId'] ?? '') !== 'adh_' . $a['id']) {
+            // Online contracts: the dependants created at activation can claim too (beneficiaryId adh_<id>).
+            $beneficiary = null;
+            foreach (mClaimOwners($a) as $ownerId => $owner) {
+                if (($in['beneficiaryId'] ?? '') === 'adh_' . $ownerId) $beneficiary = $ownerId;
+            }
+            if ($beneficiary === null) {
                 mError(403, 'forbidden', t('Vous ne pouvez pas déclarer pour ce bénéficiaire.', 'You cannot submit a claim for this beneficiary.'));
             }
-            db()->prepare('INSERT INTO mobile_claim_drafts (adherent_id, type_acte) VALUES (?, ?)')->execute([$a['id'], $type]);
+            // The draft belongs to the principal; the beneficiary is kept in a reserved key of the draft fields.
+            $draftFields = $beneficiary !== (int)$a['id'] ? json_encode([MOBILE_CLAIM_BENEFICIARY_KEY => (string)$beneficiary]) : null;
+            db()->prepare('INSERT INTO mobile_claim_drafts (adherent_id, type_acte, `fields`) VALUES (?, ?, ?)')->execute([$a['id'], $type, $draftFields]);
             $stmt = db()->prepare('SELECT * FROM mobile_claim_drafts WHERE id = ?');
             $stmt->execute([db()->lastInsertId()]);
             mJson(mDraftClaim($stmt->fetch(), $a), 201);
@@ -985,12 +1056,13 @@ function mobileDispatch(string $route, array $ids): void
 
         // ── Notifications & devices ──
         case 'GET notifications':
-            mAuth();
-            mJson(['notifications' => [], 'unreadCount' => 0]);
+            $a = mAuth();
+            mJson(subIsOnline($a) ? subNotifications($a) : ['notifications' => [], 'unreadCount' => 0]);
 
         case 'POST notifications/read-all':
         case 'POST notifications/:id/read':
-            mAuth();
+            $a = mAuth();
+            if (subIsOnline($a)) subMarkNotificationsRead($a, $route === 'POST notifications/read-all' ? null : $ids[0]);
             mEmpty();
 
         case 'POST devices':
@@ -1079,11 +1151,13 @@ function mobileDispatch(string $route, array $ids): void
 function mobileClaim(string $method, string $route, string $claimId, array $a): never
 {
     if (str_starts_with($claimId, 'r')) {
-        $stmt = db()->prepare('SELECT * FROM remboursements WHERE id = ? AND adherent_id = ?');
-        $stmt->execute([(int)substr($claimId, 1), $a['id']]);
+        $owners = mClaimOwners($a);
+        $in = implode(',', array_fill(0, count($owners), '?'));
+        $stmt = db()->prepare("SELECT * FROM remboursements WHERE id = ? AND adherent_id IN ($in)");
+        $stmt->execute([(int)substr($claimId, 1), ...array_keys($owners)]);
         $remb = $stmt->fetch();
         if (!$remb) mError(404, 'not_found', t('Élément introuvable.', 'Not found.'));
-        if ($route === 'GET claims/:id' || $route === 'POST claims/:id/submit') mJson(mClaim($remb, $a));
+        if ($route === 'GET claims/:id' || $route === 'POST claims/:id/submit') mJson(mClaim($remb, $owners[(int)$remb['adherent_id']] ?? $a));
         if ($route === 'POST claims/:id/documents') {
             $upload = mCompletedUpload((string)(mBody()['uploadId'] ?? ''), (int)$a['id']);
             mAttachToRemboursement($upload, (int)$remb['id']);
@@ -1117,6 +1191,9 @@ function mobileClaim(string $method, string $route, string $claimId, array $a): 
         case 'PATCH claims/:id':
             $in = mBody();
             $fields = array_map('strval', array_filter((array)($in['fields'] ?? []), 'is_scalar'));
+            unset($fields[MOBILE_CLAIM_BENEFICIARY_KEY]);
+            $beneficiary = mDraftBeneficiary($draft, $a);
+            if ((int)$beneficiary['id'] !== (int)$a['id']) $fields[MOBILE_CLAIM_BENEFICIARY_KEY] = (string)$beneficiary['id'];
             db()->prepare('UPDATE mobile_claim_drafts SET `fields` = ?, `lines` = ? WHERE id = ?')
                 ->execute([json_encode($fields, JSON_UNESCAPED_UNICODE), json_encode(array_values((array)($in['lines'] ?? [])), JSON_UNESCAPED_UNICODE), $draft['id']]);
             $stmt = db()->prepare('SELECT * FROM mobile_claim_drafts WHERE id = ?');
@@ -1124,7 +1201,9 @@ function mobileClaim(string $method, string $route, string $claimId, array $a): 
             mJson(mDraftClaim($stmt->fetch(), $a));
 
         case 'POST claims/:id/submit':
+            $beneficiary = mDraftBeneficiary($draft, $a);
             $fields = json_decode($draft['fields'] ?? 'null', true) ?: [];
+            unset($fields[MOBILE_CLAIM_BENEFICIARY_KEY]);
             $lines = json_decode($draft['lines'] ?? 'null', true) ?: [];
             $uploads = json_decode($draft['upload_ids'] ?? 'null', true) ?: [];
             $amount = (int)preg_replace('/\D+/', '', (string)($fields['total'] ?? ''));
@@ -1149,12 +1228,18 @@ function mobileClaim(string $method, string $route, string $claimId, array $a): 
             foreach ($lines as $line) {
                 if (!empty($line['label'])) $details[] = '- ' . $line['label'] . ' x' . ($line['quantity'] ?? '1') . (isset($line['amount']) && $line['amount'] !== '' ? ' = ' . $line['amount'] . ' FCFA' : '');
             }
+            // Online contracts: a claim inside a waiting period is accepted but flagged for staff, on the first line
+            // of the motif shown in the back-office (DESIGN §9).
+            if (subIsOnline($a)) {
+                $flag = subWaitingPeriodFlag((int)$beneficiary['id'], (string)$draft['type_acte'], $date, implode("\n", $details));
+                if ($flag !== null) array_unshift($details, '[DÉLAI D\'ATTENTE] ' . $flag);
+            }
 
             $pdo = db();
             $pdo->beginTransaction();
             $numero = generateNumero('RMB');
             $pdo->prepare("INSERT INTO remboursements (org_id, adherent_id, numero, type_acte, date_soins, montant, motif, statut) VALUES (?, ?, ?, ?, ?, ?, ?, 'soumis')")
-                ->execute([$a['org_id'], $a['id'], $numero, $draft['type_acte'], $date, $amount, mb_substr(implode("\n", $details), 0, 5000)]);
+                ->execute([$a['org_id'], $beneficiary['id'], $numero, $draft['type_acte'], $date, $amount, mb_substr(implode("\n", $details), 0, 5000)]);
             $rembId = (int)$pdo->lastInsertId();
             foreach ($uploads as $uploadId) {
                 mAttachToRemboursement(mCompletedUpload((string)$uploadId, (int)$a['id']), $rembId);
@@ -1164,7 +1249,7 @@ function mobileClaim(string $method, string $route, string $claimId, array $a): 
 
             $stmt = db()->prepare('SELECT * FROM remboursements WHERE id = ?');
             $stmt->execute([$rembId]);
-            mJson(mClaim($stmt->fetch(), $a));
+            mJson(mClaim($stmt->fetch(), $beneficiary));
     }
     mError(404, 'not_found', t('Élément introuvable.', 'Not found.'));
 }

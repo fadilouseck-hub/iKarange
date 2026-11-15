@@ -151,9 +151,16 @@ require basePath('src/views/layout.php');
               </div>
               <div :class="form.type_acte === 'maternite' ? 'col-md-4' : 'col-md-6'">
                 <label class="form-label">Date des soins</label>
-                <input type="date" class="form-control" x-model="form.date_soins">
+                <input type="date" class="form-control" x-model="form.date_soins" @change="lookupBareme()">
               </div>
             </div>
+
+            <!-- Online contract: care inside a waiting period (accepted, staff decide) -->
+            <template x-for="a in (baremeInfo && baremeInfo.alertes) || []" :key="a">
+              <div style="background:#fdecea;border:1px solid #f5c2c0;border-radius:8px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:#b71c1c;">
+                <i class="bx bx-time-five"></i> <span x-text="a"></span>
+              </div>
+            </template>
 
             <!-- Bareme info banner -->
             <template x-if="baremeInfo && baremeInfo.has_bareme && baremeInfo.plafond_acte">
@@ -317,9 +324,10 @@ function pecPage() {
       try {
         let url = '/api/baremes/lookup?adherent_id=' + this.form.adherent_id + '&type_acte=' + this.form.type_acte;
         if (this.form.sous_type_acte) url += '&sous_type_acte=' + this.form.sous_type_acte;
+        if (this.form.date_soins) url += '&date_soins=' + encodeURIComponent(this.form.date_soins);
         const res = await api(url);
         this.baremeInfo = res;
-        if (res.has_bareme) {
+        if (res.has_bareme || res.contrat_en_ligne) {
           this.form.taux_couverture = res.taux_couverture;
           this.calcParts();
         }

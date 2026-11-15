@@ -60,6 +60,9 @@ function normalizeQuery(string $s): string
 function matchNavigation(string $q, string $raw): ?array
 {
     $pages = [
+        'cotation|matrice|tarif.+souscription'            => ['/baremes-cotation', 'Barèmes de cotation', 'bx bx-calculator'],
+        'ajustement|sinistralite annuelle'                => ['/ajustement-annuel', 'Ajustement annuel (S/P)', 'bx bx-line-chart'],
+        'souscription|demande.+adhesion|questionnaire medical' => ['/souscriptions', 'Souscriptions', 'bx bx-file-find'],
         'tableau de bord|dashboard|accueil'               => ['/', 'Tableau de bord', 'bx bx-grid-alt'],
         'tiers payant|tiers-payant'                       => ['/tiers-payant', 'Tiers payant', 'bx bx-heart'],
         'entreprise'                                      => ['/entreprises', 'Entreprises', 'bx bx-buildings'],

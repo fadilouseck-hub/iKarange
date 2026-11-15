@@ -1,0 +1,806 @@
+{
+ "version": "Q-2026-11",
+ "declaration": {
+  "version": "DECL-2026-11",
+  "text": "Je soussigné(e) certifie sincères et véridiques mes déclarations aux questions du présent bulletin d'adhésion et accepte de me soumettre, sur demande de la société d'assurances, à une visite médicale de son médecin-conseil. Toute fausse réponse ou omission au présent questionnaire est soumise aux sanctions prévues par les articles 18 et 19 du code CIMA.",
+  "textEn": "I, the undersigned, certify that my answers to the questions of this membership form are sincere and true, and I agree to undergo, at the request of the insurance company, a medical examination by its medical adviser. Any false answer or omission in this questionnaire is subject to the penalties provided for by articles 18 and 19 of the CIMA code."
+ },
+ "adultAge": 18,
+ "sections": [
+  {
+   "id": "lifestyle",
+   "title": "Mode de vie",
+   "titleEn": "Lifestyle",
+   "questions": [
+    {
+     "id": "profession",
+     "label": "Profession exercée",
+     "labelEn": "Occupation",
+     "kind": "text",
+     "required": true,
+     "minAge": 18
+    },
+    {
+     "id": "tabac",
+     "label": "Fumez-vous ?",
+     "labelEn": "Do you smoke?",
+     "kind": "boolean",
+     "required": true,
+     "minAge": 12
+    },
+    {
+     "id": "alcool",
+     "label": "Consommez-vous de l'alcool ?",
+     "labelEn": "Do you drink alcohol?",
+     "kind": "boolean",
+     "required": true,
+     "minAge": 12
+    }
+   ]
+  },
+  {
+   "id": "biometrics",
+   "title": "Paramètres biologiques",
+   "titleEn": "Biological parameters",
+   "questions": [
+    {
+     "id": "heightCm",
+     "label": "Taille",
+     "labelEn": "Height",
+     "kind": "number",
+     "unit": "cm",
+     "min": 30,
+     "max": 250,
+     "required": true
+    },
+    {
+     "id": "weightKg",
+     "label": "Poids",
+     "labelEn": "Weight",
+     "kind": "number",
+     "unit": "kg",
+     "min": 1,
+     "max": 300,
+     "required": true
+    },
+    {
+     "id": "bloodPressure",
+     "label": "Tension artérielle",
+     "labelEn": "Blood pressure",
+     "kind": "blood_pressure",
+     "required": false,
+     "minAge": 18,
+     "help": "Exemple : 12/8 ou 120/80",
+     "helpEn": "Example: 12/8 or 120/80"
+    },
+    {
+     "id": "bloodGroup",
+     "label": "Groupe sanguin",
+     "labelEn": "Blood group",
+     "kind": "choice",
+     "required": false,
+     "options": [
+      {
+       "code": "A+",
+       "label": "A+"
+      },
+      {
+       "code": "A-",
+       "label": "A-"
+      },
+      {
+       "code": "B+",
+       "label": "B+"
+      },
+      {
+       "code": "B-",
+       "label": "B-"
+      },
+      {
+       "code": "AB+",
+       "label": "AB+"
+      },
+      {
+       "code": "AB-",
+       "label": "AB-"
+      },
+      {
+       "code": "O+",
+       "label": "O+"
+      },
+      {
+       "code": "O-",
+       "label": "O-"
+      },
+      {
+       "code": "unknown",
+       "label": "Je ne sais pas",
+       "labelEn": "I don't know"
+      }
+     ]
+    },
+    {
+     "id": "electrophoresis",
+     "label": "Électrophorèse de l'hémoglobine",
+     "labelEn": "Haemoglobin electrophoresis",
+     "kind": "choice",
+     "required": false,
+     "options": [
+      {
+       "code": "AA",
+       "label": "AA"
+      },
+      {
+       "code": "AS",
+       "label": "AS"
+      },
+      {
+       "code": "AC",
+       "label": "AC"
+      },
+      {
+       "code": "SS",
+       "label": "SS"
+      },
+      {
+       "code": "SC",
+       "label": "SC"
+      },
+      {
+       "code": "unknown",
+       "label": "Je ne sais pas",
+       "labelEn": "I don't know"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "history",
+   "title": "Antécédents",
+   "titleEn": "Medical history",
+   "questions": [
+    {
+     "id": "hospitalisation",
+     "label": "Avez-vous déjà été hospitalisé(e) ?",
+     "labelEn": "Have you ever been hospitalised?",
+     "kind": "boolean",
+     "required": true,
+     "detailLabel": "Pourquoi et à quelle date ?",
+     "detailLabelEn": "Why and when?"
+    },
+    {
+     "id": "operation",
+     "label": "Avez-vous déjà subi une opération chirurgicale ?",
+     "labelEn": "Have you ever had surgery?",
+     "kind": "boolean",
+     "required": true,
+     "detailLabel": "Pourquoi et à quelle date ?",
+     "detailLabelEn": "Why and when?"
+    }
+   ]
+  },
+  {
+   "id": "diseases",
+   "title": "Maladies",
+   "titleEn": "Diseases",
+   "questions": [
+    {
+     "id": "coeur",
+     "label": "Cœur",
+     "labelEn": "Heart",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "hypotension",
+       "label": "Hypotension",
+       "labelEn": "Low blood pressure"
+      },
+      {
+       "id": "hypertension",
+       "label": "Hypertension artérielle",
+       "labelEn": "High blood pressure"
+      },
+      {
+       "id": "palpitations",
+       "label": "Palpitations",
+       "labelEn": "Palpitations"
+      },
+      {
+       "id": "essoufflement",
+       "label": "Essoufflement",
+       "labelEn": "Shortness of breath"
+      },
+      {
+       "id": "oedemes",
+       "label": "Œdèmes des membres inférieurs",
+       "labelEn": "Swelling of the legs"
+      },
+      {
+       "id": "coeur_autres",
+       "label": "Autre maladie du cœur",
+       "labelEn": "Other heart disease"
+      }
+     ]
+    },
+    {
+     "id": "poumons",
+     "label": "Poumons",
+     "labelEn": "Lungs",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "asthme",
+       "label": "Asthme",
+       "labelEn": "Asthma"
+      },
+      {
+       "id": "bronchite",
+       "label": "Bronchite chronique",
+       "labelEn": "Chronic bronchitis"
+      },
+      {
+       "id": "pneumonie",
+       "label": "Pneumonie",
+       "labelEn": "Pneumonia"
+      },
+      {
+       "id": "tuberculose",
+       "label": "Tuberculose",
+       "labelEn": "Tuberculosis"
+      },
+      {
+       "id": "pleuresie",
+       "label": "Pleurésie",
+       "labelEn": "Pleurisy"
+      },
+      {
+       "id": "poumons_autres",
+       "label": "Autre maladie des poumons",
+       "labelEn": "Other lung disease"
+      }
+     ]
+    },
+    {
+     "id": "orl",
+     "label": "ORL",
+     "labelEn": "Ear, nose and throat",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "sinusite",
+       "label": "Sinusite chronique",
+       "labelEn": "Chronic sinusitis"
+      },
+      {
+       "id": "otite",
+       "label": "Otite chronique",
+       "labelEn": "Chronic ear infection"
+      },
+      {
+       "id": "surdite",
+       "label": "Surdité",
+       "labelEn": "Deafness"
+      },
+      {
+       "id": "begaiement",
+       "label": "Bégaiement",
+       "labelEn": "Stammering"
+      },
+      {
+       "id": "orl_autres",
+       "label": "Autre affection ORL",
+       "labelEn": "Other ear, nose or throat condition"
+      }
+     ]
+    },
+    {
+     "id": "yeux",
+     "label": "Yeux",
+     "labelEn": "Eyes",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "strabisme",
+       "label": "Strabisme",
+       "labelEn": "Squint"
+      },
+      {
+       "id": "glaucome",
+       "label": "Glaucome",
+       "labelEn": "Glaucoma"
+      },
+      {
+       "id": "cataracte",
+       "label": "Cataracte",
+       "labelEn": "Cataract"
+      },
+      {
+       "id": "astigmatisme",
+       "label": "Astigmatisme",
+       "labelEn": "Astigmatism"
+      },
+      {
+       "id": "myopie",
+       "label": "Myopie",
+       "labelEn": "Short-sightedness"
+      },
+      {
+       "id": "presbytie",
+       "label": "Presbytie",
+       "labelEn": "Presbyopia"
+      },
+      {
+       "id": "yeux_autres",
+       "label": "Autre affection des yeux",
+       "labelEn": "Other eye condition"
+      }
+     ]
+    },
+    {
+     "id": "reins",
+     "label": "Reins et organes génitaux",
+     "labelEn": "Kidneys and genital organs",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "insuffisance_renale",
+       "label": "Insuffisance rénale chronique",
+       "labelEn": "Chronic kidney failure"
+      },
+      {
+       "id": "calculs",
+       "label": "Calculs",
+       "labelEn": "Stones"
+      },
+      {
+       "id": "colique_nephretique",
+       "label": "Colique néphrétique",
+       "labelEn": "Renal colic"
+      },
+      {
+       "id": "infections_urinaires",
+       "label": "Infections urinaires à répétition, bilharziose",
+       "labelEn": "Recurrent urinary infections, bilharzia"
+      },
+      {
+       "id": "prostate",
+       "label": "Tumeur de la prostate",
+       "labelEn": "Prostate tumour"
+      },
+      {
+       "id": "sterilite",
+       "label": "Stérilité",
+       "labelEn": "Infertility"
+      },
+      {
+       "id": "ist",
+       "label": "Infections sexuellement transmissibles",
+       "labelEn": "Sexually transmitted infections"
+      },
+      {
+       "id": "hydrocele",
+       "label": "Hydrocèle vaginale",
+       "labelEn": "Hydrocele"
+      },
+      {
+       "id": "reins_autres",
+       "label": "Autre affection rénale ou génitale",
+       "labelEn": "Other kidney or genital condition"
+      }
+     ]
+    },
+    {
+     "id": "gynecologie",
+     "label": "Gynécologie",
+     "labelEn": "Gynaecology",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "fibrome",
+       "label": "Fibrome",
+       "labelEn": "Fibroid"
+      },
+      {
+       "id": "kyste_ovaire",
+       "label": "Kyste de l'ovaire",
+       "labelEn": "Ovarian cyst"
+      },
+      {
+       "id": "salpingite",
+       "label": "Salpingite",
+       "labelEn": "Salpingitis"
+      },
+      {
+       "id": "endometriose",
+       "label": "Endométriose",
+       "labelEn": "Endometriosis"
+      },
+      {
+       "id": "cancer_sein",
+       "label": "Cancer du sein",
+       "labelEn": "Breast cancer"
+      },
+      {
+       "id": "cancer_col",
+       "label": "Cancer du col de l'utérus",
+       "labelEn": "Cervical cancer"
+      },
+      {
+       "id": "fausses_couches",
+       "label": "Fausses couches",
+       "labelEn": "Miscarriages"
+      },
+      {
+       "id": "gyneco_autres",
+       "label": "Autre affection gynécologique",
+       "labelEn": "Other gynaecological condition"
+      }
+     ],
+     "sex": "F",
+     "minAge": 12
+    },
+    {
+     "id": "grossesse",
+     "label": "Avez-vous connaissance d'un état de grossesse ?",
+     "labelEn": "Are you aware of being pregnant?",
+     "kind": "boolean",
+     "required": true,
+     "sex": "F",
+     "minAge": 12,
+     "detailLabel": "Combien de mois ?",
+     "detailLabelEn": "How many months?"
+    },
+    {
+     "id": "metabolique",
+     "label": "Maladies métaboliques",
+     "labelEn": "Metabolic diseases",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "diabete",
+       "label": "Diabète",
+       "labelEn": "Diabetes"
+      },
+      {
+       "id": "goitre",
+       "label": "Goitre",
+       "labelEn": "Goitre"
+      },
+      {
+       "id": "metabolique_autres",
+       "label": "Autre maladie métabolique",
+       "labelEn": "Other metabolic disease"
+      }
+     ]
+    },
+    {
+     "id": "peau",
+     "label": "Peau",
+     "labelEn": "Skin",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "eczema",
+       "label": "Eczéma",
+       "labelEn": "Eczema"
+      },
+      {
+       "id": "lepre",
+       "label": "Lèpre",
+       "labelEn": "Leprosy"
+      },
+      {
+       "id": "herpes",
+       "label": "Herpès",
+       "labelEn": "Herpes"
+      },
+      {
+       "id": "acne",
+       "label": "Acné simple",
+       "labelEn": "Acne"
+      },
+      {
+       "id": "dermatite",
+       "label": "Dermatite",
+       "labelEn": "Dermatitis"
+      },
+      {
+       "id": "peau_autres",
+       "label": "Autre affection de la peau",
+       "labelEn": "Other skin condition"
+      }
+     ]
+    },
+    {
+     "id": "sang",
+     "label": "Sang",
+     "labelEn": "Blood",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "cancer_sang",
+       "label": "Cancer du sang",
+       "labelEn": "Blood cancer"
+      },
+      {
+       "id": "anemie",
+       "label": "Anémie chronique",
+       "labelEn": "Chronic anaemia"
+      },
+      {
+       "id": "drepanocytose",
+       "label": "Drépanocytose",
+       "labelEn": "Sickle-cell disease"
+      },
+      {
+       "id": "sang_autres",
+       "label": "Autre maladie du sang",
+       "labelEn": "Other blood disease"
+      }
+     ]
+    },
+    {
+     "id": "os",
+     "label": "Os et articulations",
+     "labelEn": "Bones and joints",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "rhumatisme",
+       "label": "Rhumatisme",
+       "labelEn": "Rheumatism"
+      },
+      {
+       "id": "goutte",
+       "label": "Goutte",
+       "labelEn": "Gout"
+      },
+      {
+       "id": "arthrose",
+       "label": "Arthrose",
+       "labelEn": "Osteoarthritis"
+      },
+      {
+       "id": "arthrite",
+       "label": "Arthrite",
+       "labelEn": "Arthritis"
+      },
+      {
+       "id": "hernie_discale",
+       "label": "Hernie discale",
+       "labelEn": "Slipped disc"
+      },
+      {
+       "id": "os_autres",
+       "label": "Autre affection des os ou articulations",
+       "labelEn": "Other bone or joint condition"
+      }
+     ]
+    },
+    {
+     "id": "nerveux",
+     "label": "Système nerveux",
+     "labelEn": "Nervous system",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "avc",
+       "label": "AVC",
+       "labelEn": "Stroke"
+      },
+      {
+       "id": "epilepsie",
+       "label": "Épilepsie",
+       "labelEn": "Epilepsy"
+      },
+      {
+       "id": "trauma_cranien",
+       "label": "Traumatisme crânien",
+       "labelEn": "Head injury"
+      },
+      {
+       "id": "tumeur_cerebrale",
+       "label": "Tumeur cérébrale",
+       "labelEn": "Brain tumour"
+      },
+      {
+       "id": "nerveux_autres",
+       "label": "Autre affection du système nerveux",
+       "labelEn": "Other nervous system condition"
+      }
+     ]
+    },
+    {
+     "id": "malformations",
+     "label": "Malformations congénitales",
+     "labelEn": "Congenital malformations",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "malformation",
+       "label": "Malformation congénitale",
+       "labelEn": "Congenital malformation"
+      }
+     ]
+    },
+    {
+     "id": "cancers",
+     "label": "Autres cancers – SIDA",
+     "labelEn": "Other cancers – AIDS",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "cancer_autre",
+       "label": "Autre cancer",
+       "labelEn": "Other cancer"
+      },
+      {
+       "id": "sida",
+       "label": "SIDA",
+       "labelEn": "AIDS"
+      }
+     ]
+    },
+    {
+     "id": "autres",
+     "label": "Autres maladies",
+     "labelEn": "Other diseases",
+     "kind": "pathologies",
+     "required": true,
+     "detailLabel": "Précisez (dates)",
+     "detailLabelEn": "Give details (dates)",
+     "items": [
+      {
+       "id": "maladie_non_listee",
+       "label": "Autre maladie ou affection non inscrite",
+       "labelEn": "Other disease or condition not listed"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "vaccines",
+   "title": "Vaccinations",
+   "questions": [
+    {
+     "id": "vaccins",
+     "label": "Vaccins effectués",
+     "labelEn": "Vaccinations received",
+     "kind": "text",
+     "required": false,
+     "help": "Joignez la copie du carnet de vaccination dans les documents.",
+     "helpEn": "Attach a copy of the vaccination booklet in the documents."
+    }
+   ]
+  }
+ ],
+ "general": [
+  {
+   "id": "otherInsurance",
+   "label": "Avez-vous un contrat d'assurance maladie en cours de validité ?",
+   "labelEn": "Do you have a health insurance contract currently in force?",
+   "kind": "boolean",
+   "required": true,
+   "detailLabel": "Compagnie, date de début et date d'échéance",
+   "detailLabelEn": "Company, start date and end date"
+  },
+  {
+   "id": "formerInsured",
+   "label": "Êtes-vous un ancien assuré de la compagnie ?",
+   "labelEn": "Have you been insured by the company before?",
+   "kind": "boolean",
+   "required": true
+  },
+  {
+   "id": "familyDoctor",
+   "label": "Disposez-vous d'un médecin de famille ?",
+   "labelEn": "Do you have a family doctor?",
+   "kind": "boolean",
+   "required": true,
+   "detailLabel": "Nom et cabinet d'exercice",
+   "detailLabelEn": "Name and practice"
+  }
+ ],
+ "documents": [
+  {
+   "kind": "photo",
+   "label": "Photo",
+   "labelEn": "Photo",
+   "appliesTo": "all",
+   "required": true
+  },
+  {
+   "kind": "identity",
+   "label": "Copie de la pièce d'identité",
+   "labelEn": "Copy of the identity document",
+   "appliesTo": "adult",
+   "required": true
+  },
+  {
+   "kind": "birth_certificate",
+   "label": "Extrait de naissance ou CNI",
+   "labelEn": "Birth certificate or national ID card",
+   "appliesTo": "minor",
+   "required": true
+  },
+  {
+   "kind": "vaccination",
+   "label": "Carnet de vaccination",
+   "labelEn": "Vaccination booklet",
+   "appliesTo": "all",
+   "required": false
+  }
+ ],
+ "rules": {
+  "maxSubscriptionAge": 60,
+  "maxRenewalAge": 70,
+  "ageSurcharge": {
+   "fromAge": 56,
+   "toAge": 70,
+   "rate": 25
+  },
+  "waitingPeriods": [
+   {
+    "code": "optique",
+    "label": "Lunetterie",
+    "months": 6
+   },
+   {
+    "code": "maternite",
+    "label": "Maternité",
+    "months": 10
+   },
+   {
+    "code": "prothese",
+    "label": "Prothèses",
+    "months": 10
+   },
+   {
+    "code": "chronique",
+    "label": "Maladies chroniques",
+    "months": 12
+   }
+  ]
+ }
+}

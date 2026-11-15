@@ -4,8 +4,12 @@
 #   dev/deploy-mobile-api.sh user@host [remote_site_root]
 #
 # Run it yourself: SSH asks for the password/key here, in your terminal. Nothing secret is stored or printed.
-# It uploads the API files, migrations and the apps' public legal pages, runs the additive installer (new tables,
-# router hooks, MOBILE_SECRET), and smoke-tests the API and the pages.
+# It uploads the API files, the online-subscription core (src/core/Subscription, mailer, PDF writer, encrypted
+# storage, public config), migrations and the apps' public pages (legal pages, payment link), runs the additive
+# installer (new tables, seeding, router hooks, MOBILE_SECRET), and smoke-tests the API and the pages.
+#
+# The insurer's underwriting matrix (config/subscription/matrix.local.json) is CONFIDENTIAL and never committed:
+# it is not uploaded by this script. Upload it yourself, then import it on the server (see the reminder at the end).
 set -euo pipefail
 
 TARGET="${1:?usage: dev/deploy-mobile-api.sh user@host [remote_site_root]}"
@@ -24,18 +28,28 @@ echo "→ Checking $TARGET:$REMOTE_DIR"
   || { echo "✗ $REMOTE_DIR does not look like the I'KARANGE site root (pass it as the 2nd argument)"; exit 1; }
 
 echo "→ Backing up files that will change"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-mobile-api-$STAMP.tgz src/router.php \$(test -d src/api/mobile && echo src/api/mobile)"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-mobile-api-$STAMP.tgz src/router.php \$(for p in src/api/mobile src/core src/pages/public config/subscription database/install_mobile_api.php src/api/applications-mobiles/souscriptions.php; do test -e \$p && echo \$p; done)"
 
 echo "→ Uploading"
-"${SSH[@]}" "$TARGET" "mkdir -p '$REMOTE_DIR/src/api/mobile' '$REMOTE_DIR/src/pages/public'"
+"${SSH[@]}" "$TARGET" "mkdir -p '$REMOTE_DIR/src/api/mobile' '$REMOTE_DIR/src/pages/public' '$REMOTE_DIR/src/core/Subscription' '$REMOTE_DIR/src/api/applications-mobiles' '$REMOTE_DIR/config/subscription' && mkdir -p -m 750 '$REMOTE_DIR/storage/mail' '$REMOTE_DIR/storage/subscriptions'"
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/mobile/index.php" "$LOCAL/src/api/mobile/assistant.php" "$LOCAL/src/api/mobile/subscription.php" "$TARGET:$REMOTE_DIR/src/api/mobile/"
-scp -o ControlPath="$CONTROL" -q "$LOCAL/database/008_mobile_api.sql" "$LOCAL/database/009_feedback_assistant.sql" "$LOCAL/database/010_online_subscription.sql" "$LOCAL/database/install_mobile_api.php" "$LOCAL/database/create_subscription_tester.php" "$LOCAL/database/process_deletion_request.php" "$TARGET:$REMOTE_DIR/database/"
-scp -o ControlPath="$CONTROL" -q "$LOCAL/src/pages/public/legal.php" "$LOCAL/src/pages/public/privacy.php" "$LOCAL/src/pages/public/account-deletion.php" "$TARGET:$REMOTE_DIR/src/pages/public/"
+scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Mailer.php" "$LOCAL/src/core/Pdf.php" "$LOCAL/src/core/SecureFiles.php" "$LOCAL/src/core/AccountDeletion.php" "$TARGET:$REMOTE_DIR/src/core/"
+scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Subscription/autoload.php" "$LOCAL/src/core/Subscription/Support.php" "$LOCAL/src/core/Subscription/Settings.php" \
+  "$LOCAL/src/core/Subscription/Catalog.php" "$LOCAL/src/core/Subscription/Matrix.php" "$LOCAL/src/core/Subscription/Questionnaire.php" \
+  "$LOCAL/src/core/Subscription/Engine.php" "$LOCAL/src/core/Subscription/Notifier.php" "$LOCAL/src/core/Subscription/Documents.php" \
+  "$LOCAL/src/core/Subscription/AiReview.php" "$LOCAL/src/core/Subscription/Adjustment.php" "$LOCAL/src/core/Subscription/Setup.php" \
+  "$LOCAL/src/core/Subscription/Applications.php" "$LOCAL/src/core/Subscription/Coverage.php" "$TARGET:$REMOTE_DIR/src/core/Subscription/"
+# Public config only: the confidential matrix.local.json is never uploaded by this script.
+scp -o ControlPath="$CONTROL" -q "$LOCAL/config/subscription/defaults.php" "$LOCAL/config/subscription/questionnaire.json" "$LOCAL/config/subscription/formulas.provisional.json" "$TARGET:$REMOTE_DIR/config/subscription/"
+scp -o ControlPath="$CONTROL" -q "$LOCAL/database/008_mobile_api.sql" "$LOCAL/database/009_feedback_assistant.sql" "$LOCAL/database/010_online_subscription.sql" "$LOCAL/database/011_subscription_underwriting.sql" "$LOCAL/database/install_mobile_api.php" "$LOCAL/database/import_subscription_matrix.php" "$LOCAL/database/create_subscription_tester.php" "$LOCAL/database/process_deletion_request.php" "$TARGET:$REMOTE_DIR/database/"
+scp -o ControlPath="$CONTROL" -q "$LOCAL/src/pages/public/legal.php" "$LOCAL/src/pages/public/privacy.php" "$LOCAL/src/pages/public/account-deletion.php" "$LOCAL/src/pages/public/payment-link.php" "$TARGET:$REMOTE_DIR/src/pages/public/"
+# Back-office list of app contracts: reads the formula from the new contract snapshot (subscription.php no longer has the test catalogue).
+scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/applications-mobiles/souscriptions.php" "$TARGET:$REMOTE_DIR/src/api/applications-mobiles/"
 # Operator legal details: uploaded only if the server has none yet (the owner fills it on the server or here).
 "${SSH[@]}" "$TARGET" "test -f '$REMOTE_DIR/config/public_legal.php'" || scp -o ControlPath="$CONTROL" -q "$LOCAL/config/public_legal.php" "$TARGET:$REMOTE_DIR/config/"
 
-echo "→ Installing (tables, router hook, secret)"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && php -l src/api/mobile/index.php && php -l src/api/mobile/assistant.php && php -l src/api/mobile/subscription.php && php -l src/pages/public/privacy.php && php -l src/pages/public/account-deletion.php && php database/install_mobile_api.php && php -l src/router.php"
+echo "→ Installing (tables, seeding, router hooks, secret)"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in src/api/mobile/index.php src/api/mobile/assistant.php src/api/mobile/subscription.php src/pages/public/privacy.php src/pages/public/account-deletion.php src/pages/public/payment-link.php src/core/Mailer.php src/core/Pdf.php src/core/SecureFiles.php src/core/AccountDeletion.php src/core/Subscription/*.php config/subscription/defaults.php database/install_mobile_api.php database/import_subscription_matrix.php src/api/applications-mobiles/souscriptions.php; do php -l \$f >/dev/null || { echo \"✗ \$f\"; exit 1; }; done && php database/install_mobile_api.php && php -l src/router.php"
 
 echo "→ Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/api/mobile/v1/me")
@@ -46,6 +60,13 @@ if [ "$code" = "401" ] && echo "$body" | grep -q '"unauthorized"'; then
   for page in confidentialite suppression-compte; do
     echo "  GET /assurplus/$page → $(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/assurplus/$page")"
   done
+  echo "  GET /api/mobile/v1/products → $(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/api/mobile/v1/products")"
+  echo ""
+  echo "Reminder — underwriting matrix (confidential, never committed, not uploaded by this script):"
+  echo "  scp legacy/ikarange/config/subscription/matrix.local.json $TARGET:$REMOTE_DIR/config/subscription/"
+  echo "  ssh $TARGET \"cd '$REMOTE_DIR' && php database/import_subscription_matrix.php config/subscription/matrix.local.json\""
+  echo "  Until it is imported, every application goes to staff review (\"Tarification par l'assureur\")."
+  echo "E-mails: set MAIL_TRANSPORT=mail, MAIL_FROM, MAIL_FROM_NAME and APP_URL in the server .env (default transport: log)."
 else
   echo "✗ Unexpected answer. Restore with: tar xzf backups/pre-mobile-api-$STAMP.tgz (in $REMOTE_DIR)"
   exit 1

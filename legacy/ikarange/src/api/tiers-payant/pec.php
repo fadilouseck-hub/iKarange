@@ -50,6 +50,17 @@ if (!$adherent) {
 $bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
 $taux_couverture = $bareme ? (float)$bareme['taux_couverture'] : 70;
 
+// Online-subscription contracts (docs/subscription/DESIGN.md §9): the formula's coverage rate, and care inside a
+// waiting period is accepted but flagged for staff in the observations. Company-plan members: nothing changes.
+require_once basePath('src/core/Subscription/autoload.php');
+$observations = 'Cree via portail prestataire par ' . ($presta['nom_complet'] ?? $presta['login']);
+$online = SubscriptionCoverage::forMember(db(), $adherent_id);
+if ($online) {
+    if (!$bareme) $taux_couverture = (float)$online['coverageRate'];
+    $flag = SubscriptionCoverage::waitingPeriodFlag($online, $type_acte, $date_soins, $motif . ' ' . $sous_type_acte);
+    if ($flag !== null) $observations = "[DÉLAI D'ATTENTE] " . $flag . "\n" . $observations;
+}
+
 // Check remaining plafond
 $year = date('Y');
 $stmt = db()->prepare('
@@ -106,7 +117,7 @@ $stmt->execute([
     $oid, $numero, $adherent_id, $presta['prestataire_id'],
     $type_acte, $sous_type_acte ?: null, $date_soins, $montant_total, $taux_couverture,
     $part_ipm, $part_adherent, $motif,
-    'Cree via portail prestataire par ' . ($presta['nom_complet'] ?? $presta['login'])
+    $observations
 ]);
 
 jsonResponse([

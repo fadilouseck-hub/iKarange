@@ -24,7 +24,7 @@ require basePath('src/views/layout.php');
       <div class="stat-card" style="cursor:pointer;" @click="tab = 'souscriptions'">
         <div class="stat-label">Contrats souscrits en ligne</div>
         <div class="stat-value" x-text="policies.filter(p => p.status === 'active').length"></div>
-        <div class="stat-sub"><span x-text="policies.length"></span> contrat(s) cr&eacute;&eacute;(s) &middot; mode test</div>
+        <div class="stat-sub"><span x-text="policies.length"></span> contrat(s) cr&eacute;&eacute;(s)</div>
         <div class="stat-icon" style="background:#e8f5e9;color:#2e7d32;"><i class="bx bx-cart"></i></div>
       </div>
     </div>
@@ -104,11 +104,18 @@ require basePath('src/views/layout.php');
 
   <!-- Online subscriptions -->
   <div x-show="tab === 'souscriptions'">
-    <div class="ik-card mb-3" style="background:#fff8e1;border-color:#ffe082;font-size:0.85rem;">
-      <i class="bx bx-info-circle"></i>
-      <strong>Mode test.</strong> Les formules, tarifs et paiements de la souscription en ligne sont fictifs : aucun
-      prestataire de paiement n'est appel&eacute; et aucun argent n'est encaiss&eacute;.
-      <span x-text="onlineMembers"></span> adh&eacute;rent(s) ont acc&egrave;s &agrave; ce parcours.
+    <div class="ik-card mb-3" style="background:#e3f2fd;border-color:#bbdefb;font-size:0.85rem;display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;">
+      <div style="flex:1;min-width:260px;">
+        <i class="bx bx-info-circle"></i>
+        Les demandes de souscription (questionnaire m&eacute;dical, d&eacute;cision, lien de paiement, paiement re&ccedil;u) se traitent
+        dans la page <strong>Souscriptions</strong>. Ci-dessous : les contrats cr&eacute;&eacute;s et leurs paiements.
+        <span x-text="onlineMembers"></span> compte(s) de souscription en ligne.
+        <div class="row-sub" style="margin-top:0.25rem;">Paiement en ligne (Wave, Orange Money, carte) : page de test tant qu'aucun
+          prestataire de paiement n'est connect&eacute;. Les paiements re&ccedil;us autrement s'enregistrent dans la demande.</div>
+      </div>
+      <?php if (hasPermission('souscriptions')): ?>
+      <a class="btn btn-sm btn-primary" href="/souscriptions"><i class="bx bx-file-find"></i> Ouvrir les souscriptions</a>
+      <?php endif; ?>
     </div>
     <div class="ik-card" style="padding:0;overflow-x:auto;">
       <template x-if="!loading && policies.length === 0">
@@ -205,11 +212,12 @@ require basePath('src/views/layout.php');
                 <template x-for="(count, table) in preview.tables" :key="table">
                   <li x-show="count > 0"><span x-text="tableLabels[table] || table"></span> : <strong x-text="count"></strong></li>
                 </template>
-                <li x-show="preview.files > 0">Fichiers (dossier m&eacute;dical, envois) : <strong x-text="preview.files"></strong></li>
+                <li x-show="preview.files > 0">Fichiers (dossier m&eacute;dical, envois, pi&egrave;ces des demandes) : <strong x-text="preview.files"></strong></li>
                 <li>Acc&egrave;s &agrave; l'application et au portail : <strong>mot de passe effac&eacute;</strong></li>
               </ul>
               <h6 style="font-weight:600;">Sera conserv&eacute; (dur&eacute;e l&eacute;gale)</h6>
-              <p class="row-sub">Identit&eacute; de l'adh&eacute;rent, contrat, sinistres et remboursements, paiements, prises en charge.</p>
+              <p class="row-sub" x-show="!preview.anonymise">Identit&eacute; de l'adh&eacute;rent, contrat (demande accept&eacute;e, factures, conditions particuli&egrave;res), sinistres et remboursements, paiements, prises en charge.</p>
+              <p class="row-sub" x-show="preview.anonymise">Rien &agrave; conserver : demandeur sans contrat ni sinistre. Son identit&eacute; est anonymis&eacute;e et son adresse e-mail pourra servir &agrave; un nouveau compte.</p>
               <div style="background:#fce4ec;border-radius:8px;padding:0.6rem 0.8rem;color:#c62828;">
                 <i class="bx bx-error"></i> Cette suppression est d&eacute;finitive.
               </div>
@@ -254,6 +262,11 @@ function mobileAppsPage() {
       mobile_preferences: 'Préférences', mobile_claim_drafts: 'Brouillons de sinistre', mobile_feedback: 'Avis envoyés',
       mobile_assistant_usage: "Utilisation de l'assistant", mobile_quotes: 'Devis', mobile_uploads: 'Envois inachevés',
       mobile_vault_documents: 'Documents du dossier médical',
+      sub_applications: 'Demandes de souscription sans contrat (brouillon, annulée, refusée)',
+      sub_application_documents: 'Pièces jointes de ces demandes', sub_notifications: 'Notifications',
+      sub_mail_log: 'Journal des e-mails envoyés',
+      adherents: 'Identité du demandeur sans contrat (nom, date de naissance, téléphone, identifiant) : anonymisée',
+      adherent_contacts: 'E-mail et adresse du demandeur', mobile_online_subscribers: 'Inscription à la souscription en ligne',
     },
 
     async loadAll() {
@@ -327,7 +340,7 @@ function mobileAppsPage() {
       return isNaN(date) ? d : date.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
     },
     platformLabel(p) { return { ios: 'iOS', android: 'Android' }[p] || p || ''; },
-    methodLabel(m) { return { wave: 'Wave', orange_money: 'Orange Money', card: 'Carte' }[m] || m; },
+    methodLabel(m) { return { wave: 'Wave', orange_money: 'Orange Money', card: 'Carte', cash: 'Espèces', transfer: 'Virement', cheque: 'Chèque' }[m] || m; },
     policyLabel(s) { return { pending_payment: 'Paiement attendu', active: 'Actif', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
     policyBadge(s) { return { active: 'badge-active', cancelled: 'badge-rejetee', expired: 'badge-inactif' }[s] || 'badge-en_attente'; },
     paymentLabel(s) { return { pending: 'En attente', succeeded: 'Payé', failed: 'Échoué', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },

@@ -30,3 +30,8 @@ AI-Collaboration/
 # Claude Code agent worktrees
 .claude/worktrees/
 dev/.local-credentials
+
+# Insurer underwriting matrix (confidential: rates, levels, exclusions)
+legacy/ikarange/config/subscription/*.local.json
+legacy/ikarange/storage/mail/
+legacy/ikarange/storage/subscriptions/

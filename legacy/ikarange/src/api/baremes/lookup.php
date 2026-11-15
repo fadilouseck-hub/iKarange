@@ -13,12 +13,37 @@ $adherent_id    = (int)($_GET['adherent_id'] ?? 0);
 $type_acte      = trim($_GET['type_acte'] ?? '');
 $sous_type_acte = trim($_GET['sous_type_acte'] ?? '');
 $date_soins     = trim($_GET['date_soins'] ?? date('Y-m-d'));
+if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date_soins)) $date_soins = date('Y-m-d');
 
 if (!$adherent_id || !$type_acte) {
     jsonResponse(['error' => 'adherent_id et type_acte requis'], 400);
 }
 
 $bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
+
+// Online-subscription contract (docs/subscription/DESIGN.md §9): the formula's coverage rate when the company has no
+// barème, and a flag when this care falls inside a waiting period (accepted, but staff decide). Others: unchanged.
+require_once basePath('src/core/Subscription/autoload.php');
+$online = SubscriptionCoverage::forMember(db(), $adherent_id);
+$alertes = [];
+if ($online) {
+    $flag = SubscriptionCoverage::waitingPeriodFlag($online, $type_acte, $date_soins ?: date('Y-m-d'), $sous_type_acte);
+    if ($flag !== null) $alertes[] = $flag;
+}
+
+if (!$bareme && $online) {
+    jsonResponse([
+        'has_bareme'         => false,
+        'contrat_en_ligne'   => true,
+        'taux_couverture'    => (float)$online['coverageRate'],
+        'plafond_acte'       => null,
+        'periode_plafond'    => null,
+        'plafond_par'        => null,
+        'consomme_plafond'   => 0,
+        'disponible_plafond' => null,
+        'alertes'            => $alertes,
+    ]);
+}
 
 if (!$bareme) {
     // Fallback: get enterprise taux_prise_en_charge
@@ -67,4 +92,5 @@ jsonResponse([
     'libelle'            => $bareme['libelle'],
     'consomme_plafond'   => $consomme,
     'disponible_plafond' => $disponible,
+    'alertes'            => $alertes,
 ]);

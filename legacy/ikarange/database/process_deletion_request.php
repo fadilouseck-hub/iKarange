@@ -7,7 +7,8 @@
  *  - deletes app-only data: sessions and QR tokens, devices and preferences, claim drafts, unfinished uploads
  *    (files too), medical-records documents (encrypted files too), feedback messages, assistant usage, quotes;
  *  - removes app access: the member's password is cleared (app and web portal sign-in stop working);
- *  - keeps the insurance records the insurer must retain (member identity, contract, claims, payments,
+ *  - online applicant without any contract or claim: anonymises the identity and deletes the e-mail / address;
+ *  - otherwise keeps the insurance records the insurer must retain (member identity, contract, claims, payments,
  *    approvals) — they follow the legal retention period, outside this script;
  *  - marks the request "processed".
  *
@@ -81,7 +82,12 @@ echo "Request #$id — member $member\n";
 foreach ($preview['tables'] as $table => $n) printf("  %-24s %d row(s)\n", $table, $n);
 printf("  %-24s %d file(s)\n", 'files', $preview['files']);
 echo "  app access               password cleared\n";
-echo "  kept                     member identity, contract, claims, payments, approvals (legal retention)\n";
+if (!empty($preview['anonymise'])) {
+    echo "  identity                 anonymised (online applicant without contract or claim: names, birth date, phone, login; e-mail and address deleted)\n";
+    echo "  kept                     nothing to retain\n";
+} else {
+    echo "  kept                     member identity, contract (approved application, invoices, contract PDFs), claims, payments, approvals (legal retention)\n";
+}
 
 if (!isset($options['confirm'])) {
     exit("\nDry run. Re-run with --confirm to delete.\n");

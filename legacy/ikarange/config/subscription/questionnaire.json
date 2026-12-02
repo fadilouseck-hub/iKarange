@@ -707,10 +707,11 @@
      "id": "vaccins",
      "label": "Vaccins effectués",
      "labelEn": "Vaccinations received",
-     "kind": "text",
+     "kind": "document",
+     "documentKind": "vaccination",
      "required": false,
-     "help": "Joignez la copie du carnet de vaccination dans les documents.",
-     "helpEn": "Attach a copy of the vaccination booklet in the documents."
+     "help": "Joignez une photo ou un PDF du carnet de vaccination.",
+     "helpEn": "Attach a photo or PDF of the vaccination booklet."
     }
    ]
   }

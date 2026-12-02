@@ -71,7 +71,7 @@ struct MockUnderwriting: Sendable {
             return (question.min ?? -.infinity) <= number && number <= (question.max ?? .infinity)
         case .bloodPressure: return Self.bloodPressure(value) != nil
         case .choice: return question.options?.contains { $0.code == value } ?? true
-        case .text: return true
+        case .text, .document: return true
         }
     }
 

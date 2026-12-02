@@ -70,6 +70,8 @@ data class HealthQuestionnaire(val version: String, val questions: List<Question
 enum class QuestionKind(val raw: String) {
     boolean("boolean"), text("text"), number("number"), choice("choice"),
     bloodPressure("blood_pressure"), pathologies("pathologies"),
+    /** An attachment for this beneficiary (e.g. the vaccination booklet), uploaded like the documents step. */
+    document("document"),
 }
 
 object QuestionKindSerializer : KSerializer<QuestionKind> {
@@ -118,6 +120,8 @@ data class SubscriptionQuestionnaire(
         val items: List<Item> = emptyList(),
         /** Label of the free-text detail asked when the answer is "Oui". */
         val detailLabel: String? = null,
+        /** Kind `document`: the document kind it attaches (e.g. "vaccination"). */
+        val documentKind: String? = null,
     )
 
     @Serializable
@@ -221,7 +225,7 @@ object SubscriptionRules {
             }
             QuestionKind.bloodPressure -> if (bloodPressure(value) == null) Problem.invalid else null
             QuestionKind.choice -> if (question.options.isEmpty() || question.options.any { it.code == value }) null else Problem.invalid
-            QuestionKind.text -> null
+            QuestionKind.text, QuestionKind.document -> null
         }
     }
 

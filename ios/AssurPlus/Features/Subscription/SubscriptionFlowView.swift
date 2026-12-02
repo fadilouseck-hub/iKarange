@@ -237,7 +237,7 @@ private struct BeneficiariesStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             Text("Qui souhaitez-vous couvrir ?").font(DS.Typography.title)
-            Text("Vous, votre conjoint(e) et vos enfants. Jusqu'à \(model.maxDependents) ayants droit avec cette formule.")
+            Text("Vous, vos conjoint(e)s (jusqu'à \(SubscriptionViewModel.maxSpouses)) et vos enfants. Jusqu'à \(model.maxDependents) ayants droit avec cette formule.")
                 .font(.callout).foregroundStyle(DS.Palette.textSecondary)
             if model.excessDependants > 0 {
                 MessageBanner(message: Message(level: .warning, text: String(
@@ -271,7 +271,9 @@ private struct BeneficiariesStep: View {
             }
             VStack(spacing: DS.Spacing.m) {
                 if model.canAddSpouse {
-                    Button { form = MemberForm(relation: .spouse) } label: { Label("Ajouter mon conjoint ou ma conjointe", systemImage: "person.badge.plus") }
+                    Button { form = MemberForm(relation: .spouse) } label: {
+                        Label(model.spouseCount == 0 ? "Ajouter mon conjoint ou ma conjointe" : "Ajouter un(e) autre conjoint(e)", systemImage: "person.badge.plus")
+                    }
                         .buttonStyle(.secondary)
                         .accessibilityIdentifier("subscription.addSpouse")
                 }
@@ -458,11 +460,20 @@ private struct QuestionRow: View {
     private var id: String { "question.\(memberRef ?? "general").\(question.id)" }
     private var answer: QuestionnaireAnswer? { model.answer(question, member: memberRef) }
     private var value: Binding<String> {
-        Binding(get: { model.answer(question, member: memberRef)?.value ?? "" }, set: { model.setValue($0, for: question, member: memberRef) })
+        Binding(get: { model.answer(question, member: memberRef)?.value ?? "" }, set: { newValue in
+            // Answering a choice ends the typing in a field above: otherwise the focused field keeps pulling the page back to it.
+            if [.boolean, .pathologies, .choice].contains(question.kind) { Self.endEditing() }
+            model.setValue(newValue, for: question, member: memberRef)
+        })
+    }
+
+    static func endEditing() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
     private var detail: Binding<String> {
         Binding(get: { model.answer(question, member: memberRef)?.detail ?? "" }, set: { model.setDetail($0, for: question, member: memberRef) })
     }
+    @State private var showPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.s) {
@@ -493,7 +504,7 @@ private struct QuestionRow: View {
                     Text("Cochez la ou les affections concernées :").font(.caption).foregroundStyle(DS.Palette.textSecondary)
                     ForEach(question.items ?? []) { item in
                         let selected = answer?.items?.contains(item.id) == true
-                        Button { model.toggleItem(item.id, for: question, member: memberRef) } label: {
+                        Button { Self.endEditing(); model.toggleItem(item.id, for: question, member: memberRef) } label: {
                             Label(item.label, systemImage: selected ? "checkmark.square.fill" : "square")
                                 .font(.callout)
                                 .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textPrimary)
@@ -527,10 +538,40 @@ private struct QuestionRow: View {
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("\(id).choice")
+        case .document:
+            attachment
         case .text:
             TextField("", text: value, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("\(id).field")
+        }
+    }
+
+    /// Same upload as the documents step: the file is attached to this beneficiary and shows there too.
+    @ViewBuilder private var attachment: some View {
+        let kind = question.documentKind ?? "other"
+        let ref = memberRef ?? model.principal?.ref ?? ""
+        let document = model.document(member: ref, kind: kind)
+        HStack(spacing: DS.Spacing.m) {
+            Image(systemName: document == nil ? "doc.badge.plus" : "checkmark.circle.fill")
+                .foregroundStyle(document == nil ? DS.Palette.textSecondary : DS.Palette.success)
+                .accessibilityHidden(true)
+            if let progress = model.uploadProgress[SubscriptionViewModel.uploadKey(member: ref, kind: kind)] {
+                ProgressView(value: progress).tint(DS.Palette.accent)
+            } else if let document {
+                Text(document.fileName ?? String(localized: "Document reçu", bundle: .appLanguage))
+                    .font(.caption).foregroundStyle(DS.Palette.success)
+            } else {
+                Text("Aucun fichier joint").font(.caption).foregroundStyle(DS.Palette.textSecondary)
+            }
+            Spacer()
+            Button(document == nil ? "Joindre" : "Remplacer") { Self.endEditing(); showPicker = true }
+                .font(.callout.weight(.semibold))
+                .disabled(model.isUploading(member: ref, kind: kind))
+                .accessibilityIdentifier("\(id).attach")
+        }
+        .documentPicker(isPresented: $showPicker, title: question.label, baseName: "\(kind)-\(ref)", sample: .document) { picked in
+            Task { await model.upload(picked, member: ref, kind: kind) }
         }
     }
 

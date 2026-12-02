@@ -517,7 +517,13 @@ try {
     $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => 'frm_999999', 'members' => $members], $token);
     ok($r['status'] === 422 && isset($r['json']['error']['fields']['productId']), 'unknown product → 422 fields.productId');
     $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => [$members[0], $members[1], $members[1]]], $token);
-    ok($r['status'] === 422 && isset($r['json']['error']['fields']['members']), 'duplicate ref / two spouses → 422 fields.members');
+    ok($r['status'] === 422 && isset($r['json']['error']['fields']['members']), 'duplicate ref → 422 fields.members');
+    // Polygamous households: several spouses up to SubscriptionApplications::MAX_SPOUSES (4), one more is refused.
+    $spouse = fn(int $i) => ['ref' => 'w' . $i, 'relation' => 'spouse', 'firstName' => 'Épouse' . $i, 'lastName' => 'Testeur', 'birthDate' => birthDate(30 + $i), 'gender' => 'F', 'answers' => answers('F', 30 + $i)];
+    $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => [$members[0], $spouse(1), $spouse(2)]], $token);
+    ok($r['status'] === 200 && count(array_filter($r['json']['members'] ?? [], fn($m) => $m['relation'] === 'spouse')) === 2, 'two spouses → 200');
+    $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => array_merge([$members[0]], array_map($spouse, range(1, 5)))], $token);
+    ok($r['status'] === 422 && isset($r['json']['error']['fields']['members']), 'five spouses → 422 fields.members');
     $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => $members, 'general' => generalAnswers()], $token);
     $app = $r['json'];
     ok($r['status'] === 200 && preg_match('/^DEM-\d{4}-\d{5}$/', (string)($app['number'] ?? '')) === 1, 'draft created (DEM-YYYY-NNNNN)', short($r['json']));
@@ -910,7 +916,7 @@ try {
             ok($r['status'] === 200 && $r['json']['memberNumber'] === $company['matricule'] && $r['json']['email'] === null
                 && $r['json']['permissions'] === ['policy.view', 'card.view', 'claims.view', 'claims.create', 'vault.view', 'vault.manage'], 'company member: same Me as before', short($r['json']));
             $r = http('GET', '/api/mobile/v1/dependents', null, $companyToken);
-            ok($r['json']['dependents'] === [] && str_contains((string)$r['json']['info'], 'entreprise'), 'company member: dependants managed by the employer');
+            ok($r['json']['dependents'] === [] && str_contains((string)$r['json']['info'], 'souscripteur'), 'company member: dependants managed by the policyholder (souscripteur)');
             $r = http('GET', '/api/mobile/v1/notifications', null, $companyToken);
             ok($r['json'] === ['notifications' => [], 'unreadCount' => 0], 'company member: no subscription notifications');
             $r = http('GET', '/api/mobile/v1/subscription/application', null, $companyToken);

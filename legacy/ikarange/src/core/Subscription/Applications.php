@@ -26,6 +26,9 @@
  */
 final class SubscriptionApplications
 {
+    /** Spouses per application: polygamous households (Senegal) declare several. */
+    public const MAX_SPOUSES = 4;
+
     private const SINGLE_DOCUMENTS = ['photo', 'identity', 'birth_certificate'];
     private const MAX_DOCUMENTS = 40;
     public const MANUAL_METHODS = ['cash' => 'Espèces', 'transfer' => 'Virement', 'cheque' => 'Chèque'];
@@ -1098,14 +1101,14 @@ final class SubscriptionApplications
     }
 
     /**
-     * Spouse and dependants limits (DESIGN §1.4): at most one spouse, at most formula.maxDependents spouse + children.
+     * Spouse and dependants limits (DESIGN §1.4): at most MAX_SPOUSES spouses (polygamous households), at most formula.maxDependents spouse + children.
      * Null when the members fit.
      */
     private function membersError(array $members, ?array $formula): ?string
     {
         $relations = array_count_values(array_map(fn($m) => (string)($m['relation'] ?? ''), $members));
         $spouses = $relations['spouse'] ?? 0;
-        if ($spouses > 1) return $this->t('Un seul conjoint possible.', 'Only one spouse is allowed.');
+        if ($spouses > self::MAX_SPOUSES) return $this->t('Au plus ' . self::MAX_SPOUSES . ' conjoint(e)s.', 'At most ' . self::MAX_SPOUSES . ' spouses.');
         if ($formula && $spouses + ($relations['child'] ?? 0) > (int)$formula['maxDependents']) {
             return sprintf($this->t('Cette formule accepte au plus %d ayants droit.', 'This plan accepts at most %d dependants.'), (int)$formula['maxDependents']);
         }

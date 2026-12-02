@@ -382,10 +382,9 @@ class SubscriptionFlowTests {
         assertEquals(Application.Status.draft, model.application?.status?.code)
         assertTrue(model.application?.number.orEmpty().startsWith("DEM-"))
 
-        // Beneficiaries: spouse max 1, children.
+        // Beneficiaries: one spouse (several are allowed, see severalSpousesUpToTheLimit), children.
         model.addDependent(MemberRelation.spouse, "Ibrahima", "Fall", yearsAgo(40), Gender.male)
-        assertFalse(model.canAddSpouse)
-        model.addDependent(MemberRelation.spouse, "Autre", "Conjoint", yearsAgo(40), Gender.male)
+        assertTrue(model.canAddSpouse)
         model.addDependent(MemberRelation.child, "Moussa", "Fall", yearsAgo(5), Gender.male)
         assertEquals(listOf("m1", "m2", "m3"), model.members.map { it.ref })
         model.next()
@@ -631,10 +630,11 @@ class SubscriptionFlowTests {
             assertEquals("incomplete", (e as APIError.Server).code)
             assertTrue(e.fieldErrors["missing"].orEmpty().contains("Questionnaire de Awa"))
         }
-        // Two spouses are refused.
+        // More spouses than the limit are refused (polygamous households may declare up to MAX_SPOUSES).
         try {
-            val spouse = ApplicationMember("m2", MemberRelation.spouse, "A", "B", yearsAgo(30), Gender.male)
-            api.saveApplication(ApplicationUpdate("frm_1", null, null, listOf(principal, spouse, spouse.copy(ref = "m3")), emptyList()))
+            val spouse = ApplicationMember("m2", MemberRelation.spouse, "A", "B", yearsAgo(30), Gender.female)
+            val spouses = (0..SubscriptionViewModel.MAX_SPOUSES).map { spouse.copy(ref = "m${it + 2}") }
+            api.saveApplication(ApplicationUpdate("frm_1", null, null, listOf(principal) + spouses, emptyList()))
             fail("expected 422")
         } catch (e: APIError) {
             assertNotNull(e.fieldErrors["members"])

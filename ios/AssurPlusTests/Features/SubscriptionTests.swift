@@ -86,6 +86,16 @@ struct SubscriptionTests {
 
     // MARK: Questionnaire
 
+    @Test func severalSpousesUpToTheLimit() {
+        let model = SubscriptionViewModel(env: makeMockEnvironment())
+        for index in 1...SubscriptionViewModel.maxSpouses {
+            #expect(model.canAddSpouse)
+            model.addMember(relation: .spouse, firstName: "Épouse \(index)", lastName: "Diop", birthDate: LocalDay(year: 1990, month: 1, day: index), gender: .female)
+        }
+        #expect(model.spouseCount == SubscriptionViewModel.maxSpouses)
+        #expect(!model.canAddSpouse)
+    }
+
     @Test func questionnaireApplicabilityBySexAndAge() async throws {
         let env = try await newApplicant()
         let model = await loadedModel(env)

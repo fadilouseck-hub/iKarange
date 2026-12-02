@@ -325,11 +325,11 @@ private fun BeneficiariesStep(model: SubscriptionViewModel, onAdd: (MemberRelati
                 MemberRow(member) { model.removeMember(member.ref) }
             }
             Text(
-                t("Un conjoint au maximum, %lld ayants droit au maximum pour cette formule.", model.maxDependents),
+                t("Jusqu'à %lld conjoint(e)s, %lld ayants droit au maximum pour cette formule.", SubscriptionViewModel.MAX_SPOUSES, model.maxDependents),
                 style = DS.Typography.caption, color = DS.Palette.textSecondary,
             )
         }
-        SecondaryButton(t("Ajouter mon conjoint"), { onAdd(MemberRelation.spouse) }, enabled = model.canAddSpouse, symbol = "person.badge.plus", tag = "subscription.addSpouse")
+        SecondaryButton(if (model.spouseCount == 0) t("Ajouter mon conjoint") else t("Ajouter un(e) autre conjoint(e)"), { onAdd(MemberRelation.spouse) }, enabled = model.canAddSpouse, symbol = "person.badge.plus", tag = "subscription.addSpouse")
         SecondaryButton(t("Ajouter un enfant"), { onAdd(MemberRelation.child) }, enabled = model.canAddDependent, symbol = "person.badge.plus", tag = "subscription.addChild")
     }
     if (showPrincipalDate) {

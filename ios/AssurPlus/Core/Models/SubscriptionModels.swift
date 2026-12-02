@@ -64,6 +64,8 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
     struct Question: Codable, Equatable, Sendable, Identifiable {
         enum Kind: String, Codable, Sendable {
             case boolean, text, number, choice, bloodPressure = "blood_pressure", pathologies
+            /// An attachment for this beneficiary (e.g. the vaccination booklet), uploaded like the documents step.
+            case document
 
             /// Forward compatibility: a kind this build does not know is rendered as free text.
             init(from decoder: Decoder) throws {
@@ -87,6 +89,8 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
         let detailLabel: String?
         let options: [Option]?
         let items: [Item]?
+        /// Kind `document`: the document kind it attaches (e.g. "vaccination").
+        var documentKind: String?
     }
 
     struct DocumentRule: Codable, Equatable, Sendable, Identifiable {

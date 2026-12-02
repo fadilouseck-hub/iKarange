@@ -318,7 +318,9 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     val principal: MemberDraft? get() = members.firstOrNull { it.relation == MemberRelation.principal }
     val maxDependents: Int get() = product?.maxDependents ?: 10
     val canAddDependent: Boolean get() = dependants.size < maxDependents
-    val canAddSpouse: Boolean get() = canAddDependent && members.none { it.relation == MemberRelation.spouse }
+    /** Polygamous households (Senegal) declare several spouses; the server allows up to the same number. */
+    val spouseCount: Int get() = members.count { it.relation == MemberRelation.spouse }
+    val canAddSpouse: Boolean get() = canAddDependent && spouseCount < MAX_SPOUSES
 
     fun addDependent(relation: MemberRelation, firstName: String, lastName: String, birthDate: LocalDay, gender: Gender) {
         if (relation == MemberRelation.spouse && !canAddSpouse) return
@@ -519,7 +521,7 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
             Step.account -> account.isComplete
             Step.formula -> product != null
             Step.beneficiaries -> principal?.birthDate != null && principal?.gender != null && dependants.size <= maxDependents &&
-                members.count { it.relation == MemberRelation.spouse } <= 1
+                spouseCount <= MAX_SPOUSES
             Step.questionnaire -> pageComplete(questionnairePage)
             Step.documents -> documentsComplete
             Step.estimate -> estimate != null
@@ -635,6 +637,7 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     }
 
     companion object {
+        const val MAX_SPOUSES = 4
         const val GENERAL = "general"
 
         /** Upload purpose of the applicant's documents (`POST uploads`). */

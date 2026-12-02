@@ -12,6 +12,7 @@ import sn.assurplus.app.core.format.DateText
 import sn.assurplus.app.core.format.Money
 import sn.assurplus.app.core.format.PhoneNumber
 import sn.assurplus.app.core.model.*
+import sn.assurplus.app.features.subscription.SubscriptionViewModel
 import sn.assurplus.app.core.network.HttpRequest
 import sn.assurplus.app.core.network.HttpResponse
 import sn.assurplus.app.core.network.HttpTransport
@@ -677,7 +678,7 @@ class MockServer(
         val dependants = members.count { it.relation != MemberRelation.principal }
         val problem = when {
             members.count { it.relation == MemberRelation.principal } != 1 -> "Un seul assuré principal."
-            members.count { it.relation == MemberRelation.spouse } > 1 -> "Un seul conjoint."
+            members.count { it.relation == MemberRelation.spouse } > SubscriptionViewModel.MAX_SPOUSES -> "Au plus ${SubscriptionViewModel.MAX_SPOUSES} conjoint(e)s."
             members.any { it.relation == MemberRelation.unknown } -> "Lien de parenté invalide."
             dependants > formula.maxDependents -> "${formula.maxDependents} ayants droit au maximum pour cette formule."
             members.map { it.ref }.toSet().size != members.size -> "Références de bénéficiaires en double."

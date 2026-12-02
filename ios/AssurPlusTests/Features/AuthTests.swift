@@ -23,7 +23,9 @@ struct AuthTests {
         #expect(subscription.formulas.map(\.name) == ["Essentiel", "Sérénité", "Premium"])
         #expect(subscription.formulas.allSatisfy { $0.provisional })
         let kinds = Set(subscription.questionnaire.sections.flatMap(\.questions).map(\.kind))
-        #expect(kinds == [.boolean, .text, .number, .choice, .bloodPressure, .pathologies])
+        #expect(kinds == [.boolean, .text, .number, .choice, .bloodPressure, .pathologies, .document])
+        let vaccination = subscription.questionnaire.sections.flatMap(\.questions).first { $0.id == "vaccins" }
+        #expect(vaccination?.kind == .document && vaccination?.documentKind == "vaccination")
         let products = MockUnderwriting(fixture: subscription).products()
         #expect(products.map(\.id) == ["frm_1", "frm_2", "frm_3"])
         #expect(products.first?.premiumFrom == 95_000)

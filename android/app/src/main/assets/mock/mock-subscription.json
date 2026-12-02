@@ -589,9 +589,10 @@
      {
       "id": "vaccins",
       "label": "Vaccins effectués",
-      "kind": "text",
+      "kind": "document",
+     "documentKind": "vaccination",
       "required": false,
-      "help": "Joignez la copie du carnet de vaccination dans les documents."
+      "help": "Joignez une photo ou un PDF du carnet de vaccination."
      }
     ]
    }

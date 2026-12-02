@@ -54,6 +54,14 @@ final class SubscriptionAcceptanceTests: XCTestCase {
         answerNo(prefix: "question.m1.")
         app.segmentedControls["question.m1.coeur"].buttons[L("Oui", "Yes")].tap()
         app.buttons["question.m1.coeur.item.hypertension"].waitToExist().tap()
+        // Vaccination booklet: an attachment on the questionnaire page (same upload as the documents step).
+        var swipes = 0
+        while !app.buttons["question.m1.vaccins.attach"].isHittable && swipes < 8 { app.swipeUp(); swipes += 1 }
+        app.buttons["question.m1.vaccins.attach"].tap()
+        app.buttons[L("Utiliser un document d'exemple", "Use a sample document")].waitToExist().tap()
+        XCTAssertTrue(app.buttons["question.m1.vaccins.attach"].waitForExistence(timeout: 10))
+        waitUntil(15, { self.app.buttons["question.m1.vaccins.attach"].label == L("Remplacer", "Replace") }, message: "vaccination booklet attached")
+        screenshot(app, "subscription-vaccination-attached")
         continueQuestionnaire(next, expecting: "question.m2.heightCm.field")
 
         type("112", into: app.textFields["question.m2.heightCm.field"])
@@ -114,8 +122,9 @@ final class SubscriptionAcceptanceTests: XCTestCase {
     private func dismissAutoFillSuggestions() {
         let suggestions = app.otherElements.matching(NSPredicate(format: "label IN %@", Self.autoFillLabels)).firstMatch
         guard suggestions.exists else { return }
+        // The popup can close by itself between the check and the tap: only tap what is still there.
         let close = suggestions.images["xmark"]
-        if close.exists { close.tap() } else { app.keyboards.buttons["Return"].firstMatch.tap() }
+        if close.exists, close.isHittable { close.tap() } else if app.keyboards.buttons["Return"].firstMatch.exists { app.keyboards.buttons["Return"].firstMatch.tap() }
     }
 
     private static let autoFillLabels = ["Suggestions", "Suggested"]

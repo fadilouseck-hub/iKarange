@@ -10,8 +10,13 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -23,6 +28,9 @@ import sn.assurplus.app.core.model.SubscriptionAnswer
 import sn.assurplus.app.core.model.SubscriptionQuestionnaire
 import sn.assurplus.app.core.model.SubscriptionRules
 import sn.assurplus.app.designsystem.DS
+import sn.assurplus.app.designsystem.DocumentPicker
+import sn.assurplus.app.designsystem.TextLink
+import sn.assurplus.app.mock.MockDocuments
 import sn.assurplus.app.designsystem.SegmentedPicker
 import sn.assurplus.app.designsystem.SkeletonCard
 import sn.assurplus.app.designsystem.card
@@ -83,14 +91,54 @@ internal fun QuestionnaireStep(model: SubscriptionViewModel) {
 
 @Composable
 private fun QuestionCard(model: SubscriptionViewModel, ref: String, question: SubscriptionQuestionnaire.Question) {
+    // Answering a choice ends the typing in a field above (keyboard closed, the page no longer jumps back to that field).
+    val focus = LocalFocusManager.current
+    val choice = question.kind in listOf(QuestionKind.boolean, QuestionKind.pathologies, QuestionKind.choice)
     QuestionView(
         tag = "question.$ref.${question.id}",
         question = question,
         answer = model.answer(ref, question.id),
-        onValue = { model.setAnswer(ref, question, it) },
-        onToggleItem = { model.toggleItem(ref, question, it) },
+        onValue = { if (choice) focus.clearFocus(); model.setAnswer(ref, question, it) },
+        onToggleItem = { focus.clearFocus(); model.toggleItem(ref, question, it) },
         onDetail = { model.setDetail(ref, question, it) },
+        attachment = { QuestionAttachment(model, ref, question) },
     )
+}
+
+/** Kind `document`: same upload as the documents step (the file is attached to this beneficiary and shows there too). */
+@Composable
+private fun QuestionAttachment(model: SubscriptionViewModel, ref: String, question: SubscriptionQuestionnaire.Question) {
+    val kind = question.documentKind ?: "other"
+    val document = model.document(ref, kind)
+    val progress = model.uploads["$ref/$kind"]
+    var picking by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DS.Spacing.m)) {
+        Icon(
+            sym(if (document == null) "doc.badge.plus" else "checkmark.circle.fill"), null,
+            tint = if (document == null) DS.Palette.textSecondary else DS.Palette.success, modifier = Modifier.size(24.dp),
+        )
+        Text(
+            when {
+                progress != null -> t("Envoi en cours…")
+                document != null -> document.fileName ?: t("Document reçu")
+                else -> t("Aucun fichier joint")
+            },
+            style = DS.Typography.caption, color = if (document != null && progress == null) DS.Palette.success else DS.Palette.textSecondary,
+            modifier = Modifier.weight(1f),
+        )
+        val focus = LocalFocusManager.current
+        TextLink(if (document == null) t("Joindre") else t("Remplacer"), { focus.clearFocus(); picking = true }, enabled = progress == null, tag = "question.$ref.${question.id}.attach")
+    }
+    if (picking) {
+        DocumentPicker(
+            visible = true,
+            onDismiss = { picking = false },
+            title = question.label,
+            baseName = "$kind-$ref",
+            sampleTitle = t("Utiliser un document d'exemple"),
+            sample = { MockDocuments.sampleDocument(question.label) },
+        ) { picked -> model.startUpload(ref, kind, picked.file) }
+    }
 }
 
 @Composable
@@ -102,6 +150,8 @@ internal fun QuestionView(
     onValue: (String) -> Unit,
     onToggleItem: (String) -> Unit,
     onDetail: (String) -> Unit,
+    /** Kind `document`: the attach row (needs the flow's upload). */
+    attachment: (@Composable () -> Unit)? = null,
 ) {
     val value = answer?.value.orEmpty()
     val problem = SubscriptionRules.problem(question, answer)
@@ -166,6 +216,7 @@ internal fun QuestionView(
                 )
             }
             QuestionKind.text -> RoundedBorderField(value, onValue, singleLine = false, tag = "$tag.field")
+            QuestionKind.document -> attachment?.invoke()
         }
     }
 }

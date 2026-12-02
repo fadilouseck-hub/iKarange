@@ -409,6 +409,16 @@
         }
       }
     },
+    "Ajouter un(e) autre conjoint(e)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add another spouse"
+          }
+        }
+      }
+    },
     "Ajoutez vos ordonnances, analyses, radios et carnets de vaccination.": {
       "localizations": {
         "en": {
@@ -646,6 +656,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No documents"
+          }
+        }
+      }
+    },
+    "Aucun fichier joint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No file attached"
           }
         }
       }
@@ -1963,6 +1983,16 @@
         }
       }
     },
+    "Envoi en cours…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading…"
+          }
+        }
+      }
+    },
     "Envoyer": {
       "localizations": {
         "en": {
@@ -2433,6 +2463,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "I certify that my statements are accurate and I accept this declaration"
+          }
+        }
+      }
+    },
+    "Joindre": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach"
+          }
+        }
+      }
+    },
+    "Jusqu'à %lld conjoint(e)s, %lld ayants droit au maximum pour cette formule.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Up to %1$lld spouses, at most %2$lld dependants with this plan."
           }
         }
       }
@@ -5317,6 +5367,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "You're offline"
+          }
+        }
+      }
+    },
+    "Vous, vos conjoint(e)s (jusqu'à %lld) et vos enfants. Jusqu'à %lld ayants droit avec cette formule.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You, your spouses (up to %1$lld) and your children. Up to %2$lld dependants with this plan."
           }
         }
       }

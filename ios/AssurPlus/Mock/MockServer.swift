@@ -685,7 +685,7 @@ actor MockServer: HTTPTransport {
         let spouses = update.members.filter { $0.relation == .spouse }.count
         let dependants = update.members.count - principals
         // Partial members are accepted while drafting (listed in `missing` until completed), as on the server.
-        if principals != 1 || spouses > 1 || dependants > formula.maxDependents {
+        if principals != 1 || spouses > SubscriptionViewModel.maxSpouses || dependants > formula.maxDependents {
             throw Failure(status: 422, code: "invalid_request", message: "Bénéficiaires invalides.",
                           fields: ["members": "Un assuré principal, un conjoint au plus et \(formula.maxDependents) ayants droit au maximum."])
         }

@@ -86,6 +86,13 @@ struct SubscriptionTests {
 
     // MARK: Questionnaire
 
+    @Test func legacyVaccinationTextBecomesAnAttachment() throws {
+        let json = #"{"version":"Q1","declaration":{"version":"D1","text":"x"},"adultAge":18,"sections":[{"id":"vaccines","title":"Vaccinations","questions":[{"id":"vaccins","label":"Vaccins effectués","kind":"text","required":false}]}],"general":[],"documents":[]}"#
+        let decoded = try JSONCoding.decoder().decode(SubscriptionQuestionnaire.self, from: Data(json.utf8)).withLegacyAttachments()
+        let question = try #require(decoded.sections.first?.questions.first)
+        #expect(question.kind == .document && question.documentKind == "vaccination")
+    }
+
     @Test func severalSpousesUpToTheLimit() {
         let model = SubscriptionViewModel(env: makeMockEnvironment())
         for index in 1...SubscriptionViewModel.maxSpouses {

@@ -53,7 +53,7 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
     struct Section: Codable, Equatable, Sendable, Identifiable {
         let id: String
         let title: String
-        let questions: [Question]
+        var questions: [Question]
     }
 
     struct Item: Codable, Hashable, Sendable, Identifiable {
@@ -76,7 +76,7 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
 
         let id: String
         let label: String
-        let kind: Kind
+        var kind: Kind
         let required: Bool
         /// "F" or "M": the question only applies to that sex.
         let sex: String?
@@ -132,7 +132,7 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
     let version: String
     let declaration: Declaration
     let adultAge: Int
-    let sections: [Section]
+    var sections: [Section]
     let general: [Question]
     let documents: [DocumentRule]
     let rules: Rules?
@@ -560,5 +560,20 @@ struct Estimate: Codable, Equatable, Sendable {
         totalPremium = try c.decodeIfPresent(Int.self, forKey: .totalPremium) ?? 0
         periodLabel = try c.decodeIfPresent(String.self, forKey: .periodLabel) ?? ""
         waitingPeriods = try c.decodeIfPresent([String].self, forKey: .waitingPeriods) ?? []
+    }
+}
+
+extension SubscriptionQuestionnaire {
+    /// Servers deployed before the `document` kind send the vaccination question as free text ("attach the booklet…"):
+    /// show it as the attachment it is meant to be.
+    func withLegacyAttachments() -> SubscriptionQuestionnaire {
+        var copy = self
+        for s in copy.sections.indices {
+            for q in copy.sections[s].questions.indices where copy.sections[s].questions[q].id == "vaccins" && copy.sections[s].questions[q].kind == .text {
+                copy.sections[s].questions[q].kind = .document
+                copy.sections[s].questions[q].documentKind = "vaccination"
+            }
+        }
+        return copy
     }
 }

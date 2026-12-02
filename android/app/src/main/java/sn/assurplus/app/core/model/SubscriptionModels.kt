@@ -455,3 +455,15 @@ data class QuoteMember(
     val gender: Gender,
     @Transient val id: String = UUID.randomUUID().toString(),
 )
+
+/**
+ * Servers deployed before the `document` kind send the vaccination question as free text ("attach the booklet…"):
+ * show it as the attachment it is meant to be.
+ */
+fun SubscriptionQuestionnaire.withLegacyAttachments(): SubscriptionQuestionnaire = copy(
+    sections = sections.map { section ->
+        section.copy(questions = section.questions.map { q ->
+            if (q.id == "vaccins" && q.kind == QuestionKind.text) q.copy(kind = QuestionKind.document, documentKind = "vaccination") else q
+        })
+    },
+)

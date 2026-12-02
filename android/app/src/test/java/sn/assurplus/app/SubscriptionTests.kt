@@ -24,6 +24,7 @@ import sn.assurplus.app.core.model.LocalDay
 import sn.assurplus.app.core.model.MemberRelation
 import sn.assurplus.app.core.model.Message
 import sn.assurplus.app.core.model.QuestionKind
+import sn.assurplus.app.core.model.withLegacyAttachments
 import sn.assurplus.app.core.model.RegisterRequest
 import sn.assurplus.app.core.model.SubscriptionAnswer
 import sn.assurplus.app.core.model.SubscriptionQuestionnaire
@@ -92,6 +93,15 @@ class QuestionnaireRulesTests {
         assertTrue(kinds.containsAll(QuestionKind.entries))
         assertEquals(3, subscriptionFixture.formulas.size)
         assertEquals(3, questionnaire.general.size)
+    }
+
+    @Test fun legacyVaccinationTextBecomesAnAttachment() {
+        val decoded = JsonCoding.json.decodeFromString<SubscriptionQuestionnaire>(
+            """{"version":"Q1","declaration":{"version":"D1","text":"x"},"sections":[{"id":"vaccines","title":"Vaccinations","questions":[{"id":"vaccins","label":"Vaccins effectués","kind":"text"}]}]}"""
+        ).withLegacyAttachments()
+        val question = decoded.sections.single().questions.single()
+        assertEquals(QuestionKind.document, question.kind)
+        assertEquals("vaccination", question.documentKind)
     }
 
     @Test fun unknownKindIsTreatedAsText() {

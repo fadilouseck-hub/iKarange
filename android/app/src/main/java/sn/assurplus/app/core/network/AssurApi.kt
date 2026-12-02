@@ -75,7 +75,7 @@ class AssurApi(val client: APIClient) {
 
     /** Medical questionnaire, declaration, documents and age rules. Public. */
     suspend fun subscriptionQuestionnaire(): SubscriptionQuestionnaire =
-        client.send(Endpoint(GET, "subscription/questionnaire", requiresAuth = false))
+        client.send<SubscriptionQuestionnaire>(Endpoint(GET, "subscription/questionnaire", requiresAuth = false)).withLegacyAttachments()
 
     /** Latest non-cancelled application of the user, or null. */
     suspend fun currentApplication(): Application? =

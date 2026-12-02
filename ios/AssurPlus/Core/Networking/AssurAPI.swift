@@ -83,7 +83,8 @@ struct AssurAPI: Sendable {
     func products() async throws -> [Product] { try await client.send(Endpoint(.get, "products")) }
 
     func subscriptionQuestionnaire() async throws -> SubscriptionQuestionnaire {
-        try await client.send(Endpoint(.get, "subscription/questionnaire"))
+        let questionnaire: SubscriptionQuestionnaire = try await client.send(Endpoint(.get, "subscription/questionnaire"))
+        return questionnaire.withLegacyAttachments()
     }
 
     /// The latest non-cancelled application of the user, or nil.

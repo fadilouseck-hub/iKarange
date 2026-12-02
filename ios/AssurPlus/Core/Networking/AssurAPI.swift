@@ -236,9 +236,14 @@ struct AssurAPI: Sendable {
 
     // MARK: Prescriptions and teleconsultations
 
-    func prescriptions() async throws -> PrescriptionsResponse { try await client.send(Endpoint(.get, "prescriptions")) }
+    /// A server without these endpoints yet (404) has none to show: empty list rather than an error screen.
+    func prescriptions() async throws -> PrescriptionsResponse {
+        do { return try await client.send(Endpoint(.get, "prescriptions")) } catch APIError.server(404, _, _, _) { return PrescriptionsResponse(prescriptions: []) }
+    }
 
-    func teleconsultations() async throws -> TeleconsultationsResponse { try await client.send(Endpoint(.get, "teleconsultations")) }
+    func teleconsultations() async throws -> TeleconsultationsResponse {
+        do { return try await client.send(Endpoint(.get, "teleconsultations")) } catch APIError.server(404, _, _, _) { return TeleconsultationsResponse(teleconsultations: []) }
+    }
 
     // MARK: Feedback and assistant
 

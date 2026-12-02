@@ -204,9 +204,18 @@ class AssurApi(val client: APIClient) {
 
     // Prescriptions and teleconsultations
 
-    suspend fun prescriptions(): PrescriptionsResponse = client.send(Endpoint(GET, "prescriptions"))
+    /** A server without these endpoints yet (404) has none to show: empty list rather than an error screen. */
+    suspend fun prescriptions(): PrescriptionsResponse = try {
+        client.send(Endpoint(GET, "prescriptions"))
+    } catch (e: APIError.Server) {
+        if (e.status == 404) PrescriptionsResponse(emptyList()) else throw e
+    }
 
-    suspend fun teleconsultations(): TeleconsultationsResponse = client.send(Endpoint(GET, "teleconsultations"))
+    suspend fun teleconsultations(): TeleconsultationsResponse = try {
+        client.send(Endpoint(GET, "teleconsultations"))
+    } catch (e: APIError.Server) {
+        if (e.status == 404) TeleconsultationsResponse(emptyList()) else throw e
+    }
 
     // Feedback and assistant
 

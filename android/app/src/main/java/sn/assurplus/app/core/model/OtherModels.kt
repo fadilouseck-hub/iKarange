@@ -248,3 +248,53 @@ data class AssistantRequest(val messages: List<AssistantMessage>)
 
 @Serializable
 data class AssistantReply(val message: AssistantMessage)
+
+// MARK: - Prescriptions (ordonnances)
+
+/** A prescription written by a network provider. The member shows its number at the pharmacy; no prices. */
+@Serializable
+data class Prescription(
+    val id: String,
+    val number: String,
+    val prescribedOn: LocalDay? = null,
+    val expiresOn: LocalDay? = null,
+    val status: ServerStatus,
+    val prescriber: String? = null,
+    val provider: String? = null,
+    val notes: String? = null,
+    val lines: List<Line> = emptyList(),
+    val dispensings: List<Dispensing> = emptyList(),
+) {
+    @Serializable
+    data class Line(val id: String, val label: String, val dosage: String? = null, val prescribed: Int, val dispensed: Int, val remaining: Int)
+
+    @Serializable
+    data class Dispensing(val date: LocalDay? = null, val pharmacy: String? = null)
+}
+
+@Serializable
+data class PrescriptionsResponse(val prescriptions: List<Prescription>)
+
+// MARK: - Teleconsultations
+
+@Serializable
+data class Teleconsultation(
+    val id: String,
+    val number: String,
+    val scheduledAt: Timestamp,
+    val durationMinutes: Int,
+    val opensAt: Timestamp,
+    val closesAt: Timestamp,
+    /** "upcoming" (link not open yet), "open" (can be joined), "closed". */
+    val phase: String,
+    val status: ServerStatus,
+    val provider: String? = null,
+    val doctor: String? = null,
+    val reason: String? = null,
+    val message: String? = null,
+    /** Only while the call window is open: the member's video link (opened in the browser). */
+    val joinURL: String? = null,
+)
+
+@Serializable
+data class TeleconsultationsResponse(val teleconsultations: List<Teleconsultation>)

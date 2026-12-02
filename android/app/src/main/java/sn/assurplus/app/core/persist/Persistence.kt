@@ -42,7 +42,7 @@ object ProtectedStorage {
 
 enum class CacheKey {
     me, dashboard, card, policy, dependents, claims, claimTypes, providers, payments, notifications,
-    vault, products, qrTokens, claimDraft
+    vault, products, qrTokens, claimDraft, prescriptions, teleconsultations
 }
 
 /** Read-only offline cache of API responses (dashboard, card, contract, dependants, claims, providers…). */

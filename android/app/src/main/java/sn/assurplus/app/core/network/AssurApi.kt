@@ -202,6 +202,12 @@ class AssurApi(val client: APIClient) {
         client.send<EmptyResponse>(Endpoint.json(POST, "devices", registration))
     }
 
+    // Prescriptions and teleconsultations
+
+    suspend fun prescriptions(): PrescriptionsResponse = client.send(Endpoint(GET, "prescriptions"))
+
+    suspend fun teleconsultations(): TeleconsultationsResponse = client.send(Endpoint(GET, "teleconsultations"))
+
     // Feedback and assistant
 
     suspend fun sendFeedback(request: FeedbackRequest): FeedbackReceipt = client.send(Endpoint.json(POST, "feedback", request))

@@ -315,6 +315,9 @@ actor MockServer: HTTPTransport {
             return empty
         case (.post, "devices"): return empty
 
+        case (.get, "prescriptions"): return try json(PrescriptionsResponse(prescriptions: Self.samplePrescriptions))
+        case (.get, "teleconsultations"): return try json(TeleconsultationsResponse(teleconsultations: Self.sampleTeleconsultations()))
+
         case (.post, "feedback"):
             let feedback = try body(FeedbackRequest.self, request)
             guard feedback.message.trimmingCharacters(in: .whitespacesAndNewlines).count >= 5 else {
@@ -366,8 +369,45 @@ actor MockServer: HTTPTransport {
         "subscription", "questionnaire", "application", "cancel",
         "termination-requests", "dependents", "requests", "payment-methods", "payments", "claim-types", "claims",
         "documents", "ocr", "submit", "vault", "file", "providers", "network.pdf", "notifications", "read-all",
-        "read", "devices", "uploads", "feedback", "assistant", "messages",
+        "read", "devices", "uploads", "feedback", "assistant", "messages", "prescriptions", "teleconsultations",
     ]
+
+    /// Fictional prescriptions (no prices: the member never sees them).
+    static let samplePrescriptions: [Prescription] = [
+        Prescription(
+            id: "ord_1", number: "ORD-7KQ2MX", prescribedOn: LocalDay(year: 2026, month: 11, day: 28), expiresOn: LocalDay(year: 2027, month: 2, day: 26),
+            status: ServerStatus(code: "issued", label: "Émise"), prescriber: "Dr Mamadou Sarr", provider: "Clinique de la Madeleine",
+            notes: nil,
+            lines: [
+                .init(id: "ol_1", label: "Amoxicilline 1 g comprimé", dosage: "1 comprimé matin et soir pendant 7 jours", prescribed: 2, dispensed: 0, remaining: 2),
+                .init(id: "ol_2", label: "Paracétamol 500 mg comprimé", dosage: "1 à 2 comprimés si douleur, 3 fois par jour maximum", prescribed: 1, dispensed: 0, remaining: 1),
+            ],
+            dispensings: []),
+        Prescription(
+            id: "ord_2", number: "ORD-3HT9WA", prescribedOn: LocalDay(year: 2026, month: 10, day: 14), expiresOn: LocalDay(year: 2027, month: 1, day: 12),
+            status: ServerStatus(code: "partially_dispensed", label: "Partiellement délivrée"), prescriber: "Dr Aïssatou Ba", provider: "Cabinet médical Mermoz",
+            notes: nil,
+            lines: [
+                .init(id: "ol_3", label: "Metformine 850 mg comprimé", dosage: "1 comprimé à chaque repas", prescribed: 3, dispensed: 1, remaining: 2),
+            ],
+            dispensings: [.init(date: LocalDay(year: 2026, month: 10, day: 15), pharmacy: "Pharmacie Mermoz")]),
+    ]
+
+    /// One teleconsultation that can be joined now, one completed.
+    static func sampleTeleconsultations(now: Date = .now) -> [Teleconsultation] {
+        [
+            Teleconsultation(
+                id: "tlc_1", number: "TLC-8RN4QD", scheduledAt: now.addingTimeInterval(5 * 60), durationMinutes: 20,
+                opensAt: now.addingTimeInterval(-25 * 60), closesAt: now.addingTimeInterval(65 * 60), phase: .open,
+                status: ServerStatus(code: "scheduled", label: "Planifiée"), provider: "Clinique de la Madeleine", doctor: "Dr Mamadou Sarr",
+                reason: "Suivi tension artérielle", message: nil, joinURL: URL(string: "https://assurplus.mcedge.sn/visio/demo")),
+            Teleconsultation(
+                id: "tlc_2", number: "TLC-2PC7LE", scheduledAt: now.addingTimeInterval(-9 * 86_400), durationMinutes: 30,
+                opensAt: now.addingTimeInterval(-9 * 86_400 - 1_800), closesAt: now.addingTimeInterval(-9 * 86_400 + 3_600), phase: .closed,
+                status: ServerStatus(code: "completed", label: "Terminée"), provider: "Cabinet médical Mermoz", doctor: "Dr Aïssatou Ba",
+                reason: nil, message: "Téléconsultation terminée.", joinURL: nil),
+        ]
+    }
 
     /// Scripted answers standing in for the server-side model (MockAPI has no network).
     static func cannedAnswer(to question: String) -> String {

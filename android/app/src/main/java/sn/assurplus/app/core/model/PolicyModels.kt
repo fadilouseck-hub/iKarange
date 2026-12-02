@@ -12,10 +12,11 @@ import kotlinx.serialization.encoding.Encoder
 data class ServerStatus(val code: String, val label: String) {
     val tone: StatusTone
         get() = when (code) {
-            "active", "succeeded", "validated", "paid", "approved", "covered" -> StatusTone.success
+            "active", "succeeded", "validated", "paid", "approved", "covered", "issued", "dispensed", "completed" -> StatusTone.success
             "pending", "pending_payment", "processing", "submitted", "in_review", "under_review",
-            "pre_validated", "documents_requested", "requested" -> StatusTone.warning
-            "suspended", "rejected", "failed", "expired", "terminated", "cancelled" -> StatusTone.danger
+            "pre_validated", "documents_requested", "requested", "partially_dispensed", "in_progress" -> StatusTone.warning
+            "suspended", "rejected", "failed", "expired", "terminated", "cancelled", "missed" -> StatusTone.danger
+            "scheduled" -> StatusTone.info
             else -> StatusTone.neutral
         }
 }

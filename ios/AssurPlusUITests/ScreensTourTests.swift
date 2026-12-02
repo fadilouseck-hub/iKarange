@@ -63,12 +63,12 @@ final class ScreensTourTests: XCTestCase {
         app.buttons["welcome.login"].waitToExist()
     }
 
-    /// Quick actions can sit under the floating menu: scroll them into view first.
+    /// Quick actions can sit under the floating menu or the assistant button: scroll them into view first.
     private func tapHomeAction(_ id: String, in app: XCUIApplication) {
         let button = app.buttons["home.action.\(id)"].waitToExist()
-        let bar = app.buttons["tab.home"].frame
+        let limit = min(app.buttons["tab.home"].frame.minY, app.buttons["assistant.orb"].frame.minY)
         var attempts = 0
-        while button.frame.maxY > bar.minY - 8 && attempts < 4 {
+        while button.frame.maxY > limit - 8 && attempts < 4 {
             app.swipeUp()
             attempts += 1
         }

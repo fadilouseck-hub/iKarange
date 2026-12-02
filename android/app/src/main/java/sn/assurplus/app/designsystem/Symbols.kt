@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
  */
 fun sym(name: String): ImageVector = when (name) {
     "arrow.down.doc" -> Icons.Outlined.FileDownload
+    "video" -> Icons.Outlined.Videocam
+    "video.fill" -> Icons.Rounded.Videocam
     "info.circle" -> Icons.Outlined.Info
     "lightbulb" -> Icons.Outlined.Lightbulb
     "ladybug" -> Icons.Outlined.BugReport

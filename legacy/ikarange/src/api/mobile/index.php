@@ -252,7 +252,7 @@ function mPolicySummary(array $a): array
         'id' => 'ent_' . (int)$a['entreprise_id'],
         'number' => $a['matricule'],
         'productName' => $a['org_name'] ?: "I'KARANGE",
-        'formulaName' => $a['entreprise_nom'] ?: t('Contrat entreprise', 'Company plan'),
+        'formulaName' => $a['entreprise_nom'] ?: t('Contrat souscripteur', 'Group plan'),
         'startDate' => mDay($a['date_adhesion'] ?: $a['entreprise_adhesion']) ?? date('Y-01-01'),
         'endDate' => date('Y-12-31'),
         'status' => mMemberStatus($a['statut']),
@@ -558,7 +558,7 @@ function mobileRoute(string $path, string $method): never
         'health-questionnaire', 'quotes', 'policies', 'conditions.pdf', 'termination-requests', 'dependents', 'requests',
         'payment-methods', 'payments', 'claim-types', 'claims', 'ocr', 'submit', 'vault', 'file', 'providers', 'network.pdf',
         'notifications', 'read-all', 'read', 'devices', 'uploads', 'feedback', 'assistant', 'messages', 'checkout',
-        'subscription', 'questionnaire', 'application', 'cancel', 'invoice.pdf'];
+        'subscription', 'questionnaire', 'application', 'cancel', 'invoice.pdf', 'prescriptions', 'teleconsultations'];
     $template = implode('/', array_map(function ($part) use ($static, &$ids) {
         if (in_array($part, $static, true)) return $part;
         $ids[] = $part;
@@ -901,7 +901,7 @@ function mobileDispatch(string $route, array $ids): void
             $a = mAuth();
             if (subIsOnline($a)) mJson(subDependentsResponse($a));
             mJson(['dependents' => [], 'requests' => [], 'canRequestChanges' => false,
-                'info' => t('Les ayants droit sont gérés par votre entreprise.', 'Dependants are managed by your employer.')]);
+                'info' => t('Les ayants droit sont gérés par votre souscripteur.', 'Dependants are managed by your policyholder organisation.')]);
 
         // ── Claims ──
         case 'GET claim-types':
@@ -1074,6 +1074,19 @@ function mobileDispatch(string $route, array $ids): void
                 ON DUPLICATE KEY UPDATE adherent_id = VALUES(adherent_id), locale = VALUES(locale), app_version = VALUES(app_version)')
                 ->execute([$a['id'], $token, substr((string)($in['platform'] ?? 'ios'), 0, 20), substr((string)($in['locale'] ?? ''), 0, 20), substr((string)($in['appVersion'] ?? ''), 0, 20)]);
             mEmpty();
+
+        // ── Prescriptions and teleconsultations (member portal tabs, see care.php) ──
+        case 'GET prescriptions':
+            $a = mAuth();
+            mRequireCover($a);
+            require_once __DIR__ . '/care.php';
+            mJson(['prescriptions' => carePrescriptions($a)]);
+
+        case 'GET teleconsultations':
+            $a = mAuth();
+            mRequireCover($a);
+            require_once __DIR__ . '/care.php';
+            mJson(['teleconsultations' => careTeleconsultations($a)]);
 
         // ── Feedback and assistant ──
         case 'POST feedback':

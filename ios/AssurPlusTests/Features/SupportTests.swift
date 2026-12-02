@@ -113,6 +113,25 @@ struct SupportTests {
         #expect(model.loadError == nil)
     }
 
+    @Test func prescriptionsAndTeleconsultationsDecode() async throws {
+        let env = makeMockEnvironment()
+        try await signIn(env)
+        let prescriptions = try await env.api.prescriptions().prescriptions
+        #expect(prescriptions.map(\.number) == ["ORD-7KQ2MX", "ORD-3HT9WA"])
+        #expect(prescriptions[1].lines.first?.remaining == 2)
+        #expect(prescriptions[1].status.tone == .warning)
+        let consultations = try await env.api.teleconsultations().teleconsultations
+        #expect(consultations.first?.phase == .open && consultations.first?.joinURL != nil)
+        #expect(consultations.last?.joinURL == nil)
+    }
+
+    @Test func teleconsultationFromTheServerShape() throws {
+        let json = #"{"teleconsultations":[{"id":"tlc_61","number":"TLC-4SWCTY","scheduledAt":"2026-11-17T06:21:23Z","durationMinutes":30,"opensAt":"2026-11-17T05:51:23Z","closesAt":"2026-11-17T08:51:23Z","phase":"later","status":{"code":"expired","label":"Expirée"},"provider":"Clinique","doctor":null,"reason":null,"message":"Lien expiré","joinURL":null}]}"#
+        let decoded = try JSONCoding.decoder().decode(TeleconsultationsResponse.self, from: Data(json.utf8))
+        #expect(decoded.teleconsultations.first?.phase == .unknown)
+        #expect(decoded.teleconsultations.first?.status.tone == .danger)
+    }
+
     @Test func mockAnswersByTopic() {
         #expect(MockServer.cannedAnswer(to: "How do I submit a CLAIM?").contains("Sinistres"))
         #expect(MockServer.cannedAnswer(to: "Quel est mon taux ?").contains("Mon contrat"))

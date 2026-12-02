@@ -94,6 +94,10 @@ private struct ProfileContent: View {
                 if env.session.can(.vaultView) {
                     NavigationLink(value: Route.vault) { Label("Dossier médical", systemImage: "lock.doc") }
                 }
+                if env.session.can(.claimsView) {
+                    NavigationLink(value: Route.prescriptions) { Label("Mes ordonnances", systemImage: "pills") }
+                    NavigationLink(value: Route.teleconsultations) { Label("Mes téléconsultations", systemImage: "video") }
+                }
             }
 
             Section("Sécurité") {

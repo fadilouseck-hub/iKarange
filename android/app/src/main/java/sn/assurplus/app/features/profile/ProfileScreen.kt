@@ -163,6 +163,10 @@ fun ProfileScreen() {
             if (env.session.can(Permission.vaultView)) {
                 FormRow(t("Dossier médical"), symbol = "lock.doc", chevron = true, onClick = { env.router.push(Route.Vault) })
             }
+            if (env.session.can(Permission.claimsView)) {
+                FormRow(t("Mes ordonnances"), symbol = "pills", chevron = true, onClick = { env.router.push(Route.Prescriptions) })
+                FormRow(t("Mes téléconsultations"), symbol = "video", chevron = true, onClick = { env.router.push(Route.Teleconsultations) })
+            }
         }
 
         FormSection(header = t("Sécurité")) {

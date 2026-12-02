@@ -1,7 +1,9 @@
 package sn.assurplus.app
 
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -246,6 +248,19 @@ class AcceptanceTests {
         compose.tag("tab.card").performClick()
         compose.tag("card.qr", 10_000)
         assertTrue("only their own card", compose.onAllNodesWithTag("card.beneficiary.ben_awa").fetchSemanticsNodes().isEmpty())
+    }
+
+    // Mes ordonnances and Mes téléconsultations — port of the iOS `CareTests`.
+    @Test fun prescriptionsAndTeleconsultations() {
+        launch("principal")
+        compose.tag("home.action.prescriptions", 10_000).performSemanticsAction(SemanticsActions.OnClick) // may sit under the floating menu
+        compose.tag("prescription.number.ord_1", 10_000)
+        assertTrue("no prices", compose.onAllNodes(hasText("FCFA", substring = true)).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Partiellement délivrée").assertExists()
+        compose.tag("nav.back").performClick()
+        compose.tag("home.action.teleconsultations", 10_000).performSemanticsAction(SemanticsActions.OnClick) // may sit under the floating menu
+        compose.tag("teleconsultation.join.tlc_1", 10_000)
+        assertTrue(compose.onAllNodesWithTag("teleconsultation.join.tlc_2").fetchSemanticsNodes().isEmpty())
     }
 
     // Assistant (floating ring button above the menu) and feedback form — port of the iOS `SupportTests`.

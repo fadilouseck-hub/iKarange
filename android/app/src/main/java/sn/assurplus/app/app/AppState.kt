@@ -168,6 +168,8 @@ sealed class Route {
     data object Payments : Route()
     data object Vault : Route()
     data object Notifications : Route()
+    data object Prescriptions : Route()
+    data object Teleconsultations : Route()
     data class Claim(val id: String) : Route()
     data class Payment(val id: String) : Route()
 }

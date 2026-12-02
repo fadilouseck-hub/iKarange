@@ -233,6 +233,12 @@ struct AssurAPI: Sendable {
         _ = try await client.send(Endpoint<EmptyResponse>(.post, "devices", body: registration))
     }
 
+    // MARK: Prescriptions and teleconsultations
+
+    func prescriptions() async throws -> PrescriptionsResponse { try await client.send(Endpoint(.get, "prescriptions")) }
+
+    func teleconsultations() async throws -> TeleconsultationsResponse { try await client.send(Endpoint(.get, "teleconsultations")) }
+
     // MARK: Feedback and assistant
 
     func sendFeedback(_ request: FeedbackRequest) async throws -> FeedbackReceipt {

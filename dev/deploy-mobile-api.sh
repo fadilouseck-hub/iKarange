@@ -33,7 +33,7 @@ echo "→ Backing up files that will change"
 
 echo "→ Uploading"
 "${SSH[@]}" "$TARGET" "mkdir -p '$REMOTE_DIR/src/api/mobile' '$REMOTE_DIR/src/pages/public' '$REMOTE_DIR/src/core/Subscription' '$REMOTE_DIR/src/api/applications-mobiles' '$REMOTE_DIR/config/subscription' && mkdir -p -m 750 '$REMOTE_DIR/storage/mail' '$REMOTE_DIR/storage/subscriptions'"
-scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/mobile/index.php" "$LOCAL/src/api/mobile/assistant.php" "$LOCAL/src/api/mobile/subscription.php" "$TARGET:$REMOTE_DIR/src/api/mobile/"
+scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/mobile/index.php" "$LOCAL/src/api/mobile/assistant.php" "$LOCAL/src/api/mobile/subscription.php" "$LOCAL/src/api/mobile/care.php" "$TARGET:$REMOTE_DIR/src/api/mobile/"
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Mailer.php" "$LOCAL/src/core/Pdf.php" "$LOCAL/src/core/SecureFiles.php" "$LOCAL/src/core/AccountDeletion.php" "$TARGET:$REMOTE_DIR/src/core/"
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Subscription/autoload.php" "$LOCAL/src/core/Subscription/Support.php" "$LOCAL/src/core/Subscription/Settings.php" \
   "$LOCAL/src/core/Subscription/Catalog.php" "$LOCAL/src/core/Subscription/Matrix.php" "$LOCAL/src/core/Subscription/Questionnaire.php" \
@@ -50,7 +50,7 @@ scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/applications-mobiles/souscripti
 "${SSH[@]}" "$TARGET" "test -f '$REMOTE_DIR/config/public_legal.php'" || scp -o ControlPath="$CONTROL" -q "$LOCAL/config/public_legal.php" "$TARGET:$REMOTE_DIR/config/"
 
 echo "→ Installing (tables, seeding, router hooks, secret)"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in src/api/mobile/index.php src/api/mobile/assistant.php src/api/mobile/subscription.php src/pages/public/privacy.php src/pages/public/account-deletion.php src/pages/public/payment-link.php src/core/Mailer.php src/core/Pdf.php src/core/SecureFiles.php src/core/AccountDeletion.php src/core/Subscription/*.php config/subscription/defaults.php database/install_mobile_api.php database/import_subscription_matrix.php database/import_subscription_formulas.php src/api/applications-mobiles/souscriptions.php; do php -l \$f >/dev/null || { echo \"✗ \$f\"; exit 1; }; done && php database/install_mobile_api.php && php -l src/router.php"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in src/api/mobile/index.php src/api/mobile/assistant.php src/api/mobile/subscription.php src/api/mobile/care.php src/pages/public/privacy.php src/pages/public/account-deletion.php src/pages/public/payment-link.php src/core/Mailer.php src/core/Pdf.php src/core/SecureFiles.php src/core/AccountDeletion.php src/core/Subscription/*.php config/subscription/defaults.php database/install_mobile_api.php database/import_subscription_matrix.php database/import_subscription_formulas.php src/api/applications-mobiles/souscriptions.php; do php -l \$f >/dev/null || { echo \"✗ \$f\"; exit 1; }; done && php database/install_mobile_api.php && php -l src/router.php"
 
 echo "→ Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/api/mobile/v1/me")

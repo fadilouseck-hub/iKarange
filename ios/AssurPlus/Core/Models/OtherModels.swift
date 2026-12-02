@@ -236,3 +236,62 @@ struct AssistantRequest: Codable, Equatable, Sendable {
 struct AssistantReply: Codable, Equatable, Sendable {
     let message: AssistantMessage
 }
+
+// MARK: - Prescriptions (ordonnances)
+
+/// A prescription written by a network provider. The member shows its number at the pharmacy; no prices.
+struct Prescription: Codable, Equatable, Sendable, Identifiable {
+    struct Line: Codable, Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        let dosage: String?
+        let prescribed: Int
+        let dispensed: Int
+        let remaining: Int
+    }
+    struct Dispensing: Codable, Equatable, Sendable {
+        let date: LocalDay?
+        let pharmacy: String?
+    }
+    let id: String
+    let number: String
+    let prescribedOn: LocalDay?
+    let expiresOn: LocalDay?
+    let status: ServerStatus
+    let prescriber: String?
+    let provider: String?
+    let notes: String?
+    let lines: [Line]
+    let dispensings: [Dispensing]
+}
+
+struct PrescriptionsResponse: Codable, Equatable, Sendable {
+    let prescriptions: [Prescription]
+}
+
+// MARK: - Teleconsultations
+
+struct Teleconsultation: Codable, Equatable, Sendable, Identifiable {
+    /// "upcoming" (link not open yet), "open" (can be joined), "closed".
+    enum Phase: String, Codable, Sendable { case upcoming, open, closed, unknown
+        init(from decoder: Decoder) throws { self = Phase(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown }
+    }
+    let id: String
+    let number: String
+    let scheduledAt: Date
+    let durationMinutes: Int
+    let opensAt: Date
+    let closesAt: Date
+    let phase: Phase
+    let status: ServerStatus
+    let provider: String?
+    let doctor: String?
+    let reason: String?
+    let message: String?
+    /// Only while the call window is open: the member's video link (opened in the browser).
+    let joinURL: URL?
+}
+
+struct TeleconsultationsResponse: Codable, Equatable, Sendable {
+    let teleconsultations: [Teleconsultation]
+}

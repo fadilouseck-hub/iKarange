@@ -730,6 +730,26 @@
         }
       }
     },
+    "Aucune ordonnance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No prescriptions"
+          }
+        }
+      }
+    },
+    "Aucune téléconsultation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No teleconsultations"
+          }
+        }
+      }
+    },
     "Authentification échouée. Réessayez ou reconnectez-vous.": {
       "localizations": {
         "en": {
@@ -1751,6 +1771,26 @@
         }
       }
     },
+    "Délivré : %lld · reste %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dispensed: %lld · %lld left"
+          }
+        }
+      }
+    },
+    "Délivrée par %@ le %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dispensed by %1$@ on %2$@"
+          }
+        }
+      }
+    },
     "Détail de la prime": {
       "extractionState": "stale",
       "localizations": {
@@ -1879,6 +1919,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Save and sign in"
+          }
+        }
+      }
+    },
+    "Entièrement délivré": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fully dispensed"
           }
         }
       }
@@ -2587,6 +2637,16 @@
         }
       }
     },
+    "Les ordonnances faites par les prestataires du réseau apparaîtront ici, avec le numéro à présenter à la pharmacie.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prescriptions written by network providers will appear here, with the number to show at the pharmacy."
+          }
+        }
+      }
+    },
     "Lien": {
       "localizations": {
         "en": {
@@ -2653,6 +2713,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Thank you, message sent"
+          }
+        }
+      }
+    },
+    "Mes ordonnances": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My prescriptions"
+          }
+        }
+      }
+    },
+    "Mes téléconsultations": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My teleconsultations"
           }
         }
       }
@@ -3177,6 +3257,16 @@
         }
       }
     },
+    "N° à présenter à la pharmacie": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Number to show at the pharmacy"
+          }
+        }
+      }
+    },
     "Né(e) le %@": {
       "localizations": {
         "en": {
@@ -3377,6 +3467,16 @@
         }
       }
     },
+    "Pharmacie": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pharmacy"
+          }
+        }
+      }
+    },
     "Pharmacies": {
       "localizations": {
         "en": {
@@ -3543,6 +3643,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Who received the care?"
+          }
+        }
+      }
+    },
+    "Prescrite le %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prescribed on %@"
           }
         }
       }
@@ -3748,6 +3858,16 @@
         }
       }
     },
+    "Quand un prestataire du réseau vous propose une téléconsultation, elle apparaît ici. Vous pourrez la rejoindre à l'heure prévue.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When a network provider offers you a teleconsultation, it appears here. You can join it at the scheduled time."
+          }
+        }
+      }
+    },
     "Quel type de prestation ?": {
       "localizations": {
         "en": {
@@ -3855,6 +3975,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Rejected"
+          }
+        }
+      }
+    },
+    "Rejoindre": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Join"
           }
         }
       }
@@ -4634,6 +4764,16 @@
         }
       }
     },
+    "Téléconsultation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teleconsultation"
+          }
+        }
+      }
+    },
     "Téléphone": {
       "localizations": {
         "en": {
@@ -4741,6 +4881,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Vaccines"
+          }
+        }
+      }
+    },
+    "Valable jusqu'au %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Valid until %@"
           }
         }
       }

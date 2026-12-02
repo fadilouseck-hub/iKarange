@@ -7,10 +7,11 @@ struct ServerStatus: Codable, Hashable, Sendable {
 
     var tone: StatusTone {
         switch code {
-        case "active", "succeeded", "validated", "paid", "approved", "covered": .success
+        case "active", "succeeded", "validated", "paid", "approved", "covered", "issued", "dispensed", "completed": .success
         case "pending", "pending_payment", "processing", "submitted", "in_review", "under_review",
-             "pre_validated", "documents_requested", "requested", "info_requested": .warning
-        case "suspended", "rejected", "failed", "expired", "terminated", "cancelled": .danger
+             "pre_validated", "documents_requested", "requested", "info_requested", "partially_dispensed", "in_progress": .warning
+        case "suspended", "rejected", "failed", "expired", "terminated", "cancelled", "missed": .danger
+        case "scheduled": .info
         default: .neutral
         }
     }

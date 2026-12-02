@@ -12,6 +12,8 @@ enum Route: Hashable {
     case payments
     case vault
     case notifications
+    case prescriptions
+    case teleconsultations
     case claim(id: String)
     case payment(id: String)
 }

@@ -230,6 +230,8 @@ struct RouteDestination: View {
         case .payments: PaymentHistoryView()
         case .vault: VaultView()
         case .notifications: NotificationsView()
+        case .prescriptions: PrescriptionsView()
+        case .teleconsultations: TeleconsultationsView()
         case .claim(let id): ClaimDetailView(claimId: id)
         case .payment(let id): PaymentDetailView(paymentId: id)
         }

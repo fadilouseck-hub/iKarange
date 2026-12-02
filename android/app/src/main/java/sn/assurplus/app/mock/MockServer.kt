@@ -205,7 +205,38 @@ class MockServer(
         "subscription", "questionnaire", "application", "cancel",
         "termination-requests", "dependents", "requests", "payment-methods", "payments", "claim-types", "claims",
         "documents", "ocr", "submit", "vault", "file", "providers", "network.pdf", "notifications", "read-all",
-        "read", "devices", "uploads", "feedback", "assistant", "messages",
+        "read", "devices", "uploads", "feedback", "assistant", "messages", "prescriptions", "teleconsultations",
+    )
+
+    /** Fictional prescriptions, same as iOS (no prices: the member never sees them). */
+    private val samplePrescriptions = listOf(
+        Prescription(
+            "ord_1", "ORD-7KQ2MX", LocalDay(2026, 11, 28), LocalDay(2027, 2, 26), ServerStatus("issued", "Émise"),
+            "Dr Mamadou Sarr", "Clinique de la Madeleine", null,
+            listOf(
+                Prescription.Line("ol_1", "Amoxicilline 1 g comprimé", "1 comprimé matin et soir pendant 7 jours", 2, 0, 2),
+                Prescription.Line("ol_2", "Paracétamol 500 mg comprimé", "1 à 2 comprimés si douleur, 3 fois par jour maximum", 1, 0, 1),
+            ),
+        ),
+        Prescription(
+            "ord_2", "ORD-3HT9WA", LocalDay(2026, 10, 14), LocalDay(2027, 1, 12), ServerStatus("partially_dispensed", "Partiellement délivrée"),
+            "Dr Aïssatou Ba", "Cabinet médical Mermoz", null,
+            listOf(Prescription.Line("ol_3", "Metformine 850 mg comprimé", "1 comprimé à chaque repas", 3, 1, 2)),
+            listOf(Prescription.Dispensing(LocalDay(2026, 10, 15), "Pharmacie Mermoz")),
+        ),
+    )
+
+    /** One teleconsultation that can be joined now, one completed. */
+    private fun sampleTeleconsultations(now: Instant = Instant.now()) = listOf(
+        Teleconsultation(
+            "tlc_1", "TLC-8RN4QD", now.plusSeconds(5 * 60), 20, now.minusSeconds(25 * 60), now.plusSeconds(65 * 60), "open",
+            ServerStatus("scheduled", "Planifiée"), "Clinique de la Madeleine", "Dr Mamadou Sarr", "Suivi tension artérielle", null,
+            "https://assurplus.mcedge.sn/visio/demo",
+        ),
+        Teleconsultation(
+            "tlc_2", "TLC-2PC7LE", now.minusSeconds(9 * 86_400), 30, now.minusSeconds(9 * 86_400 + 1_800), now.minusSeconds(9 * 86_400 - 3_600), "closed",
+            ServerStatus("completed", "Terminée"), "Cabinet médical Mermoz", "Dr Aïssatou Ba", null, "Téléconsultation terminée.", null,
+        ),
     )
 
     /** Scripted answers standing in for the server-side model (the mock flavor has no network). */
@@ -386,6 +417,9 @@ class MockServer(
                 empty
             }
             "POST devices" -> empty
+
+            "GET prescriptions" -> json(PrescriptionsResponse(samplePrescriptions))
+            "GET teleconsultations" -> json(TeleconsultationsResponse(sampleTeleconsultations()))
 
             "POST feedback" -> {
                 val feedback = body<FeedbackRequest>(request)

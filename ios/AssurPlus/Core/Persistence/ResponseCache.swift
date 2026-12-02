@@ -12,7 +12,7 @@ protocol ResponseCache: AnyObject {
 
 enum CacheKey: String, CaseIterable {
     case me, dashboard, card, policy, dependents, claims, claimTypes, providers, payments, notifications
-    case vault, products, qrTokens, claimDraft
+    case vault, products, qrTokens, claimDraft, prescriptions, teleconsultations
 }
 
 @Model

@@ -374,6 +374,10 @@ private struct QuickActions: View {
         if env.session.can(.paymentsView) {
             list.append(Action(id: "payments", title: String(localized: "Paiements", bundle: .appLanguage), symbol: "creditcard") { router.homePath.append(Route.payments) })
         }
+        if env.session.can(.claimsView) {
+            list.append(Action(id: "prescriptions", title: String(localized: "Ordonnances", bundle: .appLanguage), symbol: "pills") { router.homePath.append(Route.prescriptions) })
+            list.append(Action(id: "teleconsultations", title: String(localized: "Téléconsultation", bundle: .appLanguage), symbol: "video") { router.homePath.append(Route.teleconsultations) })
+        }
         if env.session.can(.vaultView) {
             list.append(Action(id: "vault", title: String(localized: "Dossier médical", bundle: .appLanguage), symbol: "lock.doc") { router.homePath.append(Route.vault) })
         }

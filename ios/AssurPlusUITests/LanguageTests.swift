@@ -34,6 +34,8 @@ final class LanguageTests: XCTestCase {
         screenshot(signedIn, "en-claims")
 
         signedIn.buttons["tab.profile"].tap()
+        signedIn.switches["profile.biometrics"].waitToExist()
+        signedIn.swipeUp()
         signedIn.buttons["profile.language"].waitToExist().tap()
         signedIn.buttons["Français"].waitToExist().tap()
         XCTAssertTrue(signedIn.navigationBars["Profil"].waitForExistence(timeout: 5))

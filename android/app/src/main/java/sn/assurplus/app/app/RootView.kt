@@ -54,6 +54,8 @@ import kotlinx.coroutines.launch
 import sn.assurplus.app.core.l10n.t
 import sn.assurplus.app.core.model.Permission
 import sn.assurplus.app.designsystem.*
+import sn.assurplus.app.features.care.PrescriptionsScreen
+import sn.assurplus.app.features.care.TeleconsultationsScreen
 import sn.assurplus.app.features.support.AssistantOrb
 import sn.assurplus.app.features.support.AssistantScreen
 import sn.assurplus.app.features.support.FeedbackScreen
@@ -296,6 +298,8 @@ fun RouteDestination(route: Route, onBack: () -> Unit) {
         Route.Payments -> PaymentHistoryScreen(onBack)
         Route.Vault -> VaultScreen(onBack)
         Route.Notifications -> NotificationsScreen(onBack)
+        Route.Prescriptions -> PrescriptionsScreen(onBack)
+        Route.Teleconsultations -> TeleconsultationsScreen(onBack)
         is Route.Claim -> ClaimDetailScreen(route.id, onBack)
         is Route.Payment -> PaymentDetailScreen(route.id, onBack)
     }

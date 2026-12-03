@@ -129,16 +129,15 @@ private fun QuestionAttachment(model: SubscriptionViewModel, ref: String, questi
         val focus = LocalFocusManager.current
         TextLink(if (document == null) t("Joindre") else t("Remplacer"), { focus.clearFocus(); picking = true }, enabled = progress == null, tag = "question.$ref.${question.id}.attach")
     }
-    if (picking) {
-        DocumentPicker(
-            visible = true,
-            onDismiss = { picking = false },
-            title = question.label,
-            baseName = "$kind-$ref",
-            sampleTitle = t("Utiliser un document d'exemple"),
-            sample = { MockDocuments.sampleDocument(question.label) },
-        ) { picked -> model.startUpload(ref, kind, picked.file) }
-    }
+    // Always composed (only the sheet is shown or hidden) so the launchers still receive the chosen photo or file.
+    DocumentPicker(
+        visible = picking,
+        onDismiss = { picking = false },
+        title = question.label,
+        baseName = "$kind-$ref",
+        sampleTitle = t("Utiliser un document d'exemple"),
+        sample = { MockDocuments.sampleDocument(question.label) },
+    ) { picked -> model.startUpload(ref, kind, picked.file) }
 }
 
 @Composable

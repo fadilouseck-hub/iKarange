@@ -624,19 +624,19 @@
     "kind": "photo",
     "label": "Photo",
     "appliesTo": "all",
-    "required": true
+    "required": false
    },
    {
     "kind": "identity",
     "label": "Copie de la pièce d'identité",
     "appliesTo": "adult",
-    "required": true
+    "required": false
    },
    {
     "kind": "birth_certificate",
     "label": "Extrait de naissance ou CNI",
     "appliesTo": "minor",
-    "required": true
+    "required": false
    },
    {
     "kind": "vaccination",

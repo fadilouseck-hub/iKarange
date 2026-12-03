@@ -410,7 +410,8 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
 
     /** Documents asked per beneficiary, as the server lists them (or derived from the questionnaire before the first save). */
     fun requiredDocuments(member: MemberDraft): List<RequiredDocument> {
-        val fromServer = application?.requiredDocuments.orEmpty().filter { it.memberRef == member.ref }
+        // Attachments are optional in the app, even when an older server still marks them required.
+        val fromServer = application?.requiredDocuments.orEmpty().filter { it.memberRef == member.ref }.map { it.copy(required = false) }
         if (fromServer.isNotEmpty()) return fromServer
         val questionnaire = questionnaire ?: return emptyList()
         val age = member.age ?: return emptyList()

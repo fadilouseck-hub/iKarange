@@ -281,7 +281,7 @@ class SubscriptionEngineTests {
 
         val general = subscriptionFixture.questionnaire.general.map { SubscriptionAnswer(it.id, "false") }
         val noDocuments = engine.missing(members, general, emptySet())
-        assertEquals(6, noDocuments.size) // photo + identity / birth certificate, per beneficiary
+        assertTrue(noDocuments.isEmpty()) // documents are optional
         val documents = setOf("m1" to "photo", "m1" to "identity", "m2" to "photo", "m2" to "identity", "m3" to "photo", "m3" to "birth_certificate")
         assertTrue(engine.missing(members, general, documents).isEmpty())
         assertTrue(engine.missing(members, emptyList(), documents).all { it.startsWith("Questions générales") })
@@ -422,9 +422,11 @@ class SubscriptionFlowTests {
         assertEquals(Step.documents, model.step)
 
         // Documents per beneficiary.
-        assertFalse(model.documentsComplete)
+        // Attachments are optional: the step is already complete; the photo and ID are still uploaded.
+        assertTrue(model.documentsComplete)
+        assertTrue(model.members.all { member -> model.requiredDocuments(member).none { it.required } })
         for (member in model.members) {
-            for (required in model.requiredDocuments(member).filter { it.required }) model.uploadDocument(member.ref, required.kind, photo)
+            for (required in model.requiredDocuments(member).filter { it.kind != "vaccination" }) model.uploadDocument(member.ref, required.kind, photo)
         }
         assertNull(model.error)
         assertTrue(model.documentsComplete)

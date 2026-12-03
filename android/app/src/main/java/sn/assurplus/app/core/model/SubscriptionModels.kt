@@ -458,12 +458,18 @@ data class QuoteMember(
 
 /**
  * Servers deployed before the `document` kind send the vaccination question as free text ("attach the booklet…"):
- * show it as the attachment it is meant to be.
+ * show it as the attachment it is meant to be. Attachments never block the application: every document
+ * (and every attachment question) is optional, whatever an older server says.
  */
 fun SubscriptionQuestionnaire.withLegacyAttachments(): SubscriptionQuestionnaire = copy(
     sections = sections.map { section ->
         section.copy(questions = section.questions.map { q ->
-            if (q.id == "vaccins" && q.kind == QuestionKind.text) q.copy(kind = QuestionKind.document, documentKind = "vaccination") else q
+            when {
+                q.id == "vaccins" && q.kind == QuestionKind.text -> q.copy(kind = QuestionKind.document, documentKind = "vaccination", required = false)
+                q.kind == QuestionKind.document -> q.copy(required = false)
+                else -> q
+            }
         })
     },
+    documents = documents.map { it.copy(required = false) },
 )

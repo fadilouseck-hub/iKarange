@@ -39,7 +39,9 @@ import sn.assurplus.app.mock.MockDocuments
 /** Documents per beneficiary (photo, identity or birth certificate, optional vaccination booklet), uploaded with the resumable uploader. */
 @Composable
 internal fun DocumentsStep(model: SubscriptionViewModel) {
-    var picking by remember { mutableStateOf<RequiredDocument?>(null) }
+    // The picker stays composed after its sheet closes: the photo/file/scanner launchers must still be registered when the result comes back.
+    var target by remember { mutableStateOf<RequiredDocument?>(null) }
+    var showPicker by remember { mutableStateOf(false) }
     Column(Modifier.testTag("documents.list"), verticalArrangement = Arrangement.spacedBy(DS.Spacing.l)) {
         Text(t("Pièces à fournir"), style = DS.Typography.title, color = DS.Palette.textPrimary)
         Text(
@@ -52,7 +54,7 @@ internal fun DocumentsStep(model: SubscriptionViewModel) {
                 Text(member.relation.label, style = DS.Typography.caption, color = DS.Palette.textSecondary)
                 model.requiredDocuments(member).forEach { required ->
                     Hairline()
-                    DocumentRow(model, required) { picking = required }
+                    DocumentRow(model, required) { target = required; showPicker = true }
                 }
             }
         }
@@ -65,10 +67,10 @@ internal fun DocumentsStep(model: SubscriptionViewModel) {
             )
         }
     }
-    picking?.let { required ->
+    target?.let { required ->
         DocumentPicker(
-            visible = true,
-            onDismiss = { picking = null },
+            visible = showPicker,
+            onDismiss = { showPicker = false },
             title = required.label,
             baseName = "${required.kind}-${required.memberRef}",
             sampleTitle = t("Utiliser un document d'exemple"),

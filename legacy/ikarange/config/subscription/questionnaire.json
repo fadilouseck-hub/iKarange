@@ -749,21 +749,21 @@
    "label": "Photo",
    "labelEn": "Photo",
    "appliesTo": "all",
-   "required": true
+   "required": false
   },
   {
    "kind": "identity",
    "label": "Copie de la pièce d'identité",
    "labelEn": "Copy of the identity document",
    "appliesTo": "adult",
-   "required": true
+   "required": false
   },
   {
    "kind": "birth_certificate",
    "label": "Extrait de naissance ou CNI",
    "labelEn": "Birth certificate or national ID card",
    "appliesTo": "minor",
-   "required": true
+   "required": false
   },
   {
    "kind": "vaccination",

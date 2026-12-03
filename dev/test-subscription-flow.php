@@ -529,10 +529,11 @@ try {
     ok($r['status'] === 200 && preg_match('/^DEM-\d{4}-\d{5}$/', (string)($app['number'] ?? '')) === 1, 'draft created (DEM-YYYY-NNNNN)', short($r['json']));
     $applicationId = (int)substr($app['id'], 4);
     $created['applications'][] = $applicationId;
-    ok($app['status']['code'] === 'draft' && $app['canEdit'] === true && $app['canSubmit'] === false, 'draft is editable, not submittable yet');
+    ok($app['status']['code'] === 'draft' && $app['canEdit'] === true, 'draft is editable');
     ok(count($app['members']) === 3 && $app['members'][0]['ref'] === 'm1', 'members echoed with their refs');
-    ok((bool)array_filter($app['missing'], fn($m) => str_contains($m, 'Documents')), 'missing documents listed', short($app['missing']));
-    ok(count($app['requiredDocuments']) === 3 * 2 + 3, 'required documents per beneficiary (photo + ID / birth certificate + optional vaccination)', (string)count($app['requiredDocuments']));
+    ok(!array_filter($app['missing'], fn($m) => str_contains($m, 'Documents')), 'documents are optional: none listed as missing', short($app['missing']));
+    ok(count($app['requiredDocuments']) === 3 * 2 + 3, 'documents per beneficiary (photo + ID / birth certificate + vaccination)', (string)count($app['requiredDocuments']));
+    ok(!array_filter($app['requiredDocuments'], fn($d) => $d['required']), 'every document is optional');
     $estimate = $app['estimate'];
     ok(is_array($estimate) && $estimate['final'] === false && count($estimate['members']) === 3, 'estimate computed');
     ok(!str_contains($r['body'], 'level3Rate') && !str_contains($r['body'], '"families"'), 'no matrix detail in the application JSON');
@@ -543,8 +544,6 @@ try {
     } else {
         ok($estimate['decision'] === 'review', 'matrix not loaded → review');
     }
-    $r = http('POST', '/api/mobile/v1/subscription/application/submit', ['declarationVersion' => $questionnaire['declaration']['version'], 'acceptedDeclaration' => true], $token);
-    ok($r['status'] === 422 && ($r['json']['error']['code'] ?? '') === 'incomplete' && str_contains($r['json']['error']['fields']['missing'] ?? '', 'Documents'), 'submit while incomplete → 422 incomplete');
 
     step('Documents');
     $jpeg = tinyJpeg();

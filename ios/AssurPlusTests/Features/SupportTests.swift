@@ -125,6 +125,20 @@ struct SupportTests {
         #expect(consultations.last?.joinURL == nil)
     }
 
+    @Test func prescriptionsAndTeleconsultationsMissingOnTheServerAreEmpty() async throws {
+        let transport = StubTransport { _, _ in (404, Fixture.error("not_found", "Élément introuvable.")) }
+        let env = environment(on: transport)
+        let prescriptions = RemoteResource(cache: env.cache, key: .prescriptions) { try await env.api.prescriptions() }
+        await prescriptions.load()
+        #expect(prescriptions.error == nil && prescriptions.value?.prescriptions.isEmpty == true)
+        let consultations = RemoteResource(cache: env.cache, key: .teleconsultations) { try await env.api.teleconsultations() }
+        await consultations.load()
+        #expect(consultations.error == nil && consultations.value?.teleconsultations.isEmpty == true)
+        // Any other failure is still an error.
+        let failing = environment(on: StubTransport { _, _ in (500, Fixture.error("server_error", "Erreur.")) })
+        await #expect(throws: APIError.self) { _ = try await failing.api.prescriptions() }
+    }
+
     @Test func teleconsultationFromTheServerShape() throws {
         let json = #"{"teleconsultations":[{"id":"tlc_61","number":"TLC-4SWCTY","scheduledAt":"2026-11-17T06:21:23Z","durationMinutes":30,"opensAt":"2026-11-17T05:51:23Z","closesAt":"2026-11-17T08:51:23Z","phase":"later","status":{"code":"expired","label":"Expirée"},"provider":"Clinique","doctor":null,"reason":null,"message":"Lien expiré","joinURL":null}]}"#
         let decoded = try JSONCoding.decoder().decode(TeleconsultationsResponse.self, from: Data(json.utf8))

@@ -2,7 +2,7 @@ import XCTest
 
 /// Acceptance scenario 1 — online subscription with underwriting approval: create an account → choose a formula →
 /// add a child → medical questionnaire for each beneficiary → documents → estimate → declaration → submit →
-/// (MockAPI approves) → pay the premium → member number → a card for each beneficiary.
+/// (MockAPI approves at once, as the server's `autoApprove`) → pay the premium → member number → a card for each beneficiary.
 final class SubscriptionAcceptanceTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -72,7 +72,10 @@ final class SubscriptionAcceptanceTests: XCTestCase {
         answerNo(prefix: "question.general.")
         next.tap()
 
-        // 5. Documents: MockAPI offers a sample document (no camera in the Simulator), same upload pipeline.
+        // 5. Documents: all optional (never block Continuer). MockAPI offers a sample document (no camera in the
+        //    Simulator), same upload pipeline.
+        XCTAssertTrue(next.waitToExist().isEnabled)
+        XCTAssertFalse(app.descendants(matching: .any)["subscription.documents.missing"].firstMatch.exists)
         for id in ["m1.photo", "m1.identity", "m2.photo", "m2.birth_certificate"] {
             app.buttons["subscription.document.\(id)"].waitToExist().tap()
             app.buttons[L("Utiliser un document d'exemple", "Use a sample document")].waitToExist().tap()
@@ -88,17 +91,13 @@ final class SubscriptionAcceptanceTests: XCTestCase {
         screenshot(app, "subscription-estimate")
         next.tap()
 
-        // 7. Declaration, then submission.
+        // 7. Declaration, then submission: no medical review needed → the (mock) insurer accepts at once,
+        //    straight to the payment of the premium.
         toggleOn(app.switches["subscription.acceptDeclaration"].waitToExist())
         next.tap()
-        let number = app.descendants(matching: .any)["subscription.applicationNumber"].firstMatch.waitToExist(15)
-        XCTAssertTrue(number.label.contains("DEM-2026-"), number.label)
-        screenshot(app, "subscription-submitted")
-        app.buttons["subscription.done"].tap()
-
-        // 8. Home: the (mock) insurer approved the application → pay the premium.
-        app.buttons["home.application.pay"].waitToExist(15).tap()
-        app.buttons["payment.method.wave"].waitToExist(15).tap()
+        app.buttons["payment.method.wave"].waitToExist(15)
+        screenshot(app, "subscription-payment")
+        app.buttons["payment.method.wave"].tap()
         app.buttons["payment.pay"].tap()
         app.buttons["payment.continue"].waitToExist(20).tap()
 

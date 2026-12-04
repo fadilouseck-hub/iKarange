@@ -19,9 +19,13 @@ struct MockUnderwriting: Sendable {
     private let ageRules: MockSubscriptionFixture.Settings.AgeRules
     let formulas: [Formula]
     let memberNumberPrefix: String
+    /// Flat case-3 surcharge (server setting `medicalSurchargeRate`).
+    let medicalSurchargeRate: Int
+    /// Server setting `autoApprove`: an application that needs no medical review is approved at submission.
+    let autoApprove: Bool
 
-    /// Short labels of the lifestyle / history surcharges shown in the estimate.
-    private static let shortLabels = ["tabac": "Tabac", "alcool": "Alcool", "hospitalisation": "Hospitalisation", "operation": "Opération chirurgicale"]
+    /// Short labels of the yes/no items (as the server's ITEM_LABELS).
+    private static let shortLabels = ["tabac": "Tabac", "alcool": "Alcool", "hospitalisation": "Hospitalisation", "operation": "Opération chirurgicale", "grossesse": "Grossesse"]
     static let disclaimer = "Estimation sous réserve de validation par l'assureur."
 
     init(fixture: MockSubscriptionFixture) {
@@ -32,6 +36,8 @@ struct MockUnderwriting: Sendable {
         ageRules = fixture.settings.ageRules
         formulas = fixture.formulas
         memberNumberPrefix = fixture.settings.memberNumberPrefix
+        medicalSurchargeRate = fixture.settings.medicalSurchargeRate ?? 25
+        autoApprove = fixture.settings.autoApprove ?? true
     }
 
     // MARK: Catalog
@@ -147,34 +153,32 @@ struct MockUnderwriting: Sendable {
         }
         let base = price ?? 0
 
-        var surcharges: [Estimate.Surcharge] = []
+        // As on the server: every "yes" item gets a matrix level (1–4 or review); the medical case is the highest.
+        // Insurer rule: cases 1 and 2 keep the premium, case 3 adds one flat surcharge, case 4 refuses the beneficiary.
+        var levels = [1]
         var exclusions: [String] = []
-        var familyLevels: [String: (level: Int, rate: Int)] = [:]
+        var level3Families: [String: Int] = [:] // pathology family → highest matrix rate (only for the family limit)
         let answers = Dictionary(member.answers.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 })
 
-        func raise(_ family: String, level: Int, rate: Int = 0) {
-            let current = familyLevels[family] ?? (1, 0)
-            familyLevels[family] = (max(current.level, level), max(current.rate, rate))
-        }
-
         func score(itemId: String, label: String) {
-            guard let item = matrix[itemId] else {
+            func review() {
                 needsReview = true
                 messages.append(Message(level: .warning, text: "À évaluer par l'assureur : \(label)"))
-                return
             }
+            guard let item = matrix[itemId] else { return review() }
+            let pathology = item.family != "lifestyle" && item.family != "history"
             if item.exclusion == true {
+                levels.append(4)
                 exclusions.append(label)
             } else if item.toDefine == true {
-                needsReview = true
-                messages.append(Message(level: .warning, text: "À évaluer par l'assureur : \(label)"))
+                review()
             } else if item.level2Allowed == true {
-                raise(item.family, level: 2)
+                levels.append(2)
             } else if let rate = item.level3Rate {
-                raise(item.family, level: 3, rate: rate)
+                levels.append(3)
+                if pathology { level3Families[item.family] = max(level3Families[item.family] ?? 0, rate) }
             } else {
-                needsReview = true
-                messages.append(Message(level: .warning, text: "À évaluer par l'assureur : \(label)"))
+                review()
             }
         }
 
@@ -189,14 +193,7 @@ struct MockUnderwriting: Sendable {
             }
             switch question.kind {
             case .boolean:
-                guard let item = matrix[question.id] else { continue }
-                if item.family == "lifestyle" || item.family == "history" {
-                    if let rate = item.level3Rate, rate > 0 {
-                        surcharges.append(Estimate.Surcharge(label: Self.shortLabels[question.id] ?? question.label, rate: rate))
-                    }
-                } else {
-                    score(itemId: question.id, label: question.label)
-                }
+                score(itemId: question.id, label: Self.shortLabels[question.id] ?? question.label)
             case .pathologies:
                 for itemId in answer.items ?? [] {
                     score(itemId: itemId, label: question.items?.first { $0.id == itemId }?.label ?? itemId)
@@ -206,18 +203,22 @@ struct MockUnderwriting: Sendable {
             }
         }
 
-        // At most `maxSurchargedFamilies` pathology families carry a surcharge (highest rates kept).
-        let surcharged = familyLevels.filter { $0.value.level == 3 }
-            .sorted { $0.value.rate != $1.value.rate ? $0.value.rate > $1.value.rate : $0.key < $1.key }
-        if surcharged.count > maxSurchargedFamilies {
+        // More than `maxSurchargedFamilies` pathology families at case 3: study by the medical adviser.
+        if level3Families.count > maxSurchargedFamilies {
             needsReview = true
             messages.append(Message(level: .warning, text: "Plus de \(maxSurchargedFamilies) familles de pathologies : étude par le médecin-conseil"))
         }
-        for (family, value) in surcharged.prefix(maxSurchargedFamilies) where value.rate > 0 {
-            surcharges.append(Estimate.Surcharge(label: families[family] ?? family, rate: value.rate))
+        if levels.max() == 4, eligible {
+            eligible = false
+            let refused = exclusions.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            messages.append(Message(level: .error, text: "Souscription refusée (questionnaire médical, cas 4)" + (refused.isEmpty ? "" : " : " + refused.joined(separator: ", ")) + "."))
+        }
+        var surcharges: [Estimate.Surcharge] = []
+        if levels.contains(3) {
+            surcharges.append(Estimate.Surcharge(label: "Questionnaire médical (cas 3)", rate: medicalSurchargeRate))
         }
         if let age, (ageRules.surchargeFromAge...ageRules.surchargeToAge).contains(age) {
-            surcharges.append(Estimate.Surcharge(label: "Majoration d'âge", rate: ageRules.surchargeRate))
+            surcharges.append(Estimate.Surcharge(label: "Âge (\(ageRules.surchargeFromAge)–\(ageRules.surchargeToAge) ans)", rate: ageRules.surchargeRate))
         }
 
         // Biometrics (adults): alert levels send the file to the medical adviser; consistency checks.

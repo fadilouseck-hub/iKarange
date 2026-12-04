@@ -79,6 +79,8 @@ struct MockSubscriptionFixture: Decodable {
         let ageRules: AgeRules
         let memberNumberPrefix: String
         let maxSurchargedFamilies: Int?
+        let medicalSurchargeRate: Int?
+        let autoApprove: Bool?
     }
 
     let questionnaire: SubscriptionQuestionnaire

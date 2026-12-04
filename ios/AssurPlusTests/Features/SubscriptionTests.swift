@@ -199,7 +199,7 @@ struct SubscriptionTests {
 
     @Test func estimateRenderingInputs() async throws {
         let env = try await newApplicant()
-        let model = try await fillApplication(env, principalYes: ["tabac": [], "coeur": ["hypertension"], "sang": ["drepanocytose"]])
+        let model = try await fillApplication(env, principalYes: ["tabac": [], "coeur": ["hypertension"], "yeux": ["myopie"]])
         await model.next() // documents → estimate (saved, recomputed by the server)
         #expect(model.step == .estimate)
         let estimate = try #require(model.estimate)
@@ -210,17 +210,46 @@ struct SubscriptionTests {
         #expect(estimate.periodLabel == "par an")
         #expect(estimate.waitingPeriods == ["Lunetterie : 6 mois", "Maternité : 10 mois", "Prothèses : 10 mois", "Maladies chroniques : 12 mois"])
 
+        // Insurer rule: several case-3 items (tobacco, heart) → one flat surcharge line, no matrix rate shown.
         let principal = try #require(estimate.members.first { $0.ref == "m1" })
-        #expect(principal.surcharges == [Estimate.Surcharge(label: "Tabac", rate: 8), Estimate.Surcharge(label: "Cœur", rate: 15)])
-        #expect(principal.surchargeRate == 23)
-        #expect(principal.exclusions == ["Drépanocytose"])
+        #expect(principal.surcharges == [Estimate.Surcharge(label: "Questionnaire médical (cas 3)", rate: 25)])
+        #expect(principal.surchargeRate == 25)
+        #expect(principal.exclusions.isEmpty)
         #expect(principal.basePremium == 95_000) // sample barème, Essentiel
-        #expect(principal.surchargeAmount == 21_850)
-        #expect(principal.premium == 116_850)
+        #expect(principal.surchargeAmount == 23_750)
+        #expect(principal.premium == 118_750)
         let child = try #require(estimate.members.first { $0.ref == "m2" })
         #expect(child.surchargeRate == 0 && child.premium == 33_500)
         #expect(estimate.fees.map(\.label) == ["Frais d'adhésion"])
-        #expect(estimate.totalPremium == 116_850 + 33_500 + estimate.fees.reduce(0) { $0 + $1.amount })
+        #expect(estimate.totalPremium == 118_750 + 33_500 + estimate.fees.reduce(0) { $0 + $1.amount })
+    }
+
+    @Test func caseTwoKeepsThePremiumAndAgeAddsALine() async throws {
+        let env = try await newApplicant()
+        let principal = ApplicationMember(ref: "m1", relation: .principal, firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+                                          answers: [QuestionnaireAnswer(questionId: "yeux", value: "true", items: ["myopie"])])
+        let spouse = ApplicationMember(ref: "m2", relation: .spouse, firstName: "Moussa", lastName: "Fall", birthDate: LocalDay(year: 1968, month: 1, day: 1), gender: .male,
+                                       answers: [QuestionnaireAnswer(questionId: "tabac", value: "true")])
+        let saved = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal, spouse], general: []))
+        let estimate = try #require(saved.estimate)
+        let first = try #require(estimate.members.first { $0.ref == "m1" })
+        #expect(first.surcharges.isEmpty && first.premium == 95_000) // case 2: premium kept
+        let second = try #require(estimate.members.first { $0.ref == "m2" })
+        #expect(second.surcharges == [Estimate.Surcharge(label: "Questionnaire médical (cas 3)", rate: 25), Estimate.Surcharge(label: "Âge (56–70 ans)", rate: 25)])
+        #expect(second.surchargeRate == 50 && second.premium == 114_000)
+    }
+
+    @Test func caseFourRefusesTheBeneficiary() async throws {
+        let env = try await newApplicant()
+        let principal = ApplicationMember(ref: "m1", relation: .principal, firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+                                          answers: [QuestionnaireAnswer(questionId: "coeur", value: "true", items: ["hypertension"]),
+                                                    QuestionnaireAnswer(questionId: "sang", value: "true", items: ["drepanocytose"])])
+        let saved = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal], general: []))
+        let estimate = try #require(saved.estimate)
+        #expect(estimate.decision == .ineligible)
+        let member = try #require(estimate.members.first)
+        #expect(!member.eligible && member.premium == 0 && member.surcharges.isEmpty)
+        #expect(member.messages.contains(Message(level: .error, text: "Souscription refusée (questionnaire médical, cas 4) : Drépanocytose.")))
     }
 
     @Test func missingPriceIsZeroAndShownAsPending() async throws {
@@ -379,13 +408,12 @@ struct SubscriptionTests {
         #expect(!model.canContinue)
         model.acceptedDeclaration = true
         #expect(model.canContinue)
-        await model.next() // submit
-        #expect(model.step == .submitted)
+        await model.next() // submit: no medical review needed → approved at once, straight to payment
+        #expect(model.step == .payment)
+        #expect(model.payment != nil)
         let submitted = try #require(model.application)
-        #expect(submitted.status.code == "submitted")
         #expect(submitted.number.hasPrefix("DEM-2026-"))
 
-        // MOCK AUTO-APPROVAL: the next read returns the staff decision.
         let approved = try #require(try await env.api.application())
         #expect(approved.status.code == "approved")
         #expect(approved.estimate?.isFinal == true)
@@ -419,7 +447,7 @@ struct SubscriptionTests {
         #expect(try await env.api.dashboard().policy?.number == policy.number)
         #expect(try await env.api.invoicePDF(policyId: policy.id).starts(with: Data("%PDF".utf8)))
         let titles = try await env.api.notifications().notifications.map(\.title)
-        #expect(titles.contains("Contrat activé") && titles.contains("Demande acceptée") && titles.contains("Demande reçue"))
+        #expect(titles.contains("Contrat activé") && titles.contains("Demande acceptée"))
         #expect(try await env.api.application()?.status.code == "active")
     }
 

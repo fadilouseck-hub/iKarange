@@ -8,9 +8,9 @@ import Foundation
 /// out of the app on purpose. Test credentials: see `ios/README.md`. OTP code is always `123456`.
 ///
 /// Online subscription: `MockUnderwriting` ports the server engine on the SAMPLE matrix of `mock-subscription.json`.
-/// MOCK AUTO-APPROVAL: after `submit` the application is `submitted`; the next `GET subscription/application`
-/// returns it `approved` (final estimate + contract `pending_payment`) unless the decision is `review` or
-/// `ineligible` (then it stays `submitted`). A successful payment activates the contract.
+/// MOCK AUTO-APPROVAL (server setting `autoApprove`): `submit` returns the application `approved` (final estimate +
+/// contract `pending_payment`) unless the decision is `review` or `ineligible`; then it stays `submitted` for the
+/// insurer. A successful payment activates the contract.
 actor MockServer: HTTPTransport {
     static let baseURL = URL(string: "https://mock.assurplus.local/v1")!
     static let otpCode = "123456"
@@ -648,26 +648,33 @@ actor MockServer: HTTPTransport {
         guard var record = applications[userId], record.status != "cancelled" else { return nil }
         if record.status == "submitted", record.awaitingDecision {
             record.awaitingDecision = false
-            if let formula = underwriting.formula(record.productId) {
-                let estimate = underwriting.estimate(members: record.members, formula: formula, final: true)
-                if estimate.decision != .review, estimate.decision != .ineligible {
-                    record.status = "approved"
-                    record.decidedAt = .now
-                    record.finalEstimate = estimate
-                    record.message = Message(level: .success, text: "Votre demande est acceptée. Réglez votre première prime pour activer votre contrat.")
-                    let email = try account(userId).me.email ?? ""
-                    record.policy = ApplicationPolicy(
-                        id: nextId("pol"), number: "ASP-2026-\(String(format: "%06d", counter))", amountDue: estimate.totalPremium,
-                        status: ServerStatus(code: "pending_payment", label: "En attente de paiement"),
-                        paymentLinkSentTo: email.isEmpty ? nil : String(email.prefix(1)) + "***@" + (email.split(separator: "@").last.map(String.init) ?? ""))
-                    try mutateHousehold(userId) {
-                        $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande acceptée", body: "Votre demande \(record.number) est acceptée. Payez votre prime pour activer le contrat.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
-                    }
-                }
-            }
+            try approveIfNoReview(userId, &record)
             applications[userId] = record
         }
         return render(record)
+    }
+
+    /// Mock insurer decision, as the server's `autoApprove`: accepted when no medical review is needed
+    /// (decision `standard` or `surcharge`), with the final estimate and a contract waiting for payment.
+    @discardableResult
+    private func approveIfNoReview(_ userId: String, _ record: inout ApplicationRecord) throws -> Bool {
+        guard let formula = underwriting.formula(record.productId) else { return false }
+        let estimate = underwriting.estimate(members: record.members, formula: formula, final: true)
+        guard estimate.decision != .review, estimate.decision != .ineligible else { return false }
+        record.status = "approved"
+        record.decidedAt = .now
+        record.finalEstimate = estimate
+        record.message = Message(level: .success, text: "Votre demande est acceptée. Réglez votre première prime pour activer votre contrat.")
+        let email = try account(userId).me.email ?? ""
+        record.policy = ApplicationPolicy(
+            id: nextId("pol"), number: "ASP-2026-\(String(format: "%06d", counter))", amountDue: estimate.totalPremium,
+            status: ServerStatus(code: "pending_payment", label: "En attente de paiement"),
+            paymentLinkSentTo: email.isEmpty ? nil : String(email.prefix(1)) + "***@" + (email.split(separator: "@").last.map(String.init) ?? ""))
+        let number = record.number
+        try mutateHousehold(userId) {
+            $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande acceptée", body: "Votre demande \(number) est acceptée. Payez votre prime pour activer le contrat.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
+        }
+        return true
     }
 
     private func saveApplication(_ userId: String, _ update: ApplicationUpdate) throws -> Application {
@@ -687,7 +694,7 @@ actor MockServer: HTTPTransport {
         // Partial members are accepted while drafting (listed in `missing` until completed), as on the server.
         if principals != 1 || spouses > SubscriptionViewModel.maxSpouses || dependants > formula.maxDependents {
             throw Failure(status: 422, code: "invalid_request", message: "Bénéficiaires invalides.",
-                          fields: ["members": "Un assuré principal, un conjoint au plus et \(formula.maxDependents) ayants droit au maximum."])
+                          fields: ["members": "Un assuré principal, \(SubscriptionViewModel.maxSpouses) conjoint(e)s au plus et \(formula.maxDependents) ayants droit au maximum."])
         }
         let me = try account(userId).me
         record.productId = formula.id
@@ -743,7 +750,13 @@ actor MockServer: HTTPTransport {
         record.status = "submitted"
         record.submittedAt = .now
         record.message = nil
-        record.awaitingDecision = true
+        // As on the server (`autoApprove`): no medical review needed → accepted at once, straight to payment.
+        // Otherwise the file waits for the insurer; without `autoApprove` the mock insurer decides on the next read.
+        if underwriting.autoApprove, try approveIfNoReview(userId, &record) {
+            applications[userId] = record
+            return render(record)
+        }
+        record.awaitingDecision = !underwriting.autoApprove
         applications[userId] = record
         try mutateHousehold(userId) {
             $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande reçue", body: "Votre demande \(record.number) a bien été reçue. L'assureur l'étudie.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)

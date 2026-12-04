@@ -1097,6 +1097,7 @@ try {
     ok(($r['json'][0]['status']['code'] ?? '') === 'succeeded' && ($r['json'][0]['methodLabel'] ?? '') === 'Virement', 'manual payment listed in the app', short($r['json']));
     $events = array_column($service->events($app4Id), 'event');
     ok(!array_diff(['created', 'submitted', 'approved', 'manual_payment', 'activated'], $events), 'audit trail', short($events));
+    ok($service->staffView($app4Id)['autoApproved'] === false, 'staff approval: not marked as automatic');
 
     step('Instant approval and medical cases');
     $setAutoApprove(true);
@@ -1107,6 +1108,10 @@ try {
     $created['applications'][] = (int)substr($app8['id'], 4);
     if ($matrixLoaded && in_array($app8['estimate']['decision'] ?? '', ['standard', 'surcharge'], true)) {
         ok($app8['status']['code'] === 'approved' && $app8['policy'] !== null, 'no review needed: accepted at submission, straight to payment', short($app8['status']));
+        $view8 = $service->staffView((int)substr($app8['id'], 4));
+        $events8 = array_column($view8['events'], 'actor', 'event');
+        ok($view8['autoApproved'] === true && ($events8['auto_approved'] ?? null) === 'system' && !isset($events8['approved']),
+            'back office: marked as accepted automatically (system event, no staff approval)', short($events8));
     } else {
         ok($app8['status']['code'] === 'submitted', 'review needed (or no matrix): left to the insurer');
     }

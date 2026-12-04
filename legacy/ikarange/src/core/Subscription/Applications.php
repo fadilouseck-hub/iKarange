@@ -349,7 +349,7 @@ final class SubscriptionApplications
         if ($this->settings->get('autoApprove') && in_array($assessment['decision'] ?? '', ['standard', 'surcharge'], true)
             && empty($assessment['needsReview']) && !empty($assessment['matrixLoaded'])) {
             try {
-                $approved = $this->approve((int)$app['id'], [], null, null);
+                $approved = $this->approve((int)$app['id'], [], null, null, true);
                 $this->notifier->send('application_submitted_staff', $this->notifier->insurerRecipients($this->settings->all()), $this->mailVars($approved) + [
                     'total' => $approved['total_premium'] ?? $assessment['totalPremium'], 'applicantName' => $this->applicantName($approved),
                     'members' => count($approved['data']['members'] ?? []), 'decision' => $this->decisionLabel($assessment['decision']) . ' — acceptée automatiquement',
@@ -470,12 +470,13 @@ final class SubscriptionApplications
      * approved must be what they resubmitted under the declaration (DESIGN §1 step 9, §4).
      * Runs on the locked application row, so a concurrent approval, request for information, rejection or
      * cancellation by the applicant gets 409 instead of a second contract.
+     * $automatic: accepted at submission by the autoApprove setting (event `auto_approved`, actor `system`).
      * @throws SubscriptionException 404, 409 invalid_status / busy, 422 incomplete / price_missing / principal_refused / no_premium
      */
-    public function approve(int $id, array $decision, ?string $note, ?int $userId): array
+    public function approve(int $id, array $decision, ?string $note, ?int $userId, bool $automatic = false): array
     {
         $note = trim((string)$note) !== '' ? mb_substr(trim((string)$note), 0, 2000) : null;
-        [$number, $link] = $this->transaction(function () use ($id, $decision, $note, $userId): array {
+        [$number, $link] = $this->transaction(function () use ($id, $decision, $note, $userId, $automatic): array {
             $app = $this->lockApplication($id);
             if (!$app) throw new SubscriptionException(404, 'not_found', 'Demande introuvable.');
             $this->assertStatus($app, ['submitted']);
@@ -525,7 +526,9 @@ final class SubscriptionApplications
             $update->execute([SubSupport::json($decision), SubSupport::json($result['estimate']), SubSupport::json($assessment), $assessment['totalPremium'],
                 $policyId, $userId, $message !== null ? SubSupport::json($message) : null, $id, $this->orgId]);
             if ($update->rowCount() !== 1) throw $this->statusChanged();
-            $this->logEvent($id, 'staff', 'approved', $note, $userId);
+            // Accepted at submission (autoApprove setting): its own event, by the system, so staff can tell it apart.
+            if ($automatic) $this->logEvent($id, 'system', 'auto_approved');
+            else $this->logEvent($id, 'staff', 'approved', $note, $userId);
             return [$number, $link];
         });
         // E-mail and notification only once the contract is committed.
@@ -974,7 +977,9 @@ final class SubscriptionApplications
             'invoice' => $invoice,
             'payments' => $payments,
             'paymentLink' => $link,
-            'events' => $this->events((int)$app['id']),
+            'events' => $events = $this->events((int)$app['id']),
+            // Accepted at submission by the autoApprove setting, not by a staff member.
+            'autoApproved' => in_array('auto_approved', array_column($events, 'event'), true),
             'mails' => $this->notifier->mailLog((int)$app['id']),
         ];
     }

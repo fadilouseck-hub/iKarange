@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Online-subscription settings of the organization (DESIGN §3): ageRules, waitingPeriods, spAdjustment,
+ * Online-subscription settings of the organization (DESIGN §3): ageRules, medicalSurchargeRate, autoApprove, waitingPeriods, spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix.
  *
  * GET  /api/baremes-cotation/settings → {data: {key: value}, defaults: {key: value}}

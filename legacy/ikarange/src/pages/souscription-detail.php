@@ -85,6 +85,10 @@ require basePath('src/views/layout.php');
           <h5 style="font-weight:700;margin:0;">
             <span x-text="'Demande ' + app.number"></span>
             <span class="badge-status" style="margin-left:0.5rem;vertical-align:middle;" :class="'badge-st-' + app.status.code" x-text="app.status.label"></span>
+            <span class="badge-status" style="margin-left:0.3rem;vertical-align:middle;background:#e8f5e9;color:#2e7d32;" x-show="app.autoApproved"
+                  title="Accept&eacute;e d&egrave;s l'envoi par le param&egrave;tre d'acceptation automatique (aucun examen m&eacute;dical n&eacute;cessaire)">
+              <i class="bx bx-bolt-circle"></i> Accept&eacute;e automatiquement
+            </span>
           </h5>
           <div class="row-sub" style="margin-top:0.3rem;">
             <span x-text="applicantName()"></span> &middot;
@@ -93,7 +97,7 @@ require basePath('src/views/layout.php');
           <div class="row-sub" style="margin-top:0.2rem;">
             <span x-text="'Créée le ' + fmtDate(app.createdAt)"></span>
             <span x-show="app.submittedAt" x-text="' · envoyée le ' + fmtDateTime(app.submittedAt)"></span>
-            <span x-show="app.decidedAt" x-text="' · décidée le ' + fmtDateTime(app.decidedAt)"></span>
+            <span x-show="app.decidedAt" x-text="(app.autoApproved ? ' · acceptée automatiquement le ' : ' · décidée le ') + fmtDateTime(app.decidedAt)"></span>
           </div>
         </div>
         <div style="text-align:right;">
@@ -939,7 +943,7 @@ function subscriptionDetail(id) {
     eventLabel(e) {
       return {
         created: 'Demande créée', submitted: 'Demande envoyée', resubmitted: 'Demande renvoyée avec les compléments', cancelled: 'Annulée par le demandeur',
-        info_requested: 'Informations demandées', approved: 'Demande acceptée', rejected: 'Demande refusée', payment_link_sent: 'Lien de paiement renvoyé',
+        info_requested: 'Informations demandées', approved: 'Demande acceptée', auto_approved: 'Demande acceptée automatiquement (aucun examen médical nécessaire)', rejected: 'Demande refusée', payment_link_sent: 'Lien de paiement renvoyé',
         manual_payment: 'Paiement enregistré', activated: 'Contrat activé',
       }[e] || e;
     },

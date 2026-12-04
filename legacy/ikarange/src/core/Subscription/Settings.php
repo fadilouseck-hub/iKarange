@@ -2,7 +2,7 @@
 
 /**
  * Online-subscription settings of an organization (sub_settings), with defaults from
- * config/subscription/defaults.php: ageRules, waitingPeriods (label in French, optional labelEn), spAdjustment,
+ * config/subscription/defaults.php: ageRules, medicalSurchargeRate (case 3), autoApprove, waitingPeriods (label in French, optional labelEn), spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix (DESIGN §3).
  *
  *   $settings = new SubscriptionSettings($pdo, $orgId);

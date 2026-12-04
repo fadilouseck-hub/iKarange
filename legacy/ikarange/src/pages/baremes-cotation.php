@@ -129,6 +129,21 @@ require basePath('src/views/layout.php');
           </div>
 
           <div class="ik-card mb-3">
+            <div class="sub-section-title" style="margin-top:0;">Questionnaire m&eacute;dical et acceptation</div>
+            <div class="row g-2">
+              <div class="col-6"><label class="form-label">Surprime du cas 3 (%)</label><input type="number" class="form-control form-control-sm" min="0" max="500" x-model.number="settings.medicalSurchargeRate"></div>
+            </div>
+            <div class="row-sub mt-1">Cas 1 et 2 : pas de surprime. Cas 3 : cette surprime forfaitaire, une seule fois par b&eacute;n&eacute;ficiaire.
+              Cas 4 : b&eacute;n&eacute;ficiaire refus&eacute;.</div>
+            <div class="form-check mt-2">
+              <input class="form-check-input" type="checkbox" id="setting-auto-approve" x-model="settings.autoApprove">
+              <label class="form-check-label" for="setting-auto-approve">Accepter automatiquement les demandes sans examen m&eacute;dical</label>
+            </div>
+            <div class="row-sub mt-1">La demande est accept&eacute;e d&egrave;s son envoi et le lien de paiement part aussit&ocirc;t, si aucun
+              b&eacute;n&eacute;ficiaire ne rel&egrave;ve d'un examen m&eacute;dical et si la matrice est charg&eacute;e. Sinon, elle attend votre d&eacute;cision.</div>
+          </div>
+
+          <div class="ik-card mb-3">
             <div class="sub-section-title" style="margin-top:0;">D&eacute;lais d'attente (&agrave; compter du d&eacute;but du contrat)</div>
             <table class="ik-table sub-grid">
               <thead><tr><th style="width:130px;">Code</th><th>Libell&eacute;</th><th>Libell&eacute; en anglais</th><th style="width:90px;">Mois</th><th style="width:40px;"></th></tr></thead>
@@ -624,6 +639,8 @@ function baremesCotationPage() {
       const s = this.settings;
       const body = {
         ageRules: s.ageRules,
+        medicalSurchargeRate: s.medicalSurchargeRate,
+        autoApprove: !!s.autoApprove,
         waitingPeriods: s.waitingPeriods,
         spAdjustment: s.spAdjustment.map(b => ({ min: b.min, max: b.max === '' ? null : b.max, rate: b.rate === '' ? null : b.rate, label: b.label })),
         notifyEmails: this.notifyEmailsText,

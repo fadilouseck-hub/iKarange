@@ -481,6 +481,8 @@ try {
     $stmt = $pdo->prepare('SELECT setting, value, updated_by FROM sub_settings WHERE org_id = ?');
     $stmt->execute([$orgId]);
     $restore['settings'] = $stmt->fetchAll();
+    // The queue / decision checks need applications that wait for staff: no acceptance at submission during the run.
+    $pdo->prepare("INSERT INTO sub_settings (org_id, setting, value) VALUES (?, 'autoApprove', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)")->execute([$orgId]);
     $restore['matrixActive'] = $service->matrix()->active()['id'] ?? null;
     $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('127.0.0.1', '::1', 'reg:127.0.0.1', 'reg:::1')")->execute();
 
@@ -663,11 +665,18 @@ try {
     $n1 = memberOf($r['json']['data']['assessment'], 'm1');
     $coeurLabel = '';
     foreach ($view['familyOptions'] as $o) if ($o['id'] === 'coeur') $coeurLabel = $o['label'];
-    ok(in_array($coeurLabel, $n1['exclusions'], true), 'family at level 4 → excluded (special conditions)');
+    // Insurer rule: case 4 refuses the beneficiary; staff may still accept them with the family excluded.
+    ok($n1['medicalCase'] === 4 && $n1['accepted'] === false && $n1['premium'] === 0, 'family at level 4 → beneficiary refused (case 4)');
+    $r = $admin->post("/api/souscriptions/$appA/preview", ['decision' => ['members' => ['m1' => ['accepted' => true, 'families' => ['coeur' => ['level' => 4]]]]]]);
+    $n1 = memberOf($r['json']['data']['assessment'], 'm1');
+    ok($n1['accepted'] === true && in_array($coeurLabel, $n1['exclusions'], true), 'case 4 accepted by staff → family excluded (special conditions)');
+    // Case 3: one flat surcharge (setting medicalSurchargeRate), whatever rate is sent for the family.
+    $medicalRate = (int)(new SubscriptionSettings($pdo, $orgId))->get('medicalSurchargeRate');
     $r = $admin->post("/api/souscriptions/$appA/preview", ['decision' => ['members' => ['m2' => ['families' => ['poumons' => ['level' => 3, 'rate' => 20]]]]]]);
     $n2 = memberOf($r['json']['data']['assessment'], 'm2');
     $p2 = memberOf($view['assessment'], 'm2');
-    ok($n2['surchargeRate'] === $p2['surchargeRate'] + 20 && $n2['premium'] === (int)round($p2['basePremium'] * (100 + $n2['surchargeRate']) / 100), 'family raised to level 3 at 20 % by staff');
+    ok($n2['medicalCase'] === 3 && $n2['medicalSurchargeRate'] === $medicalRate && $n2['surchargeRate'] === $p2['surchargeRate'] - $p2['medicalSurchargeRate'] + $medicalRate
+        && $n2['premium'] === (int)round($p2['basePremium'] * (100 + $n2['surchargeRate']) / 100), "family raised to level 3 by staff → flat case-3 surcharge ($medicalRate %)");
     $r = $admin->post("/api/souscriptions/$appA/preview", ['decision' => ['members' => ['m1' => ['exclusions' => ['Exclusion test']]]]]);
     ok(memberOf($r['json']['data']['assessment'], 'm1')['exclusions'] === ['Exclusion test'], 'exclusions list edited by staff');
     $r = $admin->get("/api/souscriptions/$appA");
@@ -1226,7 +1235,7 @@ try {
     step('Barèmes de cotation: settings');
     $r = $admin->get('/api/baremes-cotation/settings');
     $settings = $r['json']['data'] ?? [];
-    ok($r['status'] === 200 && !array_diff(['ageRules', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'], array_keys($settings)), 'every setting', why($r));
+    ok($r['status'] === 200 && !array_diff(['ageRules', 'medicalSurchargeRate', 'autoApprove', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'], array_keys($settings)), 'every setting', why($r));
     $days = (int)$settings['paymentLinkDays'];
     $r = $admin->post('/api/baremes-cotation/settings', ['paymentLinkDays' => $days === 90 ? 89 : $days + 1]);
     ok($r['status'] === 200 && $r['json']['data']['paymentLinkDays'] === ($days === 90 ? 89 : $days + 1), 'update one setting', why($r));
@@ -1237,7 +1246,13 @@ try {
     ok($r['status'] === 422, 'invalid e-mail → 422');
     $r = $admin->post('/api/baremes-cotation/settings', ['nope' => 1]);
     ok($r['status'] === 422, 'unknown setting → 422');
-    $r = $admin->post('/api/baremes-cotation/settings', array_intersect_key($settings, array_flip(['ageRules', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'])));
+    $r = $admin->post('/api/baremes-cotation/settings', ['medicalSurchargeRate' => 501]);
+    ok($r['status'] === 422 && str_contains($r['json']['error'] ?? '', 'cas 3'), 'case-3 surcharge over 500 % → 422');
+    $rate = (int)$settings['medicalSurchargeRate'];
+    $r = $admin->post('/api/baremes-cotation/settings', ['medicalSurchargeRate' => $rate === 500 ? 499 : $rate + 1, 'autoApprove' => !$settings['autoApprove']]);
+    ok($r['status'] === 200 && $r['json']['data']['medicalSurchargeRate'] === ($rate === 500 ? 499 : $rate + 1) && $r['json']['data']['autoApprove'] === !$settings['autoApprove'],
+        'case-3 surcharge and automatic acceptance updated', why($r));
+    $r = $admin->post('/api/baremes-cotation/settings', array_intersect_key($settings, array_flip(['ageRules', 'medicalSurchargeRate', 'autoApprove', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'])));
     ok($r['status'] === 200 && $r['json']['data'] == $settings, 'every setting saved back unchanged', why($r));
 
     step('Annual adjustment (S/P)');
@@ -1283,6 +1298,10 @@ try {
         'barèmes page: family limit and the claim columns of the guarantees (type of care, period)');
     ok(str_contains($r['body'], '<option value="maternite_suivi">') && str_contains($r['body'], 'Maternit&eacute; (sans sous-type)'),
         'barèmes page: "Suivi pré/post-natal" type of care, bare maternité labelled "sans sous-type"');
+    ok(str_contains($r['body'], 'x-model.number="settings.medicalSurchargeRate"') && str_contains($r['body'], 'x-model="settings.autoApprove"'),
+        'barèmes page › Paramètres: case-3 surcharge and automatic acceptance');
+    $r = $admin->page("/souscriptions/$appA");
+    ok(str_contains($r['body'], 'app.autoApproved') && str_contains($r['body'], 'auto_approved:'), 'detail page: "acceptée automatiquement" marker and event label');
     $r = $admin->page('/prises-en-charge');
     ok($r['status'] === 200 && str_contains($r['body'], '<option value="maternite_suivi">'), 'prises en charge page: "Suivi pré/post-natal" maternité sous-type');
     $r = $admin->page('/souscriptions/99999999');
@@ -1432,6 +1451,8 @@ function cleanup(PDO $pdo, string $site, int $orgId, array $created, array $rest
     }
     $pdo->exec("DELETE FROM prises_en_charge WHERE numero LIKE 'PEC-BO-TEST-%'");
     if ($orgId && $restore['settings'] !== null) {
+        // Set off for the run: removed unless the organization had its own value (put back below).
+        $pdo->prepare("DELETE FROM sub_settings WHERE org_id = ? AND setting = 'autoApprove'")->execute([$orgId]);
         $put = $pdo->prepare('INSERT INTO sub_settings (org_id, setting, value, updated_by) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by)');
         foreach ($restore['settings'] as $row) $put->execute([$orgId, $row['setting'], $row['value'], $row['updated_by']]);
     }

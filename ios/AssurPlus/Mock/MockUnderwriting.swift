@@ -161,10 +161,7 @@ struct MockUnderwriting: Sendable {
         let answers = Dictionary(member.answers.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 })
 
         func score(itemId: String, label: String) {
-            func review() {
-                needsReview = true
-                messages.append(Message(level: .warning, text: "À évaluer par l'assureur : \(label)"))
-            }
+            func review() { needsReview = true }
             guard let item = matrix[itemId] else { return review() }
             let pathology = item.family != "lifestyle" && item.family != "history"
             if item.exclusion == true {
@@ -184,13 +181,8 @@ struct MockUnderwriting: Sendable {
 
         for answer in member.answers where answer.value == "true" {
             guard let question = question(answer.questionId) else { continue }
-            guard questionnaire.applies(question, gender: member.gender, birthDate: member.birthDate, on: today) else {
-                messages.append(Message(level: .warning, text: "Réponse non applicable ignorée : \(question.label)"))
-                continue
-            }
-            if question.detailLabel != nil, (answer.detail ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
-                messages.append(Message(level: .info, text: "Précisions à apporter : \(question.label)"))
-            }
+            // Ignored answers and missing details are staff checks on the server, not shown to the applicant.
+            guard questionnaire.applies(question, gender: member.gender, birthDate: member.birthDate, on: today) else { continue }
             switch question.kind {
             case .boolean:
                 score(itemId: question.id, label: Self.shortLabels[question.id] ?? question.label)
@@ -204,10 +196,7 @@ struct MockUnderwriting: Sendable {
         }
 
         // More than `maxSurchargedFamilies` pathology families at case 3: study by the medical adviser.
-        if level3Families.count > maxSurchargedFamilies {
-            needsReview = true
-            messages.append(Message(level: .warning, text: "Plus de \(maxSurchargedFamilies) familles de pathologies : étude par le médecin-conseil"))
-        }
+        if level3Families.count > maxSurchargedFamilies { needsReview = true }
         if levels.max() == 4, eligible {
             eligible = false
             let refused = exclusions.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
@@ -225,24 +214,25 @@ struct MockUnderwriting: Sendable {
         if let age, age >= questionnaire.adultAge {
             if let height = Self.number(answers["heightCm"]), let weight = Self.number(answers["weightKg"]), height > 0 {
                 let bmi = weight / pow(height / 100, 2)
-                if bmi >= 40 {
-                    needsReview = true
-                    messages.append(Message(level: .warning, text: "Paramètres biologiques à vérifier par le médecin-conseil."))
-                }
+                if bmi >= 40 { needsReview = true }
             }
             if let pressure = answers["bloodPressure"].flatMap({ Self.bloodPressure($0.value) }), pressure.systolic >= 180 || pressure.diastolic >= 110 {
                 needsReview = true
-                messages.append(Message(level: .warning, text: "Tension artérielle à vérifier par le médecin-conseil."))
             }
         }
+        // As on the server, an alert check is a review reason (shown to staff only).
         if answers["electrophoresis"]?.value == "SS", !(answers["sang"]?.items ?? []).contains("drepanocytose") {
-            messages.append(Message(level: .warning, text: "Électrophorèse SS sans drépanocytose déclarée : vérification par l'assureur."))
+            needsReview = true
         }
 
         // As on the server: an ineligible beneficiary is not priced (no surcharge, no exclusion, premium 0).
         if !eligible {
             surcharges = []
             exclusions = []
+            messages.removeAll { $0.text.hasPrefix("Tarif manquant") }
+        } else if needsReview {
+            // The applicant only sees that the insurer will study the file (no item, no matrix value).
+            messages.append(Message(level: .info, text: "Étude complémentaire par l'assureur."))
         }
         let rate = surcharges.reduce(0) { $0 + $1.rate }
         let premium = eligible ? Int((Double(base) * Double(100 + rate) / 100).rounded()) : 0
@@ -275,7 +265,7 @@ struct MockUnderwriting: Sendable {
             messages.append(Message(level: .info, text: "Tarif provisoire : barème en attente de l'assureur."))
         }
         if !final, decision == "review" {
-            messages.append(Message(level: .warning, text: "Votre dossier sera étudié par le médecin-conseil de l'assureur."))
+            messages.append(Message(level: .info, text: "Votre dossier sera étudié par l'assureur avant validation du tarif."))
         }
         if decision == "ineligible" {
             messages.append(Message(level: .error, text: "Un ou plusieurs bénéficiaires ne peuvent pas être couverts."))

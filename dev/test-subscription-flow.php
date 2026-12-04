@@ -411,6 +411,13 @@ try {
     }
     $orgId = SubscriptionSetup::resolveOrgId($pdo);
     ok($orgId > 0, "organization of the online subscription (#$orgId)");
+    // Staff review is exercised with instant approval off; it is switched back on for its own check below.
+    $autoApproveRow = $pdo->prepare("SELECT value FROM sub_settings WHERE org_id = ? AND setting = 'autoApprove'");
+    $autoApproveRow->execute([$orgId]);
+    $savedAutoApprove = $autoApproveRow->fetchColumn();
+    $setAutoApprove = fn(bool $on) => $pdo->prepare("INSERT INTO sub_settings (org_id, setting, value) VALUES (?, 'autoApprove', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
+        ->execute([$orgId, $on ? 'true' : 'false']);
+    $setAutoApprove(false);
     $service = new SubscriptionApplications($pdo, $orgId, 'fr');
     $matrixLoaded = $service->matrix()->active() !== null;
     $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('reg:127.0.0.1', 'reg:::1')")->execute();
@@ -538,7 +545,8 @@ try {
     ok(is_array($estimate) && $estimate['final'] === false && count($estimate['members']) === 3, 'estimate computed');
     ok(!str_contains($r['body'], 'level3Rate') && !str_contains($r['body'], '"families"'), 'no matrix detail in the application JSON');
     if ($matrixLoaded) {
-        ok($estimate['members'][0]['surchargeRate'] > 0 && count($estimate['members'][0]['surcharges']) >= 2, 'smoker with hypertension carries surcharges');
+        ok(in_array($estimate['members'][0]['surchargeRate'], [0, 25], true) && count($estimate['members'][0]['surcharges']) <= 1,
+            'one flat medical surcharge at most (case 3 = 25 %), no rate per line', short($estimate['members'][0]['surcharges']));
         ok($estimate['members'][1]['surchargeRate'] === 0, 'spouse without declared condition has no surcharge');
         ok(in_array($estimate['decision'], ['surcharge', 'review'], true), 'decision surcharge (or review)', $estimate['decision']);
     } else {
@@ -1090,6 +1098,35 @@ try {
     $events = array_column($service->events($app4Id), 'event');
     ok(!array_diff(['created', 'submitted', 'approved', 'manual_payment', 'activated'], $events), 'audit trail', short($events));
 
+    step('Instant approval and medical cases');
+    $setAutoApprove(true);
+    $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('reg:127.0.0.1', 'reg:::1')")->execute();
+    $auth8 = register("souscription.directe.$stamp@example.test", 'Fatou', 'Testeur', 30, 'F');
+    $created['adherents'][] = (int)substr($auth8['user']['id'], 4);
+    $app8 = simpleApplication($auth8['tokens']['accessToken'], $product['id'], 'Fatou', 30, 'F');
+    $created['applications'][] = (int)substr($app8['id'], 4);
+    if ($matrixLoaded && in_array($app8['estimate']['decision'] ?? '', ['standard', 'surcharge'], true)) {
+        ok($app8['status']['code'] === 'approved' && $app8['policy'] !== null, 'no review needed: accepted at submission, straight to payment', short($app8['status']));
+    } else {
+        ok($app8['status']['code'] === 'submitted', 'review needed (or no matrix): left to the insurer');
+    }
+    $setAutoApprove(false);
+    $engine = new UnderwritingEngine(['sections' => [['id' => 's', 'questions' => [
+            ['id' => 'alcool', 'label' => 'Alcool', 'kind' => 'boolean', 'required' => true],
+            ['id' => 'operation', 'label' => 'Opération', 'kind' => 'boolean', 'required' => true],
+        ]]], 'general' => [], 'documents' => []],
+        ['version' => 'T', 'rules' => [], 'items' => ['alcool' => ['family' => 'lifestyle', 'level3Rate' => 15], 'operation' => ['family' => 'history', 'level2Allowed' => true]]],
+        ['ageRules' => ['maxSubscriptionAge' => 60, 'maxRenewalAge' => 70, 'surchargeFromAge' => 56, 'surchargeToAge' => 70, 'surchargeRate' => 25],
+            'waitingPeriods' => [], 'medicalSurchargeRate' => 25], 'fr', date('Y-m-d'));
+    $member = fn(array $yes) => ['ref' => 'm1', 'relation' => 'principal', 'birthDate' => birthDate(30), 'gender' => 'M',
+        'answers' => [['questionId' => 'alcool', 'value' => in_array('alcool', $yes, true) ? 'true' : 'false'], ['questionId' => 'operation', 'value' => in_array('operation', $yes, true) ? 'true' : 'false']]];
+    $case2 = $engine->assessMember($member(['operation']), null);
+    ok($case2['medicalCase'] === 2 && $case2['surchargeRate'] === 0, 'case 2: premium unchanged');
+    $case3 = $engine->assessMember($member(['alcool', 'operation']), null);
+    ok($case3['medicalCase'] === 3 && $case3['surchargeRate'] === 25 && count($case3['surcharges']) === 1, 'case 3: one flat 25 % surcharge, whatever the item rates');
+    $case4 = $engine->assessMember($member(['alcool']), null, ['families' => ['lifestyle' => ['level' => 4]]]);
+    ok($case4['medicalCase'] === 4 && $case4['eligible'] === false, 'case 4: beneficiary refused');
+
     step('Concurrent staff / applicant actions (forked processes, own connections, same instant)');
     if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
         echo "  (pcntl / posix not available: skipped)\n";
@@ -1208,6 +1245,10 @@ try {
     $failures[] = 'aborted: ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine();
     echo "  ABORT " . $e->getMessage() . "\n";
 } finally {
+    if (isset($autoApproveRow)) {
+        if ($savedAutoApprove === false) $pdo->prepare("DELETE FROM sub_settings WHERE org_id = ? AND setting = 'autoApprove'")->execute([$orgId]);
+        else $pdo->prepare("UPDATE sub_settings SET value = ? WHERE org_id = ? AND setting = 'autoApprove'")->execute([$savedAutoApprove, $orgId]);
+    }
     if (is_resource($server)) {
         proc_terminate($server);
         proc_close($server);

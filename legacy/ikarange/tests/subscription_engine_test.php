@@ -280,15 +280,16 @@ test('age surcharge 25 % from 56 to 70', function () {
     same(0, $r['assessment']['members'][0]['ageSurchargeRate'], 'no age surcharge at 55');
 });
 
-test('lifestyle and history rates add up (outside the family limit)', function () {
+test('case 3: one flat surcharge, item rates do not add up', function () {
     $r = assess([member('m1', 'principal', 30, 'M', [yes('tabac'), yes('alcool'), yes('hospitalisation'), yes('operation')])]);
     $m = $r['assessment']['members'][0];
-    same(12 + 8 + 4 + 6, $m['surchargeRate'], 'sum of lifestyle + history rates');
-    same(130000, $m['premium'], '100 000 × 1.30');
+    same(3, $m['medicalCase'], 'highest level declared');
+    same(25, $m['surchargeRate'], 'flat case-3 surcharge (insurer rule)');
+    same(125000, $m['premium'], '100 000 × 1.25');
     same(false, $m['needsReview'], 'no review');
     same([], $m['families'], 'no pathology family');
     same('surcharge', $r['estimate']['decision'], 'decision surcharge');
-    same(['Tabac', 'Alcool', 'Hospitalisation', 'Opération chirurgicale'], array_column($r['estimate']['members'][0]['surcharges'], 'label'), 'labels');
+    same(['Questionnaire médical (cas 3)'], array_column($r['estimate']['members'][0]['surcharges'], 'label'), 'one line, no rate per item');
 });
 
 test('pathology level 3 and level 2 proposal', function () {
@@ -297,8 +298,8 @@ test('pathology level 3 and level 2 proposal', function () {
     $f = familyOf($m, 'coeur');
     same(3, $f['finalLevel'], 'hypertension → level 3');
     same(18, $f['finalRate'], 'family rate');
-    same(18, $m['surchargeRate'], 'member rate');
-    same(118000, $m['premium'], 'premium');
+    same(25, $m['surchargeRate'], 'member rate: flat case 3');
+    same(125000, $m['premium'], 'premium');
 
     $r = assess([member('m1', 'principal', 30, 'F', [yes('poumons', ['asthme'])])]);
     $m = $r['assessment']['members'][0];
@@ -313,14 +314,16 @@ test('pathology level 3 and level 2 proposal', function () {
     same(9, $f['finalRate'], 'family rate = highest level-3 rate');
 });
 
-test('exclusion (level 4)', function () {
+test('case 4 (level 4): beneficiary refused; staff may still accept with the exclusion', function () {
     $r = assess([member('m1', 'principal', 30, 'F', [yes('sang', ['drepanocytose'])])]);
     $m = $r['assessment']['members'][0];
-    same(['Drépanocytose'], $m['exclusions'], 'excluded pathology');
     same(4, $m['items'][0]['level'], 'item level 4');
-    same(0, $m['surchargeRate'], 'no rate for an exclusion');
-    same('surcharge', $r['assessment']['decision'], 'an exclusion makes the decision "surcharge"');
-    same(['Drépanocytose'], $r['estimate']['members'][0]['exclusions'], 'exclusion in the estimate');
+    same(false, $m['eligible'], 'refused');
+    same([], $m['exclusions'], 'nothing to exclude on a refused beneficiary');
+    same('ineligible', $r['assessment']['decision'], 'decision ineligible');
+    contains(array_column($r['estimate']['members'][0]['messages'], 'text'), 'cas 4', 'refusal shown to the applicant');
+    $r = assess([member('m1', 'principal', 30, 'F', [yes('sang', ['drepanocytose'])])], ['members' => ['m1' => ['accepted' => true]]], true);
+    same(['Drépanocytose'], $r['assessment']['members'][0]['exclusions'], 'accepted by staff: pathology excluded');
 });
 
 test('toDefine and unknown items → review', function () {
@@ -339,7 +342,7 @@ test('more than 2 pathology families → review, the proposal keeps the 2 highes
     $m = $r['assessment']['members'][0];
     same(true, $m['needsReview'], 'review');
     contains($m['reviewReasons'], 'Plus de 2 familles de pathologies : étude par le médecin-conseil', 'reason');
-    same(22 + 18, $m['surchargeRate'], 'only the 2 highest rates are charged (diabète 22, cœur 18)');
+    same(25, $m['surchargeRate'], 'flat case 3, however many families');
     $charged = array_values(array_map(fn($f) => $f['family'], array_filter($m['families'], fn($f) => $f['charged'])));
     sort($charged);
     same(['coeur', 'metabolique'], $charged, 'charged families');
@@ -347,7 +350,7 @@ test('more than 2 pathology families → review, the proposal keeps the 2 highes
     // Exactly two families: no review.
     $r = assess([member('m1', 'principal', 30, 'F', [yes('coeur', ['hypertension']), yes('yeux', ['glaucome'])])]);
     same(false, $r['assessment']['members'][0]['needsReview'], '2 families is fine');
-    same(31, $r['assessment']['members'][0]['surchargeRate'], '18 + 13');
+    same(25, $r['assessment']['members'][0]['surchargeRate'], 'flat case 3');
 });
 
 test('matrix not loaded → review, no surcharge, "Tarification par l\'assureur"', function () {
@@ -466,8 +469,8 @@ test('pricing: per beneficiary type and age band, missing price → review', fun
     contains(array_column($r['estimate']['messages'], 'text'), 'Tarif provisoire', 'provisional message');
     // Rounding: base × (100 + rate) / 100.
     $r = assess([member('m1', 'principal', 30, 'F', [yes('peau', ['eczema'])])]);
-    same(103000, $r['assessment']['members'][0]['premium'], '100 000 × 1.03');
-    same(3000, $r['estimate']['members'][0]['surchargeAmount'], 'surcharge amount');
+    same(125000, $r['assessment']['members'][0]['premium'], '100 000 × 1.25');
+    same(25000, $r['estimate']['members'][0]['surchargeAmount'], 'surcharge amount');
 });
 
 test('staff overrides', function () {
@@ -475,7 +478,7 @@ test('staff overrides', function () {
         member('m3', 'child', 10, 'M', [], 'Ali')];
     // Raise asthme to level 3 (matrix rate), extra rate, accept the over-age spouse, refuse the child, replace exclusions.
     $decision = ['members' => [
-        'm1' => ['families' => ['poumons' => ['level' => 3]], 'extraRate' => 5, 'exclusions' => ['Drépanocytose', 'Asthme sévère']],
+        'm1' => ['accepted' => true, 'families' => ['poumons' => ['level' => 3]], 'extraRate' => 5, 'exclusions' => ['Drépanocytose', 'Asthme sévère']],
         'm2' => ['accepted' => true],
         'm3' => ['accepted' => false],
     ]];
@@ -483,24 +486,27 @@ test('staff overrides', function () {
     [$m1, $m2, $m3] = $r['assessment']['members'];
     same(3, familyOf($m1, 'poumons')['finalLevel'], 'family raised to 3');
     same(7, familyOf($m1, 'poumons')['finalRate'], 'matrix level-3 rate used');
-    same(12, $m1['surchargeRate'], '7 + extra 5');
+    same(30, $m1['surchargeRate'], 'flat case 3 (25) + extra 5');
     same(['Drépanocytose', 'Asthme sévère'], $m1['exclusions'], 'staff exclusions replace the proposal');
     same(true, $m2['accepted'], 'over-age spouse accepted by staff');
     same(80000 + 20000, $m2['premium'], 'accepted spouse priced with the age surcharge (64 → +25 %)');
     same(false, $m3['accepted'], 'child refused');
     same(0, $m3['premium'], 'refused member not priced');
-    same(112000 + 100000 + 5000, $r['assessment']['totalPremium'], 'total of accepted members + fees');
+    same(130000 + 100000 + 5000, $r['assessment']['totalPremium'], 'total of accepted members + fees');
     same('surcharge', $r['assessment']['decision'], 'final decision');
     same(true, $r['estimate']['final'], 'final estimate');
     same(false, $r['estimate']['members'][2]['eligible'], 'refused child shown as not eligible');
     contains(array_column($r['estimate']['members'][2]['messages'], 'text'), "non retenu par l'assureur", 'refusal message');
 
-    // Explicit rate, level 4 → exclusion, level 1 → removes a surcharge.
+    // Family set to level 4 → refused (or accepted with the exclusion), level 1 → removes a surcharge.
     $r = assess([member('m1', 'principal', 30, 'F', [yes('coeur', ['hypertension']), yes('yeux', ['glaucome'])])],
-        ['members' => ['m1' => ['families' => ['coeur' => ['level' => 3, 'rate' => 30], 'yeux' => ['level' => 4]]]]], true);
+        ['members' => ['m1' => ['families' => ['coeur' => ['level' => 3], 'yeux' => ['level' => 4]]]]], true);
+    same(false, $r['assessment']['members'][0]['accepted'], 'family at level 4: refused');
+    $r = assess([member('m1', 'principal', 30, 'F', [yes('coeur', ['hypertension']), yes('yeux', ['glaucome'])])],
+        ['members' => ['m1' => ['accepted' => true, 'families' => ['coeur' => ['level' => 3], 'yeux' => ['level' => 4]]]]], true);
     $m = $r['assessment']['members'][0];
-    same(30, $m['surchargeRate'], 'explicit staff rate');
-    same(['Yeux'], $m['exclusions'], 'family at level 4 is excluded');
+    same(25, $m['surchargeRate'], 'flat case 3');
+    same(['Yeux'], $m['exclusions'], 'accepted by staff: family at level 4 is excluded');
     $r = assess([member('m1', 'principal', 30, 'F', [yes('coeur', ['hypertension'])])], ['members' => ['m1' => ['families' => ['coeur' => ['level' => 1]]]]], true);
     same(0, $r['assessment']['members'][0]['surchargeRate'], 'level 1: no surcharge');
     same('standard', $r['assessment']['decision'], 'standard after override');
@@ -508,7 +514,7 @@ test('staff overrides', function () {
     // Staff family levels charge every level-3 family (the 2-family limit only applies to the proposal).
     $r = assess([member('m1', 'principal', 30, 'F', [yes('coeur', ['hypertension']), yes('yeux', ['glaucome']), yes('metabolique', ['diabete'])])],
         ['members' => ['m1' => ['families' => ['coeur' => ['level' => 3], 'yeux' => ['level' => 3], 'metabolique' => ['level' => 3]]]]], true);
-    same(18 + 13 + 22, $r['assessment']['members'][0]['surchargeRate'], 'three families charged by staff decision');
+    same(25, $r['assessment']['members'][0]['surchargeRate'], 'three families at level 3: still one flat surcharge');
 
     // Negative extra rate never makes the rate negative.
     $r = assess([member('m1', 'principal', 30)], ['members' => ['m1' => ['extraRate' => -10]]], true);
@@ -622,10 +628,10 @@ test('English labels (Accept-Language: en)', function () {
 
     // Engine in English: labels of surcharges, exclusions and waiting periods.
     $engineEn = new UnderwritingEngine(SubscriptionQuestionnaire::localize($raw, 'en'), sampleMatrix(), $settings, 'en', TODAY);
-    $r = $engineEn->assess(['members' => [member('m1', 'principal', 30, 'F', [yes('tabac'), yes('coeur', ['hypertension']), yes('sang', ['drepanocytose'])])], 'general' => []], sampleFormula());
+    $r = $engineEn->assess(['members' => [member('m1', 'principal', 30, 'F', [yes('tabac'), yes('coeur', ['hypertension']), yes('sang', ['drepanocytose'])])], 'general' => []], sampleFormula(),
+        ['members' => ['m1' => ['accepted' => true]]], true);
     $m = $r['estimate']['members'][0];
-    contains(array_column($m['surcharges'], 'label'), 'Tobacco', 'English lifestyle surcharge');
-    contains(array_column($m['surcharges'], 'label'), 'Heart', 'English family label (matrix families are named in French)');
+    contains(array_column($m['surcharges'], 'label'), 'Medical questionnaire (case 3)', 'English surcharge line');
     contains($m['exclusions'], 'Sickle-cell disease', 'English exclusion');
     same('Eyewear: 6 months', $r['estimate']['waitingPeriods'][0], 'English waiting period line');
     same('Lunetterie : 6 mois', SubscriptionSettings::waitingPeriodLine($settings['waitingPeriods'][0], 'fr'), 'French waiting period line');

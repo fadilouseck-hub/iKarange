@@ -15,6 +15,11 @@ return [
         'surchargeToAge' => 70,
         'surchargeRate' => 25,
     ],
+    // Medical questionnaire (insurer rule): cases 1 and 2 keep the premium, case 3 adds this flat surcharge (%),
+    // case 4 refuses the beneficiary.
+    'medicalSurchargeRate' => 25,
+    // An application that needs no medical review is accepted at submission and goes straight to payment.
+    'autoApprove' => true,
     // Counted from the contract start date (payment date). Claims inside the period are flagged for staff.
     // labelEn: shown to members using the apps in English.
     'waitingPeriods' => [

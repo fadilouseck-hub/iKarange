@@ -254,14 +254,30 @@ final class UnderwritingEngine
             ] + ['finalLevel' => $level, 'finalRate' => $charged ? $rate : 0, 'charged' => $charged, 'overridden' => $o !== null];
         }
 
+        // Medical case = highest level declared (matrix items, lifestyle included, and staff family levels).
+        // Insurer rule: cases 1 and 2 keep the premium, case 3 carries one flat surcharge, case 4 refuses the beneficiary.
+        // A family level set by staff replaces the levels proposed for that family's items.
+        $overridden = array_column(array_filter($finalFamilies, fn($f) => $f['overridden']), 'finalLevel', 'family');
+        $levels = [1];
+        foreach ($items as $item) {
+            if (!isset($overridden[$item['family']]) && is_int($item['level'])) $levels[] = $item['level'];
+        }
+        foreach ($overridden as $level) $levels[] = (int)$level;
+        $case = max($levels);
+        $level4 = array_values(array_unique(array_merge($exclusions, array_column(array_filter($finalFamilies, fn($f) => $f['finalLevel'] === 4), 'label'))));
+        if ($case === 4 && $eligible) {
+            $eligible = false;
+            $ineligibleReason = $this->t('Souscription refusée (questionnaire médical, cas 4)', 'Application refused (medical questionnaire, case 4)')
+                . ($level4 ? ' : ' . implode(', ', $level4) : '') . '.';
+        }
+
         // Rates.
         $ageRate = ($age !== null && $age >= (int)$rules['surchargeFromAge'] && $age <= (int)$rules['surchargeToAge']) ? (int)$rules['surchargeRate'] : 0;
         $extraRate = isset($override['extraRate']) && is_numeric($override['extraRate']) ? (int)$override['extraRate'] : 0;
+        // Also charged when staff accept a case-4 beneficiary who has case-3 conditions too.
+        $medicalRate = in_array(3, $levels, true) ? (int)($this->settings['medicalSurchargeRate'] ?? 25) : 0;
         $surcharges = [];
-        foreach ($lifestyle as $line) $surcharges[] = ['label' => $line['label'], 'rate' => $line['rate'], 'kind' => $line['family']];
-        foreach ($finalFamilies as $f) {
-            if ($f['charged'] && $f['finalRate'] > 0) $surcharges[] = ['label' => $f['label'], 'rate' => $f['finalRate'], 'kind' => 'family'];
-        }
+        if ($medicalRate > 0) $surcharges[] = ['label' => $this->t('Questionnaire médical (cas 3)', 'Medical questionnaire (case 3)'), 'rate' => $medicalRate, 'kind' => 'medical'];
         if ($ageRate > 0) $surcharges[] = ['label' => sprintf($this->t('Âge (%d–%d ans)', 'Age (%d–%d)'), (int)$rules['surchargeFromAge'], (int)$rules['surchargeToAge']), 'rate' => $ageRate, 'kind' => 'age'];
         if ($extraRate !== 0) $surcharges[] = ['label' => $this->t('Majoration complémentaire', 'Additional loading'), 'rate' => $extraRate, 'kind' => 'extra'];
         $rate = max(0, array_sum(array_column($surcharges, 'rate')));
@@ -320,6 +336,8 @@ final class UnderwritingEngine
             'items' => $items,
             'lifestyle' => $lifestyle,
             'families' => $finalFamilies,
+            'medicalCase' => $case,
+            'medicalSurchargeRate' => $medicalRate,
             'ageSurchargeRate' => $ageRate,
             'extraRate' => $extraRate,
             'surchargeRate' => $accepted ? $rate : 0,

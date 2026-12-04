@@ -128,6 +128,10 @@ final class SubscriptionSettings
                 return array_values(array_unique($emails));
             case 'paymentLinkDays':
                 return $int($value, 'Validité du lien de paiement (jours)', 1, 90);
+            case 'medicalSurchargeRate':
+                return $int($value, 'Surprime du cas 3 (questionnaire médical)', 0, 500);
+            case 'autoApprove':
+                return filter_var($value, FILTER_VALIDATE_BOOLEAN);
             case 'memberNumberPrefix':
                 $prefix = strtoupper(trim((string)$value));
                 if (!preg_match('/^[A-Z0-9]{2,6}$/', $prefix)) throw new InvalidArgumentException("Préfixe des numéros d'adhérent : 2 à 6 lettres ou chiffres.");

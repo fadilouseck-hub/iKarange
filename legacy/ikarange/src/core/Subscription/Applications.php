@@ -344,6 +344,22 @@ final class SubscriptionApplications
         });
         $app = $this->find((int)$app['id']);
         $result = ['assessment' => $app['assessment']];
+        // No medical review needed: accepted at once, straight to payment (the approval sends the payment link).
+        $assessment = $result['assessment'];
+        if ($this->settings->get('autoApprove') && in_array($assessment['decision'] ?? '', ['standard', 'surcharge'], true)
+            && empty($assessment['needsReview']) && !empty($assessment['matrixLoaded'])) {
+            try {
+                $approved = $this->approve((int)$app['id'], [], null, null);
+                $this->notifier->send('application_submitted_staff', $this->notifier->insurerRecipients($this->settings->all()), $this->mailVars($approved) + [
+                    'total' => $approved['total_premium'] ?? $assessment['totalPremium'], 'applicantName' => $this->applicantName($approved),
+                    'members' => count($approved['data']['members'] ?? []), 'decision' => $this->decisionLabel($assessment['decision']) . ' — acceptée automatiquement',
+                    'adminUrl' => SubSupport::appUrl() . '/souscriptions/' . (int)$app['id'],
+                ], (int)$app['id'], null, 'fr');
+                return $approved;
+            } catch (SubscriptionException) {
+                // Not approvable as is (missing price, zero premium…): stays submitted for the insurer.
+            }
+        }
 
         $vars = $this->mailVars($app) + ['total' => $result['assessment']['totalPremium']];
         $this->notifier->send('application_submitted', array_filter([$this->notifier->memberEmail($adherentId)]), $vars, (int)$app['id'], $adherentId, $this->memberLang($adherentId));

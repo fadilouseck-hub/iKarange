@@ -581,9 +581,16 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     private suspend fun submit() {
         val declaration = questionnaire?.declaration ?: return
         perform {
-            application = api.submitApplication(declaration.version)
+            val submitted = api.submitApplication(declaration.version)
+            application = submitted
             justSubmitted = true
-            step = Step.submitted
+            // Accepted at once (no medical review needed): straight to payment.
+            if (submitted.status.code == Application.Status.approved && submitted.policy != null) {
+                preparePayment()
+                step = Step.payment
+            } else {
+                step = Step.submitted
+            }
         }
     }
 

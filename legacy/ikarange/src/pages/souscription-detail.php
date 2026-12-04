@@ -250,7 +250,7 @@ require basePath('src/views/layout.php');
                   <div>
                     <div style="overflow-x:auto;margin-top:0.5rem;">
                       <table class="ik-table sub-matrix">
-                        <thead><tr><th>Famille de pathologies</th><th>Proposition</th><th style="width:190px;">Niveau d&eacute;cid&eacute;</th><th style="width:110px;">Taux %</th><th>Factur&eacute;e</th></tr></thead>
+                        <thead><tr><th>Famille de pathologies</th><th>Proposition</th><th style="width:190px;">Niveau d&eacute;cid&eacute;</th><th>Effet</th></tr></thead>
                         <tbody>
                           <template x-for="f in memberResult(m.ref).families" :key="f.family">
                             <tr>
@@ -260,31 +260,23 @@ require basePath('src/views/layout.php');
                               </td>
                               <td style="white-space:nowrap;">
                                 <span class="lvl" :class="'lvl-' + (f.review && f.proposedLevel === 1 ? 'review' : f.proposedLevel)" x-text="f.review && f.proposedLevel === 1 ? 'À évaluer' : levelLabel(f.proposedLevel)"></span>
-                                <span class="row-sub" x-show="f.proposedRate" x-text="f.proposedRate + ' %'"></span>
                               </td>
                               <td>
                                 <select class="form-select form-select-sm" :value="familyLevel(m.ref, f)" @change="setFamilyLevel(m.ref, f, $event.target.value)">
                                   <option value="1">1 · Standard</option>
                                   <option value="2">2 · Faible (sans majoration)</option>
-                                  <option value="3">3 · Mod&eacute;r&eacute; (majoration)</option>
-                                  <option value="4">4 · &Eacute;lev&eacute; (exclusion)</option>
+                                  <option value="3">3 · Mod&eacute;r&eacute; (surprime forfaitaire)</option>
+                                  <option value="4">4 · &Eacute;lev&eacute; (souscription refus&eacute;e)</option>
                                 </select>
                               </td>
                               <td>
-                                <input type="number" class="form-control form-control-sm" min="0" max="500" step="1"
-                                       x-show="Number(familyLevel(m.ref, f)) === 3"
-                                       :value="familyRate(m.ref, f.family)" :placeholder="f.finalRate || f.proposedRate || 'taux'"
-                                       @input.debounce.400ms="setFamilyRate(m.ref, f, $event.target.value)">
-                              </td>
-                              <td>
-                                <span x-show="f.charged" class="lvl lvl-3" x-text="'+' + f.finalRate + ' %'"></span>
-                                <span x-show="!f.charged && Number(f.finalLevel) === 3" class="row-sub" title="Limite de familles majorées (proposition automatique)">non (limite)</span>
-                                <span x-show="Number(f.finalLevel) === 4" class="lvl lvl-4">exclue</span>
+                                <span x-show="Number(f.finalLevel) === 3" class="lvl lvl-3">cas 3 · surprime</span>
+                                <span x-show="Number(f.finalLevel) === 4" class="lvl lvl-4">cas 4 · refus (exclue si accept&eacute;)</span>
                               </td>
                             </tr>
                           </template>
                           <template x-if="!memberResult(m.ref).families.length">
-                            <tr><td colspan="5" class="row-sub">Aucune famille de pathologies d&eacute;clar&eacute;e.</td></tr>
+                            <tr><td colspan="4" class="row-sub">Aucune famille de pathologies d&eacute;clar&eacute;e.</td></tr>
                           </template>
                         </tbody>
                       </table>
@@ -332,7 +324,7 @@ require basePath('src/views/layout.php');
                 <div class="sub-section-title">Niveaux retenus</div>
                 <template x-for="f in memberResult(m.ref).families" :key="'z' + f.family">
                   <span class="sub-chip"><span x-text="f.label"></span> <span class="lvl" :class="'lvl-' + f.finalLevel" x-text="levelLabel(f.finalLevel)"></span>
-                    <span x-show="f.charged" x-text="'+' + f.finalRate + ' %'"></span></span>
+</span>
                 </template>
               </div>
             </template>

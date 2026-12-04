@@ -596,9 +596,16 @@ final class SubscriptionViewModel {
         isSaving = true
         defer { isSaving = false }
         do {
-            application = try await api.submitApplication(declarationVersion: version)
+            let submitted = try await api.submitApplication(declarationVersion: version)
+            application = submitted
             justSubmitted = true
-            step = .submitted
+            // Accepted at once (no medical review needed): straight to payment.
+            if submitted.state == .approved, submitted.policy != nil {
+                preparePayment()
+                step = .payment
+            } else {
+                step = .submitted
+            }
             error = nil
         } catch {
             self.error = .wrap(error)

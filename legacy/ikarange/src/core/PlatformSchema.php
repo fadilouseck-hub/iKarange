@@ -87,8 +87,9 @@ final class PlatformSchema
     private const LEGACY_PERMISSION_KEYS = ['factures-prestataires' => 'factures-prest', 'factures-entreprises' => 'factures-ent'];
 
     /**
-     * Idempotent data corrections. Today: access profiles still holding the legacy invoice keys get the menu keys
-     * (order kept, duplicates removed); rows already fixed are not touched. @return list<string> what was changed
+     * Idempotent data corrections: access profiles still holding the legacy invoice keys get the menu keys (order
+     * kept, duplicates removed); administrator profiles get the new modules (grantNewModulesToAdministrators). Rows
+     * already fixed are not touched. @return list<string> what was changed
      */
     public static function dataFixes(PDO $pdo): array
     {
@@ -115,6 +116,40 @@ final class PlatformSchema
             $update->execute([json_encode($mapped), (int)$row['id']]);
             if ($update->rowCount() > 0) $fixed[] = 'access_profiles#' . (int)$row['id'] . ' permissions';
         }
-        return $fixed;
+        return array_merge($fixed, self::grantNewModulesToAdministrators($pdo));
+    }
+
+    /** Back-office modules added by the November 2026 extensions (menu keys of accessModules()). */
+    public const NEW_MODULE_KEYS = ['nomenclature', 'medicaments', 'ordonnances', 'teleconsultations'];
+
+    /**
+     * Gives NEW_MODULE_KEYS to the existing administrator profiles: a profile whose name starts with "Admin"
+     * (Administrateur, Administrateur Complet…) or that holds "Gestion des accès" (acces, which only an Administrateur
+     * grants). Only the missing keys are appended; other profiles are left as they are (granted in Gestion des accès).
+     * Idempotent. @return list<string> one line per profile changed: access_profiles#ID "name" (org N): + keys
+     */
+    public static function grantNewModulesToAdministrators(PDO $pdo): array
+    {
+        try {
+            $rows = $pdo->query('SELECT id, org_id, name, permissions FROM access_profiles ORDER BY org_id, id')->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException) {
+            return []; // no access_profiles table
+        }
+        $changed = [];
+        $update = $pdo->prepare('UPDATE access_profiles SET permissions = ? WHERE id = ?');
+        foreach ($rows as $row) {
+            $keys = json_decode((string)$row['permissions'], true);
+            if (!is_array($keys)) continue;
+            $keys = array_values(array_filter($keys, 'is_string'));
+            $name = (string)$row['name'];
+            $folded = strtolower((string)(@iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $name) ?: $name));
+            $isAdmin = str_starts_with(ltrim($folded), 'admin') || in_array('acces', $keys, true);
+            if (!$isAdmin) continue;
+            $missing = array_values(array_diff(self::NEW_MODULE_KEYS, $keys));
+            if (!$missing) continue;
+            $update->execute([json_encode(array_merge($keys, $missing)), (int)$row['id']]);
+            $changed[] = 'access_profiles#' . (int)$row['id'] . ' "' . $name . '" (org ' . (int)$row['org_id'] . '): + ' . implode(', ', $missing);
+        }
+        return $changed;
     }
 }

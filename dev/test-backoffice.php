@@ -786,6 +786,25 @@ try {
     ok(in_array("access_profiles#$legacyProfile permissions", $fixes, true) && $stored === ['dashboard', 'factures-prest'], 'PlatformSchema::dataFixes rewrites the legacy key');
     ok(!in_array("access_profiles#$legacyProfile permissions", PlatformSchema::dataFixes($pdo), true), 'dataFixes is idempotent');
 
+    // New modules for the existing administrator profiles (upgrade step), other profiles untouched
+    $adminProfiles = [];
+    foreach (['admin' => ['dashboard', 'pec', 'medicaments'], 'acces' => ['dashboard', 'acces'], 'gest' => ['dashboard', 'pec']] as $k => $keys) {
+        $pdo->prepare('INSERT INTO access_profiles (org_id, name, description, permissions, is_active) VALUES (?, ?, ?, ?, 1)')
+            ->execute([$orgId, ($k === 'admin' ? 'Administrateur test ' : ($k === 'acces' ? 'Responsable accès test ' : 'Gestionnaire test ')) . $stamp, 'Profil temporaire (test back-office)', json_encode($keys)]);
+        $created['profiles'][] = $adminProfiles[$k] = (int)$pdo->lastInsertId();
+    }
+    $grants = PlatformSchema::grantNewModulesToAdministrators($pdo);
+    $keysOf = fn(int $id): array => json_decode((string)$pdo->query("SELECT permissions FROM access_profiles WHERE id = $id")->fetchColumn(), true);
+    $line = fn(int $id): ?string => array_values(array_filter($grants, fn($g) => str_starts_with($g, "access_profiles#$id ")))[0] ?? null;
+    ok($keysOf($adminProfiles['admin']) === ['dashboard', 'pec', 'medicaments', 'nomenclature', 'ordonnances', 'teleconsultations']
+        && str_ends_with((string)$line($adminProfiles['admin']), ': + nomenclature, ordonnances, teleconsultations'),
+        'upgrade: an "Administrateur…" profile gets only the missing new modules, and the change is printed');
+    ok($keysOf($adminProfiles['acces']) === ['dashboard', 'acces', 'nomenclature', 'medicaments', 'ordonnances', 'teleconsultations'],
+        'upgrade: a profile holding "Gestion des accès" gets the new modules');
+    ok($keysOf($adminProfiles['gest']) === ['dashboard', 'pec'] && $line($adminProfiles['gest']) === null, 'upgrade: other profiles are left as they are');
+    $again = PlatformSchema::dataFixes($pdo);
+    ok(!array_filter($again, fn($g) => preg_match('/^access_profiles#(' . implode('|', $adminProfiles) . ') /', $g)), 'upgrade: granting the new modules is idempotent');
+
     // An account named in the history (here: an annual adjustment it recorded) is deactivated, not deleted
     $newUser("bo.history.$stamp", 'gestionnaire', null);
     $historyId = $userId("bo.history.$stamp");

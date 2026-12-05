@@ -3,7 +3,9 @@
  * Adds the November 2026 platform extensions to an existing database (additive only, idempotent):
  * the 012 tables (actes_medicaux, medicaments, ordonnances, ordonnance_lignes, ordonnance_delivrances,
  * teleconsultations, teleconsultation_signaux, access_audit), the new columns of prises_en_charge and factures_*, and
- * the data fixes (access profiles: legacy invoice permission keys → menu keys).
+ * the data fixes (access profiles: legacy invoice permission keys → menu keys; administrator profiles — name starting
+ * with "Admin", or holding "Gestion des accès" — get the new modules nomenclature, medicaments, ordonnances,
+ * teleconsultations; other profiles are left for Gestion des accès). Prints every profile it changed.
  * database/install_mobile_api.php does the same as part of its run; this script does only this step.
  *
  * Usage (from the site root):  php database/upgrade_platform.php
@@ -38,4 +40,4 @@ try {
 }
 echo 'Tables: ' . implode(', ', $tables) . "\n";
 echo $added ? 'Columns added: ' . implode(', ', $added) . "\n" : "Columns: up to date\n";
-echo $fixed ? 'Data fixed: ' . implode(', ', $fixed) . "\n" : "Data: up to date\n";
+echo $fixed ? "Data fixed:\n  - " . implode("\n  - ", $fixed) . "\n" : "Data: up to date\n";

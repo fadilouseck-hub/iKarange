@@ -28,6 +28,9 @@ Administrators see every module. **Existing access profiles do not get the four 
 - Every change is written to `access_audit` (tab **Journal**, last 200 changes, never a password).
 - A new insurer (Assureurs) gets an administrator `<slug>-admin` with a random password shown once and three profiles
   (Administrateur, Gestionnaire, Consultation).
+- Existing administrator profiles (name starting with "Admin", or holding `acces`) get the new modules
+  `nomenclature`, `medicaments`, `ordonnances`, `teleconsultations` from `database/upgrade_platform.php`; an
+  administrator grants them to other profiles in Gestion des accès.
 
 ## Invoices
 
@@ -118,24 +121,80 @@ Administrators see every module. **Existing access profiles do not get the four 
 
 ## Deploying
 
-1. `dev/deploy-website.sh user@host` uploads `src/core/PlatformSchema.php`, `database/012_platform_extensions.sql` and
-   `database/upgrade_platform.php`, runs the upgrade (8 new tables, new columns of `prises_en_charge` and
-   `factures_*`, the access-profile data fix; additive and idempotent), then uploads the code. Without SSH:
-   upload those three files, run `php database/upgrade_platform.php` from the site root, then upload the rest.
-   The code must not be uploaded before the upgrade: the new pages and several lists read the new tables.
-   `database/install_mobile_api.php` runs the same step.
-2. `.env` (optional): `TELECONSULT_*` (STUN / TURN); `TP_DEPASSEMENT_TARIF` and `ORDONNANCE_VALIDITE_JOURS` are only
-   defaults, staff change them in the back office.
-3. Proposed data fix, **to run only with the owner's approval, after a backup**: invoices saved as Payée with less
-   than the total paid (display is already correct without it):
-   ```sql
-   SELECT COUNT(*) FROM factures_prestataires WHERE statut = 'payee' AND montant_paye < montant_total;
-   SELECT COUNT(*) FROM factures_entreprises  WHERE statut = 'payee' AND montant_paye < montant_total;
-   UPDATE factures_prestataires SET montant_paye = montant_total WHERE statut = 'payee' AND montant_paye < montant_total;
-   UPDATE factures_entreprises  SET montant_paye = montant_total WHERE statut = 'payee' AND montant_paye < montant_total;
+Checklist for the deployment of everything committed after `46d3512` (the version live on 2026-12-05), in this order.
+Run the commands from the site root on the server (`/home/modeling/ikarange` by default). Nothing in this list prints
+or needs a secret; the scripts read the server `.env`.
+
+1. **Database backup.** Take a full dump of the production database and keep it outside the site folder, e.g.
+   `mysqldump --single-transaction <db> | gzip > ~/backups/ikarange-before-platform-$(date +%Y%m%d-%H%M).sql.gz`
+   (credentials from the server `.env`, never on the command line history of a shared account). Check the file is not
+   empty before going on.
+2. **Website, then mobile API**, from a clean checkout of `main` on your machine (both scripts refuse to run without SSH
+   to the server; SSH asks for the password or key in your terminal):
    ```
-4. Add the new module keys to the access profiles that need them, and import the acts and medication lists when
-   the insurer sends them.
+   dev/deploy-website.sh user@host [/home/modeling/ikarange]
+   dev/deploy-mobile-api.sh user@host [/home/modeling/ikarange]
+   ```
+   - `deploy-website.sh` stops if a server file was edited outside git, backs up every file it replaces
+     (`backups/pre-website-<stamp>.tgz`), uploads `src/core/PlatformSchema.php`, `database/012_platform_extensions.sql`
+     and `database/upgrade_platform.php` first and **runs `php database/upgrade_platform.php`** (step 3) before any
+     code, then uploads the rest of its `FILES` list, syntax-checks it and smoke-tests the site.
+   - `deploy-mobile-api.sh` must run second: it checks that the server's `src/bootstrap.php` is the new one. It uploads
+     `src/api/mobile/index.php`, `care.php`, `subscription.php`, `assistant.php` and the core files they load
+     (`Ordonnances.php`, `Teleconsultations.php`, `Medicaments.php`, `ActesMedicaux.php`, `TiersPayant.php`,
+     `PlatformSettings.php`, `AppleWallet.php`, `Mailer.php`, `Pdf.php`, `src/core/Subscription/*`), then runs
+     `php database/install_mobile_api.php` (same schema step, idempotent) and smoke-tests `/api/mobile/v1`.
+   - Without SSH: upload the three schema files, run step 3, then upload every file of `FILES` in
+     `dev/deploy-website.sh` and the files listed in `dev/deploy-mobile-api.sh`, keeping their paths. The file lists in
+     those two scripts are the exact upload list (they cover every server file changed since `46d3512`; the install
+     SQL `001_schema.sql` / `002_seed.sql` and `tests/` are not deployed, and `database/run_seed.php` is never run on
+     production).
+   - Never uploaded: `.env`, `config/subscription/*.local.json` (the insurer's matrix and barème, already on the
+     server), the insurer's price lists.
+3. **`php database/upgrade_platform.php`** (run by `deploy-website.sh`; run it yourself when uploading by hand, before
+   the code). Additive and idempotent: creates the 9 tables (`actes_medicaux`, `medicaments`, `ordonnances`,
+   `ordonnance_lignes`, `ordonnance_delivrances`, `teleconsultations`, `teleconsultation_signaux`, `access_audit`,
+   `platform_settings`), adds the new columns (`prises_en_charge`, `factures_*`, `motif_rejet`, `famille`…) and the
+   `rejetee` invoice status, maps the legacy invoice permission keys, and **gives `nomenclature`, `medicaments`,
+   `ordonnances` and `teleconsultations` to the existing administrator profiles** (name starting with "Admin", or
+   holding "Gestion des accès"). It prints every table, column and profile it changed; a second run prints
+   "up to date". Other profiles get the new modules from Gestion des accès, by an administrator.
+4. **Data fix for old "Payée" invoices** (approved by the owner; after the backup of step 1). Invoices saved as Payée
+   before the payment rules kept "montant déjà réglé" at 0. Dry run first, read the list, then apply:
+   ```
+   php database/fix_paid_invoices.php            # dry run: lists table, id, org, number, paid → total; changes nothing
+   php database/fix_paid_invoices.php --apply    # sets paid = total on those rows (one transaction)
+   php database/fix_paid_invoices.php            # must now print "Nothing to fix."
+   ```
+   `--org=ID` limits it to one organization. The payment date of those rows stays unknown (not invented).
+5. **Medication catalogue** (the insurer's price list; confidential, never in git). Copy the file to the server
+   **outside the site folder**, check it, import it into the Assur Plus organization, then delete the copy:
+   ```
+   php database/import_medicaments.php /path/outside/the/site/medicaments-prix.xlsx --org=ID            # check only
+   php database/import_medicaments.php /path/outside/the/site/medicaments-prix.xlsx --org=ID --apply    # write
+   ```
+   Without `--org` it uses the online-subscription organization (`SUBSCRIPTION_ORG_ID`, else slug `assurplus`, else
+   the first active one) and prints which one: check it is the Assur Plus organization. The check prints counts and
+   families, never prices. Re-running updates prices by NOART. Staff can also import it from the Médicaments page.
+   The acts list (Nomenclature des actes) is imported from its page when the insurer sends it.
+6. **`.env` (optional):** `TELECONSULT_STUN_URLS` / `TELECONSULT_TURN_*` (a TURN server is recommended for
+   teleconsultation); `MOBILE_APP_BRAND` only to override the mobile apps' brand (default `assurplus`).
+   `TP_DEPASSEMENT_TARIF` and `ORDONNANCE_VALIDITE_JOURS` are defaults only: staff set them in the back office.
+7. **Post-deploy checks** (the scripts print most of them):
+   - `https://ikarange.mcedge.sn/login` → 200 with the I'KARANGE logo; `https://assurplus.mcedge.sn/login` → 200 with
+     the Assur Plus logo and no "I'KARANGE" anywhere.
+   - Without a session: `/souscriptions`, `/ordonnances` → 302; `/api/souscriptions`, `/api/ordonnances`,
+     `/api/tiers-payant/factures`, `/api/mobile/v1/me` → 401; `/visio/<64 zeros>` → 404; `/js/teleconsultation.js` → 200.
+   - Signed in as staff on assurplus.mcedge.sn: the menu shows Nomenclature des actes, Médicaments, Ordonnances,
+     Téléconsultations for an administrator; the top bar shows "Assur Plus" (not "I'KARANGE"); Médicaments lists the
+     imported count; a provider invoice can be set to Rejetée with a reason; an invoice set to Payée shows the full
+     amount paid.
+   - Provider portal (tiers payant): tabs Mes factures, Ordonnances, Téléconsultation open.
+   - Mobile app: sign in, "Mes ordonnances" shows the ORD number, the Wallet card says "Assur Plus".
+   - `php database/upgrade_platform.php` and `php database/fix_paid_invoices.php` both report nothing left to do.
+8. **Rollback:** `tar xzf backups/pre-website-<stamp>.tgz` and `tar xzf backups/pre-mobile-api-<stamp>.tgz` (site
+   root) restore the code; the schema changes are additive and can stay. Restore the dump of step 1 only if data must
+   be rolled back (the data fix of step 4 is the only change to existing rows besides the profile grants).
 
 ## Testing locally
 

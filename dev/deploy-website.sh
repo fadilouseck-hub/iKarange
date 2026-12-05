@@ -103,6 +103,7 @@ FILES=(
   database/012_platform_extensions.sql
   database/upgrade_platform.php
   database/import_medicaments.php
+  database/fix_paid_invoices.php
   src/core/AccessControl.php
   src/core/Invoices.php
   src/core/Spreadsheet.php
@@ -137,6 +138,7 @@ FILES=(
   src/api/rapports/beneficiaires.php
   src/api/rapports/prestations.php
   src/api/rapports/remboursements.php
+  src/api/rapports/prestataires.php
   src/api/factures-entreprises/create.php
   src/api/factures-entreprises/generate.php
   src/api/factures-entreprises/list.php

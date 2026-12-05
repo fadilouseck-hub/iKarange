@@ -1209,13 +1209,31 @@
  "settings": {
   "ageRules": {
    "maxSubscriptionAge": 60,
-   "maxSpouses": 4,
    "maxRenewalAge": 70,
    "surchargeFromAge": 56,
    "surchargeToAge": 70,
    "surchargeRate": 25
   },
   "memberNumberPrefix": "ASP",
-  "maxSurchargedFamilies": 2
+  "maxSurchargedFamilies": 2,
+  "maxSpouses": 4,
+  "adultAge": 18,
+  "medicalCases": {
+   "1": {"action": "none"},
+   "2": {"action": "none"},
+   "3": {"action": "surcharge", "rate": 25},
+   "4": {"action": "refuse"}
+  },
+  "biometrics": {
+   "bmi": {"underweight": 18.5, "overweight": 25, "obese": 30, "review": 40},
+   "bloodPressure": {"high": [140, 90], "veryHigh": [160, 100], "review": [180, 110]}
+  },
+  "documentRules": {
+   "photo": {"required": false},
+   "identity": {"required": false},
+   "birth_certificate": {"required": false},
+   "vaccination": {"required": false},
+   "vaccins": {"required": false}
+  }
  }
 }

@@ -149,6 +149,7 @@ function route(string $uri, string $method): void
         'POST /api/acces/profiles'           => 'api/acces/profiles.php',
         'POST /api/acces/profiles/{id}'      => 'api/acces/profiles.php',
         'DELETE /api/acces/profiles/{id}'    => 'api/acces/profiles.php',
+        'GET /api/acces/journal'             => 'api/acces/journal.php',
 
         // ── API – Tiers Payant (prestataire portal) ──
         'GET /api/tiers-payant/search'          => 'api/tiers-payant/search.php',

@@ -5,7 +5,7 @@
  * Update an existing prestataire user account.
  */
 
-$user = requireAuth();
+$user = requirePermission('utilisateurs-prestataires');
 
 if (!verifyCsrf()) {
     jsonResponse(['error' => 'Token CSRF invalide'], 403);

@@ -305,43 +305,124 @@ require_once $basePath . '/src/core/App.php';
 // ── Init App ────────────────────────────────────────────
 $app = App::getInstance();
 
+/**
+ * Staff session = the users row, re-read on every request (role, profile, super administrator flag, organization,
+ * active flag): a role or profile change, a deactivation or a deletion takes effect at the next request instead of
+ * at the next login (the session cookie lasts 30 days). Missing or inactive user → the staff session ends (the
+ * provider / member parts of the session, if any, are left alone).
+ */
+function refreshStaffSession(): void
+{
+    $user = $_SESSION['user'] ?? null;
+    if (!is_array($user)) return;
+    $row = false;
+    if (!empty($user['id'])) {
+        $stmt = db()->prepare('SELECT org_id, login, full_name, email, role, profile_id, is_active, is_super FROM users WHERE id = ?');
+        $stmt->execute([(int)$user['id']]);
+        $row = $stmt->fetch();
+    }
+    if (!$row || (int)$row['is_active'] !== 1) {
+        unset($_SESSION['user'], $_SESSION['switch_org_id']);
+        return;
+    }
+    $fresh = array_merge($user, [
+        'org_id'     => (int)$row['org_id'],
+        'login'      => $row['login'],
+        'full_name'  => $row['full_name'],
+        'email'      => $row['email'],
+        'role'       => $row['role'],
+        'profile_id' => $row['profile_id'] !== null ? (int)$row['profile_id'] : null,
+        'is_super'   => (int)$row['is_super'],
+    ]);
+    if ($fresh !== $user) $_SESSION['user'] = $fresh;
+    if (!$fresh['is_super']) unset($_SESSION['switch_org_id']);
+}
+
+refreshStaffSession();
+
 // If authenticated, load org data
 $_currentUser = authUser();
 if ($_currentUser) {
     $app->loadOrg((int)$_currentUser['org_id']);
 }
 
+// ── Back-office modules (menu + access profiles) ────────
+/**
+ * Back-office modules, keyed by permission key: the single source of the sidebar (navItems(), same order) and of the
+ * module list of the access profile editor (Gestion des accès). A profile stores a list of these keys.
+ *   href   first page of the module        paths  other pages of the same module (moduleKeyForPath())
+ *   hint   extra text in the profile editor super  super administrators only, never granted through a profile
+ *   label  plain text; business words come from the brand vocabulary (term(): "Souscripteurs" on Assur Plus)
+ */
+function accessModules(): array
+{
+    return [
+        'dashboard'      => ['href' => '/',                       'icon' => 'bx bx-grid-alt',        'label' => 'Tableau de bord'],
+        'tiers-payant'   => ['href' => '/tiers-payant',           'icon' => 'bx bx-heart',           'label' => 'Tiers payant'],
+        'entreprises'    => ['href' => '/entreprises',            'icon' => 'bx bx-buildings',       'label' => term('entreprises')],
+        'adherents'      => ['href' => '/adherents',              'icon' => 'bx bx-group',           'label' => 'Adhérents'],
+        'prestataires'   => ['href' => '/prestataires',           'icon' => 'bx bx-plus-medical',    'label' => 'Prestataires'],
+        'utilisateurs-prestataires' => ['href' => '/utilisateurs-prestataires', 'icon' => 'bx bx-user-check', 'label' => 'Utilisateurs prestataires'],
+        'pec'            => ['href' => '/prises-en-charge',       'icon' => 'bx bx-file',            'label' => 'Prises en charge'],
+        'ordonnances'    => ['href' => '/ordonnances',            'icon' => 'bx bx-capsule',         'label' => 'Ordonnances'],
+        'teleconsultations' => ['href' => '/teleconsultations',   'icon' => 'bx bx-video',           'label' => 'Téléconsultations'],
+        'factures-prest' => ['href' => '/factures-prestataires',  'icon' => 'bx bx-receipt',         'label' => 'Factures prestataires'],
+        'factures-ent'   => ['href' => '/factures-entreprises',   'icon' => 'bx bx-spreadsheet',     'label' => term('factures_entreprises')],
+        'primes'         => ['href' => '/primes-budget',          'icon' => 'bx bx-wallet',          'label' => 'Primes & Budget'],
+        'statistiques'   => ['href' => '/statistiques',           'icon' => 'bx bx-bar-chart-alt-2', 'label' => 'Statistiques'],
+        'rapports'       => ['href' => '/rapports',               'icon' => 'bx bx-printer',         'label' => 'Rapports'],
+        'remboursements' => ['href' => '/remboursements',         'icon' => 'bx bx-money',           'label' => 'Remboursements'],
+        'souscriptions'  => ['href' => '/souscriptions',          'icon' => 'bx bx-file-find',       'label' => 'Souscriptions',
+                             'hint' => 'demandes, barèmes de cotation, ajustement annuel', 'paths' => ['/baremes-cotation', '/ajustement-annuel']],
+        'mobile-apps'    => ['href' => '/applications-mobiles',   'icon' => 'bx bx-mobile-alt',      'label' => 'Applications mobiles'],
+        'compagnies'     => ['href' => '/compagnies-assurance',   'icon' => 'bx bx-shield-quarter',  'label' => "Compagnies d'assurance"],
+        'nomenclature'   => ['href' => '/nomenclature-actes',     'icon' => 'bx bx-list-check',      'label' => 'Nomenclature des actes'],
+        'medicaments'    => ['href' => '/medicaments',            'icon' => 'bx bx-first-aid',       'label' => 'Médicaments'],
+        'acces'          => ['href' => '/gestion-acces',          'icon' => 'bx bx-lock-open-alt',   'label' => 'Gestion des accès',
+                             'hint' => 'utilisateurs et profils'],
+        'assureurs'      => ['href' => '/assureurs',              'icon' => 'bx bx-globe',           'label' => 'Assureurs', 'super' => true],
+    ];
+}
+
 // ── Navigation helper ───────────────────────────────────
 function navItems(): array
 {
-    $items = [
-        ['key' => 'dashboard',       'href' => '/',                          'icon' => 'bx bx-grid-alt',          'label' => 'Tableau de bord'],
-        ['key' => 'tiers-payant',    'href' => '/tiers-payant',              'icon' => 'bx bx-heart',             'label' => 'Tiers payant'],
-        ['key' => 'entreprises',     'href' => '/entreprises',               'icon' => 'bx bx-buildings',         'label' => 'Entreprises'],
-        ['key' => 'adherents',       'href' => '/adherents',                 'icon' => 'bx bx-group',             'label' => 'Adhérents'],
-        ['key' => 'prestataires',    'href' => '/prestataires',              'icon' => 'bx bx-plus-medical',      'label' => 'Prestataires'],
-        ['key' => 'utilisateurs-prestataires', 'href' => '/utilisateurs-prestataires', 'icon' => 'bx bx-user-check', 'label' => 'Utilisateurs prestataires'],
-        ['key' => 'pec',             'href' => '/prises-en-charge',          'icon' => 'bx bx-file',              'label' => 'Prises en charge'],
-        ['key' => 'factures-prest',  'href' => '/factures-prestataires',     'icon' => 'bx bx-receipt',           'label' => 'Factures prestataires'],
-        ['key' => 'factures-ent',    'href' => '/factures-entreprises',      'icon' => 'bx bx-spreadsheet',       'label' => 'Factures entreprises'],
-        ['key' => 'primes',          'href' => '/primes-budget',             'icon' => 'bx bx-wallet',            'label' => 'Primes & Budget'],
-        ['key' => 'statistiques',    'href' => '/statistiques',              'icon' => 'bx bx-bar-chart-alt-2',   'label' => 'Statistiques'],
-        ['key' => 'rapports',        'href' => '/rapports',                  'icon' => 'bx bx-printer',           'label' => 'Rapports'],
-        ['key' => 'remboursements', 'href' => '/remboursements',            'icon' => 'bx bx-money',             'label' => 'Remboursements'],
-        ['key' => 'souscriptions',   'href' => '/souscriptions',             'icon' => 'bx bx-file-find',         'label' => 'Souscriptions'],
-        ['key' => 'mobile-apps',     'href' => '/applications-mobiles',      'icon' => 'bx bx-mobile-alt',        'label' => 'Applications mobiles'],
-        ['key' => 'compagnies',      'href' => '/compagnies-assurance',      'icon' => 'bx bx-shield-quarter',    'label' => "Compagnies d'assurance"],
-        ['key' => 'acces',           'href' => '/gestion-acces',             'icon' => 'bx bx-lock-open-alt',     'label' => "Gestion des accès"],
-    ];
-
-    if (isSuperAdmin()) {
-        $items[] = ['key' => 'assureurs', 'href' => '/assureurs', 'icon' => 'bx bx-globe', 'label' => 'Assureurs'];
+    $items = [];
+    foreach (accessModules() as $key => $module) {
+        if (!empty($module['super']) && !isSuperAdmin()) continue;
+        $items[] = ['key' => $key, 'href' => $module['href'], 'icon' => $module['icon'], 'label' => $module['label']];
     }
-
     return $items;
 }
 
 // ── Permission helpers ──────────────────────────────────
+/** Keys an access profile may hold: every module except the super-administrator-only ones, in menu order. */
+function grantablePermissionKeys(): array
+{
+    return array_keys(array_filter(accessModules(), fn(array $m) => empty($m['super'])));
+}
+
+/** Old spellings still found in stored profiles (database/002_seed.sql) → current module key. */
+function legacyPermissionKeys(): array
+{
+    return ['factures-prestataires' => 'factures-prest', 'factures-entreprises' => 'factures-ent'];
+}
+
+/**
+ * Cleans a list of permission keys before it is stored in a profile: legacy spellings mapped, unknown and
+ * super-administrator-only keys dropped, duplicates removed, menu order.
+ */
+function normalisePermissionKeys(array $keys): array
+{
+    $legacy = legacyPermissionKeys();
+    $wanted = [];
+    foreach ($keys as $key) {
+        if (!is_string($key)) continue;
+        $wanted[$legacy[$key] ?? $key] = true;
+    }
+    return array_values(array_filter(grantablePermissionKeys(), fn(string $k) => isset($wanted[$k])));
+}
+
 function userPermissions(): array
 {
     $user = authUser();
@@ -360,7 +441,9 @@ function userPermissions(): array
         $stmt = db()->prepare('SELECT permissions FROM access_profiles WHERE id = ? AND org_id = ? AND is_active = 1');
         $stmt->execute([$user['profile_id'], $user['org_id']]);
         $row = $stmt->fetch();
-        $cache = $row ? (json_decode($row['permissions'], true) ?: []) : [];
+        $perms = $row ? (json_decode((string)$row['permissions'], true) ?: []) : [];
+        $legacy = legacyPermissionKeys();
+        $cache = array_values(array_unique(array_map(fn($k) => is_string($k) ? ($legacy[$k] ?? $k) : '', is_array($perms) ? $perms : [])));
         return $cache;
     }
 
@@ -372,6 +455,51 @@ function hasPermission(string $module): bool
 {
     $perms = userPermissions();
     return in_array('*', $perms) || in_array($module, $perms);
+}
+
+/** Administrator of the current organization (role Administrateur) or super administrator: every module, manages access. */
+function isOrgAdmin(): bool
+{
+    $user = authUser();
+    return $user !== null && (!empty($user['is_super']) || ($user['role'] ?? '') === 'administrateur');
+}
+
+/**
+ * Server-side module guard for back-office staff: signed in (401 / → /login) and holding the module permission
+ * (accessModules() key). Without it: APIs answer 403 JSON {"error":"Accès refusé"}, pages redirect to the dashboard.
+ * Returns the session user. Does not check CSRF: writes still call verifyCsrf().
+ */
+function requirePermission(string $key): array
+{
+    $user = requireAuth();
+    if (!hasPermission($key)) {
+        if (isApiRequest()) {
+            jsonResponse(['error' => 'Accès refusé'], 403);
+        }
+        redirect('/');
+    }
+    return $user;
+}
+
+/** Module key of a back-office page path ('/souscriptions/12' → 'souscriptions'), null when it is no module page. */
+function moduleKeyForPath(string $path): ?string
+{
+    $path = '/' . trim((string)parse_url($path, PHP_URL_PATH), '/');
+    foreach (accessModules() as $key => $module) {
+        foreach ([$module['href'], ...($module['paths'] ?? [])] as $href) {
+            if ($href === '/' ? $path === '/' : ($path === $href || str_starts_with($path, $href . '/'))) return $key;
+        }
+    }
+    return null;
+}
+
+/** Whether the signed-in staff user may open a module (dashboard always; super-admin-only modules for super admins). */
+function canOpenModule(string $key): bool
+{
+    $module = accessModules()[$key] ?? null;
+    if ($module === null || !authUser()) return false;
+    if (!empty($module['super'])) return isSuperAdmin();
+    return $key === 'dashboard' || hasPermission($key);
 }
 
 // ── Format helpers ──────────────────────────────────────

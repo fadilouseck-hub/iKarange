@@ -5,7 +5,7 @@
  * List all prestataire users with joined prestataire name.
  */
 
-$user = requireAuth();
+$user = requirePermission('utilisateurs-prestataires');
 $oid = orgId();
 
 $stmt = db()->prepare('

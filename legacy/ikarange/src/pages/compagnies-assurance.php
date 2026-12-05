@@ -1,5 +1,5 @@
 <?php
-$user = requireAuth();
+$user = requirePermission('compagnies');
 $pageTitle = "Compagnies d'assurance";
 $activeTab = 'compagnies';
 require basePath('src/views/layout.php');

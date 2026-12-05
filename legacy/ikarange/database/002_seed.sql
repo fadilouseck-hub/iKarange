@@ -280,8 +280,8 @@ INSERT INTO `compagnies_assurance` (`id`, `org_id`, `nom`, `code`, `email`, `adr
 -- ACCESS PROFILES (3 profiles)
 -- ============================================================================
 INSERT INTO `access_profiles` (`id`, `org_id`, `name`, `permissions`) VALUES
-(1, 1, 'Administrateur Complet', '["dashboard","entreprises","adherents","prestataires","utilisateurs-prestataires","pec","factures-prestataires","factures-entreprises","primes","statistiques","compagnies","acces"]'),
-(2, 1, 'Gestionnaire IPM',       '["dashboard","entreprises","adherents","prestataires","pec","factures-prestataires","factures-entreprises","primes","statistiques"]'),
+(1, 1, 'Administrateur Complet', '["dashboard","entreprises","adherents","prestataires","utilisateurs-prestataires","pec","factures-prest","factures-ent","primes","statistiques","compagnies","acces"]'),
+(2, 1, 'Gestionnaire IPM',       '["dashboard","entreprises","adherents","prestataires","pec","factures-prest","factures-ent","primes","statistiques"]'),
 (3, 1, 'Consultation Seule',     '["dashboard","statistiques"]');
 
 

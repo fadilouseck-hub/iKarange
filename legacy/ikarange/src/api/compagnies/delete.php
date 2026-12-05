@@ -5,7 +5,7 @@
  * Deletes a compagnie d'assurance by ID.
  */
 
-$user = requireAuth();
+$user = requirePermission('compagnies');
 
 if (!verifyCsrf()) {
     jsonResponse(['error' => 'Token CSRF invalide'], 403);

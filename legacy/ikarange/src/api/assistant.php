@@ -36,7 +36,38 @@ $result = matchNavigation($q, $raw)
        ?? matchEntitySearch($q, $raw, $oid)
        ?? fallbackResponse($raw);
 
-jsonResponse($result);
+jsonResponse(assistantAllowedLinks($result));
+
+
+/**
+ * Links only to the modules the user may open (same rule as the menu: accessModules() / canOpenModule()). A page the
+ * user cannot open is named without a link, with a pointer to the administrator; links of found items are removed.
+ */
+function assistantAllowedLinks(array $result): array
+{
+    $allowed = function (?string $link): bool {
+        if ($link === null || $link === '') return true;
+        $key = moduleKeyForPath($link);
+        return $key === null || canOpenModule($key);
+    };
+    if (isset($result['link']) && !$allowed($result['link'])) {
+        if (($result['type'] ?? '') === 'navigation') {
+            $label = $result['linkLabel'] ?? 'cette page';
+            $result['type'] = 'fallback';
+            $result['message'] = "Vous n'avez pas accès à la page « $label ». Demandez à un administrateur de l'ajouter à votre profil d'accès.";
+            $result['suggestions'] = defaultSuggestions();
+            unset($result['icon']);
+        }
+        unset($result['link'], $result['linkLabel']);
+    }
+    if (isset($result['items']) && is_array($result['items'])) {
+        foreach ($result['items'] as &$item) {
+            if (is_array($item) && isset($item['link']) && !$allowed($item['link'])) unset($item['link']);
+        }
+        unset($item);
+    }
+    return $result;
+}
 
 
 // ─────────────────────────────────────────────────────────
@@ -65,19 +96,25 @@ function matchNavigation(string $q, string $raw): ?array
         'souscription|demande.+adhesion|questionnaire medical' => ['/souscriptions', 'Souscriptions', 'bx bx-file-find'],
         'tableau de bord|dashboard|accueil'               => ['/', 'Tableau de bord', 'bx bx-grid-alt'],
         'tiers payant|tiers-payant'                       => ['/tiers-payant', 'Tiers payant', 'bx bx-heart'],
-        'entreprise'                                      => ['/entreprises', 'Entreprises', 'bx bx-buildings'],
+        // Invoice pages before the policyholder / provider pages: "factures entreprises" is not "entreprises"
+        'facture.+prestataire'                            => ['/factures-prestataires', 'Factures prestataires', 'bx bx-receipt'],
+        'facture.+(entreprise|souscripteur)'              => ['/factures-entreprises', term('factures_entreprises'), 'bx bx-spreadsheet'],
+        // Policyholders: both words on both brands ("Entreprise" on I'KARANGE, "Souscripteur" on Assur Plus)
+        'entreprise|souscripteur'                         => ['/entreprises', term('entreprises'), 'bx bx-buildings'],
         'adherent|membre'                                 => ['/adherents', 'Adherents', 'bx bx-group'],
         'prestataire|medecin|hopital|clinique|pharmacie'  => ['/prestataires', 'Prestataires', 'bx bx-plus-medical'],
         'utilisateur.+prestataire'                        => ['/utilisateurs-prestataires', 'Utilisateurs prestataires', 'bx bx-user-check'],
         'prise en charge|pec'                             => ['/prises-en-charge', 'Prises en charge', 'bx bx-file'],
-        'facture.+prestataire'                            => ['/factures-prestataires', 'Factures prestataires', 'bx bx-receipt'],
-        'facture.+entreprise'                             => ['/factures-entreprises', 'Factures entreprises', 'bx bx-spreadsheet'],
         'prime|budget'                                    => ['/primes-budget', 'Primes & Budget', 'bx bx-wallet'],
         'statistique|stat'                                 => ['/statistiques', 'Statistiques', 'bx bx-bar-chart-alt-2'],
         'rapport|reporting|etat|export'                    => ['/rapports', 'Rapports', 'bx bx-printer'],
         'remboursement|rembourser|rembourse'               => ['/remboursements', 'Remboursements', 'bx bx-money'],
         'compagnie|assurance|reassurance'                 => ['/compagnies-assurance', 'Compagnies d\'assurance', 'bx bx-shield-quarter'],
-        'bareme|tarif|grille'                              => ['/entreprises', 'Baremes (via Entreprises)', 'bx bx-list-check'],
+        'ordonnance'                                      => ['/ordonnances', 'Ordonnances', 'bx bx-capsule'],
+        'teleconsultation|tele-consultation|visio'        => ['/teleconsultations', 'Téléconsultations', 'bx bx-video'],
+        'nomenclature|liste des actes'                    => ['/nomenclature-actes', 'Nomenclature des actes', 'bx bx-list-check'],
+        'medicament'                                      => ['/medicaments', 'Médicaments', 'bx bx-first-aid'],
+        'bareme|tarif|grille'                              => ['/entreprises', 'Baremes (via ' . term('entreprises') . ')', 'bx bx-list-check'],
         'acces|utilisateur|profil|permission|role'        => ['/gestion-acces', 'Gestion des acces', 'bx bx-lock-open-alt'],
     ];
 
@@ -92,7 +129,8 @@ function matchNavigation(string $q, string $raw): ?array
     }
 
     // Skip navigation if user is asking a data question
-    $hasDataIntent = (bool)preg_match('/\b(combien|nombre|total|montant|somme|count|nb|impaye|depense|cout|moyenne|moyen|plafond|actif|actifs|inactif|suspendu|en.attente|approuve|rejete|payee?|reglee?)\b/', $q);
+    // Status words in both genders ("entreprises actives", "souscripteurs actifs"): a data question, not a page
+    $hasDataIntent = (bool)preg_match('/\b(combien|nombre|total|montant|somme|count|nb|impaye|depense|cout|moyenne|moyen|plafond|actifs?|actives?|inactifs?|inactives?|suspendus?|suspendues?|en.attente|approuve|rejete|payee?|reglee?)\b/', $q);
 
     if ($hasDataIntent) {
         return null;
@@ -129,11 +167,12 @@ function matchCount(string $q, int $oid): ?array
 
     $entities = [
         'adherent|membre'                  => ['adherents', 'adherents', '/adherents'],
-        'entreprise|societe|client'        => ['entreprises', 'entreprises', '/entreprises'],
+        // Invoices before policyholders / providers: "combien de factures entreprises" counts invoices
+        'facture.+prestataire'             => ['factures prestataires', 'factures_prestataires', '/factures-prestataires'],
+        'facture.+(entreprise|souscripteur)' => ['factures ' . term('entreprises_min'), 'factures_entreprises', '/factures-entreprises'],
+        'entreprise|souscripteur|societe|client' => [term('entreprises_min'), 'entreprises', '/entreprises'],
         'prestataire|medecin'              => ['prestataires', 'prestataires', '/prestataires'],
         'prise en charge|pec'              => ['prises en charge', 'prises_en_charge', '/prises-en-charge'],
-        'facture.+prestataire'             => ['factures prestataires', 'factures_prestataires', '/factures-prestataires'],
-        'facture.+entreprise'              => ['factures entreprises', 'factures_entreprises', '/factures-entreprises'],
         'facture'                          => ['factures (toutes)', null, null],
         'prime|cotisation'                 => ['primes', 'primes', '/primes-budget'],
         'compagnie|assurance'              => ['compagnies', 'compagnies_assurance', '/compagnies-assurance'],
@@ -294,17 +333,17 @@ function matchStatusFilter(string $q, int $oid): ?array
             'link'     => '/factures-prestataires',
             'statuses' => ['a_facturer', 'en_attente', 'reglee', 'payee'],
         ],
-        'facture.+entreprise|fact.+entr' => [
+        'facture.+(entreprise|souscripteur)|fact.+(entr|sousc)' => [
             'table'    => 'factures_entreprises',
-            'label'    => 'factures entreprises',
+            'label'    => 'factures ' . term('entreprises_min'),
             'link'     => '/factures-entreprises',
             'statuses' => ['en_attente', 'reglee', 'payee'],
         ],
-        'entreprise|societe' => [
+        'entreprise|souscripteur|societe' => [
             'table'    => 'entreprises',
-            'label'    => 'entreprises',
+            'label'    => term('entreprises_min'),
             'link'     => '/entreprises',
-            'statuses' => ['active', 'resilie'],
+            'statuses' => ['actif', 'inactif', 'suspendu'], // entreprises.statut enum
         ],
         'prestataire' => [
             'table'    => 'prestataires',
@@ -317,12 +356,16 @@ function matchStatusFilter(string $q, int $oid): ?array
     $statusMap = [
         'actif'       => 'actif',
         'actifs'      => 'actif',
-        'active'      => 'active',
-        'actives'     => 'active',
+        'active'      => 'actif',
+        'actives'     => 'actif',
         'inactif'     => 'inactif',
         'inactifs'    => 'inactif',
+        'inactive'    => 'inactif',
+        'inactives'   => 'inactif',
         'suspendu'    => 'suspendu',
         'suspendus'   => 'suspendu',
+        'suspendue'   => 'suspendu',
+        'suspendues'  => 'suspendu',
         'en attente'  => 'en_attente',
         'en.attente'  => 'en_attente',
         'approuve'    => 'approuvee',
@@ -442,10 +485,10 @@ function matchEntitySearch(string $q, string $raw, int $oid): ?array
     foreach ($stmt->fetchAll() as $r) {
         $items[] = [
             'label'  => $r['label'],
-            'sub'    => $r['sub'] ?: 'Entreprise',
+            'sub'    => $r['sub'] ?: term('entreprise'),
             'icon'   => 'bx bx-buildings',
             'link'   => '/entreprises',
-            'entity' => 'Entreprise',
+            'entity' => term('entreprise'),
         ];
     }
 
@@ -514,7 +557,7 @@ function matchEntitySearch(string $q, string $raw, int $oid): ?array
         'type'        => 'search',
         'message'     => "$count resultat(s) pour \"$searchTerm\".",
         'items'       => $items,
-        'suggestions' => ['Combien d\'adherents ?', 'Page entreprises'],
+        'suggestions' => ['Combien d\'adherents ?', 'Page ' . term('entreprises_min')],
     ];
 }
 
@@ -550,8 +593,11 @@ function countFollowUp(string $entity): array
     if (str_contains($entity, 'adherent')) {
         return ['Adherents actifs', 'Plafond moyen', 'Page adherents'];
     }
+    if (str_contains($entity, 'facture')) {
+        return ['Factures impayees', 'Total factures'];
+    }
     if (str_contains($entity, 'entreprise')) {
-        return ['Entreprises actives', 'Combien d\'adherents ?'];
+        return [term('entreprises_actives'), 'Combien d\'adherents ?'];
     }
     if (str_contains($entity, 'pec') || str_contains($entity, 'prise')) {
         return ['PEC en attente', 'PEC approuvees'];
@@ -566,11 +612,11 @@ function contextSuggestions(string $link): array
 {
     $map = [
         '/adherents'             => ['Combien d\'adherents ?', 'Adherents actifs', 'Plafond moyen'],
-        '/entreprises'           => ['Combien d\'entreprises ?', 'Entreprises actives', 'Combien de baremes ?'],
+        '/entreprises'           => ['Combien ' . term('d_entreprises') . ' ?', term('entreprises_actives'), 'Combien de baremes ?'],
         '/prestataires'          => ['Combien de prestataires ?', 'Prestataires agrees'],
         '/prises-en-charge'      => ['Combien de PEC ?', 'PEC en attente'],
         '/factures-prestataires' => ['Factures impayees', 'Total factures'],
-        '/factures-entreprises'  => ['Factures en attente', 'Total factures entreprises'],
+        '/factures-entreprises'  => ['Factures en attente', 'Total factures ' . term('entreprises_min')],
         '/primes-budget'         => ['Total des primes', 'Combien de primes ?'],
         '/statistiques'          => ['Combien d\'adherents ?', 'Total des primes'],
     ];

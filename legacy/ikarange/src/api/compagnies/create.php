@@ -5,7 +5,7 @@
  * Creates a new compagnie d'assurance.
  */
 
-$user = requireAuth();
+$user = requirePermission('compagnies');
 
 if (!verifyCsrf()) {
     jsonResponse(['error' => 'Token CSRF invalide'], 403);

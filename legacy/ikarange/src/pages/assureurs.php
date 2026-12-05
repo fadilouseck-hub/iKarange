@@ -35,7 +35,7 @@ require basePath('src/views/layout.php');
           <tr>
             <th>Assureur</th>
             <th>Contact</th>
-            <th>Entreprises</th>
+            <th><?= e(term('entreprises')) ?></th>
             <th>Adh&eacute;rents</th>
             <th>PEC</th>
             <th>Statut</th>
@@ -139,7 +139,8 @@ require basePath('src/views/layout.php');
             <div><strong>Login :</strong> <code x-text="createdInfo.admin_login"></code></div>
             <div><strong>Mot de passe :</strong> <code x-text="createdInfo.admin_password"></code></div>
           </div>
-          <p style="font-size:0.75rem;color:#999;margin-top:0.75rem;">Transmettez ces identifiants &agrave; l'administrateur de l'assureur.</p>
+          <p style="font-size:0.8rem;color:#b45309;margin-top:0.75rem;font-weight:500;">Notez ce mot de passe maintenant : il ne sera plus affich&eacute;.</p>
+          <p style="font-size:0.75rem;color:#999;margin-top:0.25rem;">Transmettez ces identifiants &agrave; l'administrateur de l'assureur. Les profils Administrateur, Gestionnaire et Consultation ont &eacute;t&eacute; cr&eacute;&eacute;s (Gestion des acc&egrave;s).</p>
         </div>
         <div class="ik-modal-footer">
           <button class="btn btn-primary" @click="createdInfo = null">Fermer</button>

@@ -6,7 +6,7 @@
  * Supports ?search= parameter (searches nom, code).
  */
 
-$user = requireAuth();
+$user = requirePermission('compagnies');
 $oid  = orgId();
 
 $search = trim($_GET['search'] ?? '');

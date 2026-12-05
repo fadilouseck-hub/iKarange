@@ -1,5 +1,5 @@
 <?php
-$user = requireAuth();
+$user = requirePermission('utilisateurs-prestataires');
 $pageTitle = 'Utilisateurs prestataires';
 $activeTab = 'utilisateurs-prestataires';
 require basePath('src/views/layout.php');

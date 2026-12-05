@@ -1131,6 +1131,15 @@ try {
     ok($case3['medicalCase'] === 3 && $case3['surchargeRate'] === 25 && count($case3['surcharges']) === 1, 'case 3: one flat 25 % surcharge, whatever the item rates');
     $case4 = $engine->assessMember($member(['alcool']), null, ['families' => ['lifestyle' => ['level' => 4]]]);
     ok($case4['medicalCase'] === 4 && $case4['eligible'] === false, 'case 4: beneficiary refused');
+    $spouse = $member(['alcool']);
+    $spouse['ref'] = 'm2'; $spouse['relation'] = 'spouse';
+    $banner = fn(array $r) => array_column(array_filter($r['estimate']['messages'], fn($msg) => $msg['level'] === 'error'), 'text');
+    $one = $engine->assess(['members' => [$member([]), $spouse]], null, ['members' => ['m2' => ['families' => ['lifestyle' => ['level' => 4]]]]]);
+    ok($one['assessment']['decision'] === 'ineligible' && $banner($one) === ['Souscription suspendue pour un des bénéficiaires.'],
+        'case 4 on a spouse: generic banner "suspendue", no age-limit wording', short($banner($one)));
+    $two = $engine->assess(['members' => [$member(['alcool']), $spouse]], null,
+        ['members' => ['m1' => ['families' => ['lifestyle' => ['level' => 4]]], 'm2' => ['families' => ['lifestyle' => ['level' => 4]]]]]);
+    ok($banner($two) === ['Souscription suspendue pour 2 bénéficiaires.'], 'two refused: count in the banner', short($banner($two)));
 
     step('Concurrent staff / applicant actions (forked processes, own connections, same instant)');
     if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {

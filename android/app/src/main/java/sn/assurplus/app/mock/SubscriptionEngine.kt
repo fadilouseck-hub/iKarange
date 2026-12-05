@@ -276,7 +276,15 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
             if (formula.provisional) messages += Message(Message.Level.info, "Tarif provisoire : barème en attente de l'assureur.")
             when (decision) {
                 Decision.review -> messages += Message(Message.Level.info, "Votre dossier sera étudié par l'assureur avant validation du tarif.")
-                Decision.ineligible -> messages += Message(Message.Level.error, "Un ou plusieurs bénéficiaires ne peuvent pas être couverts.")
+                // As on the server: generic, the reason is on the beneficiary's card.
+                Decision.ineligible -> {
+                    val refused = assessments.count { !it.estimate.eligible }
+                    messages += Message(
+                        Message.Level.error,
+                        if (refused > 1) "Souscription suspendue pour $refused bénéficiaires."
+                        else "Souscription suspendue pour un des bénéficiaires.",
+                    )
+                }
             }
         }
         return Estimate(

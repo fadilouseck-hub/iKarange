@@ -268,7 +268,11 @@ struct MockUnderwriting: Sendable {
             messages.append(Message(level: .info, text: "Votre dossier sera étudié par l'assureur avant validation du tarif."))
         }
         if decision == "ineligible" {
-            messages.append(Message(level: .error, text: "Un ou plusieurs bénéficiaires ne peuvent pas être couverts."))
+            // As on the server: generic, the reason is on the beneficiary's card.
+            let refused = assessments.filter { !$0.member.eligible }.count
+            messages.append(Message(level: .error, text: refused > 1
+                ? "Souscription suspendue pour \(refused) bénéficiaires."
+                : "Souscription suspendue pour un des bénéficiaires."))
         }
         let fees = [Estimate.Fee(label: "Frais d'adhésion", amount: formula.feesAmount)]
         let premiums = assessments.filter(\.member.eligible).compactMap(\.member.premium).reduce(0, +)

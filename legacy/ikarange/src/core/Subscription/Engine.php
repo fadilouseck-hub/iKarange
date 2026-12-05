@@ -371,7 +371,11 @@ final class UnderwritingEngine
             $messages[] = ['level' => 'info', 'text' => $this->t("Votre dossier sera étudié par l'assureur avant validation du tarif.", 'Your file will be reviewed by the insurer before the price is confirmed.')];
         }
         if (!$final && $a['decision'] === 'ineligible') {
-            $messages[] = ['level' => 'error', 'text' => sprintf($this->t('Un bénéficiaire dépasse la limite d\'âge de souscription (%d ans).', 'A beneficiary is over the subscription age limit (%d).'), (int)$rules['maxSubscriptionAge'])];
+            // Generic on purpose: the reason (age, medical case 4…) is shown on the beneficiary's own card.
+            $refused = count(array_filter($a['members'], fn($m) => !$m['eligible'] && !$m['staffAccepted'] && !$m['refusedByStaff']));
+            $messages[] = ['level' => 'error', 'text' => $refused > 1
+                ? sprintf($this->t('Souscription suspendue pour %d bénéficiaires.', 'Subscription suspended for %d beneficiaries.'), $refused)
+                : $this->t('Souscription suspendue pour un des bénéficiaires.', 'Subscription suspended for one of the beneficiaries.')];
         }
 
         $members = [];

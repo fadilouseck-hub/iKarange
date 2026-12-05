@@ -325,6 +325,7 @@ function cleanupOrgs(PDO $pdo, array $orgIds): void
         "DELETE FROM utilisateurs_prestataires WHERE org_id IN ($in)",
         "DELETE FROM prestataires WHERE org_id IN ($in)",
         "DELETE FROM access_audit WHERE org_id IN ($in)",
+        "DELETE FROM platform_settings WHERE org_id IN ($in)",
         "DELETE FROM users WHERE org_id IN ($in)",
         "DELETE FROM access_profiles WHERE org_id IN ($in)",
         "DELETE FROM compagnies_assurance WHERE org_id IN ($in)",
@@ -787,6 +788,24 @@ try {
         'amount above the tariff: accepted, flagged for staff in the observations (policy "signaler")', why($r));
     ok(($p['json']['tarif']['depasse'] ?? false) === true && str_contains((string)($p['json']['alertes'][0] ?? ''), 'Montant supérieur au tarif') && $same($p['json'] ?? [], $row),
         'preview: tariff alert, same shares as stored');
+
+    // The rule is a staff setting (Nomenclature des actes), per organization, with who and when.
+    $r = $s['admin']->get('/api/actes/politique');
+    ok($r['status'] === 200 && ($r['json']['policy'] ?? '') === 'signaler' && array_keys($r['json']['labels'] ?? []) === TiersPayant::TARIF_POLICIES,
+        'GET /api/actes/politique: current rule "signaler" (default) and the three choices', why($r));
+    $r = $s['admin']->post('/api/actes/politique', ['policy' => 'n_importe']);
+    ok($r['status'] === 422, 'unknown rule → 422', why($r));
+    $r = $s['admin']->post('/api/actes/politique', ['policy' => 'refuser']);
+    [$r2] = $createPec($s['clinique'], ['adherent_id' => $m2, 'type_acte' => 'consultation', 'date_soins' => $today, 'montant_total' => $over, 'acte_id' => $c1]);
+    $set = $s['admin']->get('/api/actes/politique')['json']['setting'] ?? [];
+    $r3 = $s['admin']->post('/api/actes/politique', ['policy' => 'plafonner']);
+    [$r4, $idCap] = $createPec($s['clinique'], ['adherent_id' => $m2, 'type_acte' => 'consultation', 'date_soins' => $today, 'montant_total' => $over, 'acte_id' => $c1]);
+    $r5 = $s['admin']->post('/api/actes/politique', ['policy' => 'signaler']);
+    ok($r['status'] === 200 && $r2['status'] === 422 && str_contains((string)($r2['json']['error'] ?? ''), 'supérieur au tarif') && ($set['value'] ?? '') === 'refuser' && !empty($set['updatedAt'])
+        && $r3['status'] === 200 && $r4['status'] === 201 && (int)$storedPec($idCap)['montant_total'] === $tariffC1 && $r5['status'] === 200,
+        'staff set "refuser": the provider\'s amount above the tariff is refused; "plafonner": brought back to the tariff; who and when kept', why($r2) . ' ' . why($r4));
+    $r = $s['clinique']->get('/api/actes/politique');
+    ok($r['status'] === 401 || $r['status'] === 403, 'a provider cannot read or change the rule', why($r));
 
     [$r] = $createPec($s['clinique'], ['adherent_id' => $m2, 'type_acte' => 'analyse', 'date_soins' => $today, 'montant_total' => 5000, 'acte_id' => $c1]);
     ok($r['status'] === 422 && str_contains((string)($r['json']['error'] ?? ''), "n'appartient pas au type"), 'act of another type → 422', why($r));
@@ -1446,6 +1465,24 @@ try {
         && $lines[2]['medicament_id'] === null && $lines[2]['libelle'] === 'Sirop fictif hors catalogue' && $lines[2]['prix_unitaire'] === null && $lines[2]['posologie'] === null,
         'lines: catalogue name and price snapshot, free text cleaned, no price outside the catalogue', json_encode($lines, JSON_UNESCAPED_UNICODE));
     $o1Numero = (string)$row['numero'];
+    // Validity is a staff setting (page Ordonnances), per organization; it wins over ORDONNANCE_VALIDITE_JOURS.
+    $r = $s['admin']->get('/api/ordonnances/reglages');
+    ok($r['status'] === 200 && ($r['json']['validiteJours'] ?? 0) === 60 && array_key_exists('setting', $r['json'] ?? []) && $r['json']['setting'] === null && ($r['json']['max'] ?? 0) === Ordonnances::VALIDITE_JOURS_MAX,
+        'GET /api/ordonnances/reglages: 60 days (environment), no staff value yet', why($r));
+    $r = $s['admin']->post('/api/ordonnances/reglages', ['validiteJours' => 0]);
+    $r2 = $s['admin']->post('/api/ordonnances/reglages', ['validiteJours' => 'abc']);
+    ok($r['status'] === 422 && $r2['status'] === 422, 'validity 0 or not a number → 422', why($r) . ' ' . why($r2));
+    $r = $s['admin']->post('/api/ordonnances/reglages', ['validiteJours' => 45]);
+    [$r2, $o45] = $tpOrd($s['clinique'], ['adherent_id' => $m2, 'lignes' => [['libelle' => 'Collyre fictif', 'quantite' => 1]]]);
+    $set = $s['admin']->get('/api/ordonnances/reglages')['json']['setting'] ?? [];
+    ok($r['status'] === 200 && ($r['json']['validiteJours'] ?? 0) === 45 && $r2['status'] === 201 && $ordRow($o45)['date_expiration'] === date('Y-m-d', strtotime($today . ' +45 days'))
+        && ($set['value'] ?? '') === '45' && !empty($set['updatedAt']) && $ordRow($o1)['date_expiration'] === $expiry,
+        'staff set 45 days: the next ordonnance expires after 45 days (who and when kept); the ones already issued keep their date', why($r2));
+    $pdo->prepare("DELETE FROM platform_settings WHERE org_id = ? AND setting_key = 'ordonnance_validite_jours'")->execute([$oa]);
+    $pdo->prepare('DELETE FROM ordonnance_lignes WHERE ordonnance_id = ?')->execute([$o45]); // not part of the list checks below
+    $pdo->prepare('DELETE FROM ordonnances WHERE id = ?')->execute([$o45]);
+    $r = $s['clinique']->get('/api/ordonnances/reglages');
+    ok($r['status'] === 401 || $r['status'] === 403, 'a provider cannot read or change the validity', why($r));
     [$r, $oHop] = $tpOrd($s['hopital'], ['adherent_id' => $m2, 'lignes' => [['medicament_id' => $meds['ibu'], 'quantite' => 1]]]);
     [$r2, $oDent] = $tpOrd($s['dentiste'], ['adherent_id' => $m2, 'lignes' => [['libelle' => 'Bain de bouche fictif', 'quantite' => 1]]]);
     ok($r['status'] === 201 && $r2['status'] === 201, 'hospital and dentist prescribe too', why($r) . ' ' . why($r2));

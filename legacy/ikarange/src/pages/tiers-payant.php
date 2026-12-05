@@ -236,14 +236,14 @@ function renderPortalContent(array $presta): void {
     $portalConfig = [
         'typesActe' => TiersPayant::TYPES_ACTE,
         'sousTypes' => TiersPayant::SOUS_TYPES_MATERNITE,
-        'tariffPolicy' => TiersPayant::tariffPolicy(),
+        'tariffPolicy' => TiersPayant::tariffPolicy(db(), prestaOrgId()),
         'agree' => $agree,
         'today' => date('Y-m-d'),
         'factureStatuts' => Invoices::STATUT_LABELS, // "Mes factures": status labels shown to providers
         'terms' => ['selectEntreprise' => 'Sélectionnez au moins ' . term('une_entreprise')], // brand vocabulary (toasts)
         'ordonnances' => [
             'role' => $ordRole, // 'prescripteur' | 'pharmacie' | null (no tab)
-            'validiteJours' => Ordonnances::validiteJours(),
+            'validiteJours' => Ordonnances::validiteJours(db(), prestaOrgId()),
             'maxLignes' => Ordonnances::MAX_LIGNES,
             'maxQuantite' => Ordonnances::MAX_QUANTITE,
         ],

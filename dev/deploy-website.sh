@@ -106,6 +106,7 @@ FILES=(
   src/core/Invoices.php
   src/core/Spreadsheet.php
   src/core/ActesMedicaux.php
+  src/core/PlatformSettings.php
   src/core/TiersPayant.php
   src/core/Medicaments.php
   src/core/Ordonnances.php
@@ -150,10 +151,12 @@ FILES=(
   src/api/actes/index.php
   src/api/actes/import.php
   src/api/actes/export.php
+  src/api/actes/politique.php
   src/api/medicaments/index.php
   src/api/medicaments/import.php
   src/api/medicaments/export.php
   src/api/ordonnances/index.php
+  src/api/ordonnances/reglages.php
   src/api/teleconsultations/index.php
   src/api/teleconsultations/public.php
   src/api/pec/list.php

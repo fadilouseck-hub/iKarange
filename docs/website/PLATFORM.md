@@ -51,8 +51,10 @@ Administrators see every module. **Existing access profiles do not get the four 
   accepted): preview, then apply as a whole (one transaction); export and template from the same page.
 - In the PEC forms (portal and back-office) **Acte** comes after *Type d'acte*: the list shows the acts of that type;
   choosing one fills the amount with its tariff (editable). Code and libellé are copied on the PEC.
-- Amount above the tariff: `TP_DEPASSEMENT_TARIF` in `.env` = `signaler` (default: accepted, flagged
-  `[TARIF NOMENCLATURE]` for staff), `plafonner` (brought down to the tariff) or `refuser` (error).
+- Amount above the tariff: a **staff setting** at the top of Nomenclature des actes (`/api/actes/politique`, per
+  organization, who and when kept): `signaler` (default: accepted, flagged `[TARIF NOMENCLATURE]` for staff),
+  `plafonner` (brought down to the tariff) or `refuser` (error). `TP_DEPASSEMENT_TARIF` in `.env` is only the default
+  until staff save a value (`src/core/PlatformSettings.php`, table `platform_settings`).
 - The insurer's list (Imed procedures with tariffs) is **not loaded yet**: import it from the page once received.
   The tariffs are the insurer's data: never commit the file.
 
@@ -68,7 +70,8 @@ Administrators see every module. **Existing access profiles do not get the four 
 - Written by a **clinique, hôpital or dentiste** (agréé) in the provider portal: member search, lines from the
   catalogue or free text, posologie, quantity, optional doctor and observations. The ordonnance gets a number
   `ORD-XXXXXX` (no 0/O/1/I/L) and is printed for the patient.
-- Valid `ORDONNANCE_VALIDITE_JOURS` days (`.env`, default 90). Statuses: émise, partiellement délivrée, délivrée,
+- Valid for a number of days set by staff on the Ordonnances page (`/api/ordonnances/reglages`, 1–730; default
+  `ORDONNANCE_VALIDITE_JOURS` in `.env`, else 90); the expiry date is fixed when the ordonnance is written. Statuses: émise, partiellement délivrée, délivrée,
   annulée; *expirée* is computed. The prescriber can cancel it while nothing has been dispensed.
 - A **pharmacie** (agréée) of the same organization types the number (case, spaces and the `ORD` prefix do not
   matter), checks the member card, enters the quantities and unit prices (prefilled from the catalogue), sees the
@@ -105,7 +108,8 @@ Administrators see every module. **Existing access profiles do not get the four 
    upload those three files, run `php database/upgrade_platform.php` from the site root, then upload the rest.
    The code must not be uploaded before the upgrade: the new pages and several lists read the new tables.
    `database/install_mobile_api.php` runs the same step.
-2. `.env` (optional): `TP_DEPASSEMENT_TARIF`, `ORDONNANCE_VALIDITE_JOURS`, `TELECONSULT_*`.
+2. `.env` (optional): `TELECONSULT_*` (STUN / TURN); `TP_DEPASSEMENT_TARIF` and `ORDONNANCE_VALIDITE_JOURS` are only
+   defaults, staff change them in the back office.
 3. Proposed data fix, **to run only with the owner's approval, after a backup**: invoices saved as Payée with less
    than the total paid (display is already correct without it):
    ```sql

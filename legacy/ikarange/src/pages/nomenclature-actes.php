@@ -13,7 +13,7 @@ require basePath('src/views/layout.php');
 $jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
 ?>
 
-<div x-data="nomenclaturePage()" x-init="load()">
+<div x-data="nomenclaturePage()" x-init="load(); loadPolicy()">
 
   <!-- Toolbar -->
   <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
@@ -60,6 +60,22 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_
     Formats accept&eacute;s : Excel (.xlsx) ou CSV (s&eacute;parateur ;), colonnes <strong>Code</strong>, <strong>Libell&eacute;</strong>,
     <strong>Type d'acte</strong>, <strong>Sous-type</strong> (maternit&eacute;, facultatif), <strong>Tarif (FCFA)</strong>, <strong>Actif</strong> (facultatif).
     Un code d&eacute;j&agrave; pr&eacute;sent est mis &agrave; jour.
+  </div>
+
+  <!-- Staff rule: amount above the act's tariff (every prise en charge form) -->
+  <div class="ik-card mb-3" id="nomenclature-politique">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <label for="tp-tariff-policy" style="font-weight:600;font-size:0.88rem;margin:0;">Montant sup&eacute;rieur au tarif de l'acte :</label>
+      <select id="tp-tariff-policy" class="form-select form-select-sm" style="width:auto;min-width:260px;" x-model="policy" :disabled="policySaving">
+        <template x-for="(label, key) in policyLabels" :key="key">
+          <option :value="key" x-text="label" :selected="key === policy"></option>
+        </template>
+      </select>
+      <button class="btn btn-primary btn-sm" @click="savePolicy()" :disabled="policySaving || policy === policySaved">Enregistrer</button>
+      <span class="row-sub" x-show="policySetting" x-text="policySetting ? 'Modifi&eacute; par ' + (policySetting.updatedBy || '—') + ' le ' + fmtDateTime(policySetting.updatedAt) : ''"></span>
+    </div>
+    <div class="row-sub mt-1">S'applique aux prises en charge saisies au back-office, sur le portail prestataire et apr&egrave;s une t&eacute;l&eacute;consultation.
+      &laquo; Signaler &raquo; accepte le montant et l'indique au gestionnaire dans les observations.</div>
   </div>
 
   <!-- Table -->
@@ -278,6 +294,38 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_
 function nomenclaturePage() {
   const emptyForm = () => ({ id: null, code: '', libelle: '', type_acte: 'consultation', sous_type_acte: '', montant: '', is_active: true });
   return {
+    policy: 'signaler',
+    policySaved: 'signaler',
+    policyLabels: {},
+    policySetting: null,
+    policySaving: false,
+
+    async loadPolicy() {
+      try {
+        const res = await api('/api/actes/politique');
+        this.policyLabels = res.labels || {};
+        this.policy = this.policySaved = res.policy;
+        this.policySetting = res.setting;
+      } catch (e) { /* the rule keeps its default; the list still works */ }
+    },
+
+    async savePolicy() {
+      this.policySaving = true;
+      try {
+        await api('/api/actes/politique', { method: 'POST', body: { policy: this.policy } });
+        toast('Règle enregistrée');
+        await this.loadPolicy();
+      } catch (e) {
+        toast(e.error || 'Erreur', 'error');
+      }
+      this.policySaving = false;
+    },
+
+    fmtDateTime(d) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(d || ''));
+      return m ? m[3] + '/' + m[2] + '/' + m[1] + ' à ' + m[4] + 'h' + m[5] : '';
+    },
+
     types: <?= json_encode(TiersPayant::TYPES_ACTE, $jsonFlags) ?>,
     sousTypes: <?= json_encode(TiersPayant::SOUS_TYPES_MATERNITE, $jsonFlags) ?>,
     loading: true,

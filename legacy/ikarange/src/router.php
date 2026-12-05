@@ -197,6 +197,8 @@ function route(string $uri, string $method): void
         'POST /api/actes'                    => 'api/actes/index.php',
         'POST /api/actes/import'             => 'api/actes/import.php',
         'GET /api/actes/export'              => 'api/actes/export.php',
+        'GET /api/actes/politique'           => 'api/actes/politique.php',
+        'POST /api/actes/politique'          => 'api/actes/politique.php',
         'POST /api/actes/{id}'               => 'api/actes/index.php',
         'DELETE /api/actes/{id}'             => 'api/actes/index.php',
         'GET /api/medicaments'               => 'api/medicaments/index.php',
@@ -208,6 +210,8 @@ function route(string $uri, string $method): void
 
         // ── API – Ordonnances and teleconsultations (back-office, read-only lists and details) ──
         'GET /api/ordonnances'               => 'api/ordonnances/index.php',
+        'GET /api/ordonnances/reglages'      => 'api/ordonnances/reglages.php',
+        'POST /api/ordonnances/reglages'     => 'api/ordonnances/reglages.php',
         'GET /api/ordonnances/{id}'          => 'api/ordonnances/index.php',
         'GET /api/teleconsultations'         => 'api/teleconsultations/index.php',
         'GET /api/teleconsultations/{id}'    => 'api/teleconsultations/index.php',

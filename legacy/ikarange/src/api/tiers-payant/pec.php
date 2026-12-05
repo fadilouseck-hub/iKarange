@@ -64,7 +64,7 @@ try {
 } catch (InvalidArgumentException $e) {
     jsonResponse(['error' => $e->getMessage()], 422);
 }
-$tariff = TiersPayant::tariffCheck($acte, $montant_total);
+$tariff = TiersPayant::tariffCheck($acte, $montant_total, TiersPayant::tariffPolicy(db(), $oid));
 if ($tariff['error'] !== null) {
     jsonResponse(['error' => $tariff['error']], 422);
 }

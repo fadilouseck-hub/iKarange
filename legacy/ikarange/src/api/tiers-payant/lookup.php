@@ -38,7 +38,7 @@ try {
 } catch (InvalidArgumentException $e) {
     jsonResponse(['error' => $e->getMessage()], 422);
 }
-$policy = TiersPayant::tariffPolicy();
+$policy = TiersPayant::tariffPolicy(db(), $oid);
 $tariff = TiersPayant::tariffCheck($acte, $montant, $policy);
 $retenu = $tariff['montant'];
 

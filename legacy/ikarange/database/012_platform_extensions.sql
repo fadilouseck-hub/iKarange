@@ -145,3 +145,13 @@ CREATE TABLE IF NOT EXISTS access_audit (
   PRIMARY KEY (id),
   KEY idx_access_audit_org (org_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Staff settings of the platform modules, per organization (e.g. tp_depassement_tarif: amount above the act's tariff).
+CREATE TABLE IF NOT EXISTS platform_settings (
+  org_id INT NOT NULL,
+  setting_key VARCHAR(60) NOT NULL,
+  value VARCHAR(255) NOT NULL,
+  updated_by INT DEFAULT NULL COMMENT 'users.id of the last change',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (org_id, setting_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

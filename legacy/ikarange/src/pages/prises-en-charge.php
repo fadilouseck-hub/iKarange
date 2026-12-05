@@ -305,7 +305,7 @@ function pecPage() {
     actesCache: {},
     actesLoading: false,
     acteFilter: '',
-    tariffPolicy: <?= json_encode(TiersPayant::tariffPolicy(), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>,
+    tariffPolicy: <?= json_encode(TiersPayant::tariffPolicy(db(), orgId()), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>,
 
     form: {
       adherent_id: '',

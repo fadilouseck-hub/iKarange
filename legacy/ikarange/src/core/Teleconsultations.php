@@ -521,7 +521,7 @@ final class Teleconsultations
             } catch (InvalidArgumentException $e) {
                 throw new TeleconsultationError($e->getMessage(), 422);
             }
-            $tariff = TiersPayant::tariffCheck($acte, $montant);
+            $tariff = TiersPayant::tariffCheck($acte, $montant, TiersPayant::tariffPolicy($pdo, $orgId));
             if ($tariff['error'] !== null) throw new TeleconsultationError($tariff['error'], 422);
             $montant = $tariff['montant'];
 

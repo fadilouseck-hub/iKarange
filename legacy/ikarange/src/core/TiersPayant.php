@@ -10,11 +10,14 @@
  *                                        agréé); refreshes prestataire_type / prestataire_statut in the session
  *   requirePrestataireType(['pharmacie']) same, plus the provider type (403 otherwise)
  *   TiersPayant::acteForPec(...)          the nomenclature act chosen in a form, checked (org, active, type)
- *   TiersPayant::tariffCheck(...)         amount above the act's tariff: flag (default), cap or refuse (setting)
+ *   TiersPayant::tariffCheck(...)         amount above the act's tariff: flag (default), cap or refuse (staff setting
+ *                                         tariffPolicy($pdo, $orgId), Nomenclature des actes; env TP_DEPASSEMENT_TARIF fallback)
  *
  * Load with require_once basePath('src/core/TiersPayant.php') (needs src/bootstrap.php: db(), lookupBareme(),
  * calculerConsommationActe(), requirePrestataire()).
  */
+require_once __DIR__ . '/PlatformSettings.php';
+
 final class TiersPayant
 {
     /** Types of care of a prise en charge (prises_en_charge.type_acte ENUM), in the portal's order, with their labels. */
@@ -248,11 +251,20 @@ final class TiersPayant
         return $acte;
     }
 
-    /** Policy for an amount above the act's tariff (TARIF_POLICIES), from env TP_DEPASSEMENT_TARIF. */
-    public static function tariffPolicy(): string
+    /** Labels of the tariff policies (staff setting in Nomenclature des actes). */
+    public const TARIF_POLICY_LABELS = [
+        'signaler'  => 'Accepter et signaler au gestionnaire',
+        'plafonner' => 'Ramener le montant au tarif',
+        'refuser'   => 'Refuser la prise en charge',
+    ];
+
+    /**
+     * Policy for an amount above the act's tariff (TARIF_POLICIES): the organization's staff setting (Nomenclature des
+     * actes, PlatformSettings 'tp_depassement_tarif'), else env TP_DEPASSEMENT_TARIF, else 'signaler'.
+     */
+    public static function tariffPolicy(?PDO $pdo = null, ?int $orgId = null): string
     {
-        $policy = strtolower(trim((string)(getenv('TP_DEPASSEMENT_TARIF') ?: '')));
-        return in_array($policy, self::TARIF_POLICIES, true) ? $policy : 'signaler';
+        return PlatformSettings::get($pdo, $orgId, 'tp_depassement_tarif');
     }
 
     /**

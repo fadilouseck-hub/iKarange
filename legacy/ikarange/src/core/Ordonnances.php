@@ -61,10 +61,13 @@ final class Ordonnances
 
     // ── Settings and values ─────────────────────────────
 
-    public static function validiteJours(): int
+    /**
+     * Days an ordonnance stays valid: the organization's staff setting (page Ordonnances, PlatformSettings
+     * 'ordonnance_validite_jours'), else env ORDONNANCE_VALIDITE_JOURS, else VALIDITE_JOURS_DEFAUT.
+     */
+    public static function validiteJours(?PDO $pdo = null, ?int $orgId = null): int
     {
-        $raw = trim((string)(getenv('ORDONNANCE_VALIDITE_JOURS') ?: ''));
-        $days = preg_match('/^\d{1,4}$/', $raw) ? (int)$raw : self::VALIDITE_JOURS_DEFAUT;
+        $days = (int)PlatformSettings::get($pdo, $orgId, 'ordonnance_validite_jours');
         return $days >= 1 && $days <= self::VALIDITE_JOURS_MAX ? $days : self::VALIDITE_JOURS_DEFAUT;
     }
 
@@ -222,7 +225,7 @@ final class Ordonnances
         }
 
         $lignes = self::checkLignes($pdo, $orgId, $input['lignes'] ?? null);
-        $expiration = date('Y-m-d', strtotime($today . ' +' . self::validiteJours() . ' days'));
+        $expiration = date('Y-m-d', strtotime($today . ' +' . self::validiteJours($pdo, $orgId) . ' days'));
 
         $pdo->beginTransaction();
         try {

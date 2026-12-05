@@ -36,9 +36,9 @@ echo "→ Uploading"
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/mobile/index.php" "$LOCAL/src/api/mobile/assistant.php" "$LOCAL/src/api/mobile/subscription.php" "$LOCAL/src/api/mobile/care.php" "$TARGET:$REMOTE_DIR/src/api/mobile/"
 # PlatformSchema.php + 012: the installer creates the November 2026 tables; Spreadsheet.php: the matrix importer reads .xlsx/.csv.
 # Ordonnances.php + Teleconsultations.php: required by src/api/mobile/care.php (GET prescriptions / teleconsultations),
-# with what they load: Medicaments.php, ActesMedicaux.php, TiersPayant.php.
+# with what they load: Medicaments.php, ActesMedicaux.php, TiersPayant.php, PlatformSettings.php.
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Mailer.php" "$LOCAL/src/core/Pdf.php" "$LOCAL/src/core/SecureFiles.php" "$LOCAL/src/core/AccountDeletion.php" "$LOCAL/src/core/PlatformSchema.php" "$LOCAL/src/core/Spreadsheet.php" \
-  "$LOCAL/src/core/Ordonnances.php" "$LOCAL/src/core/Teleconsultations.php" "$LOCAL/src/core/Medicaments.php" "$LOCAL/src/core/ActesMedicaux.php" "$LOCAL/src/core/TiersPayant.php" "$TARGET:$REMOTE_DIR/src/core/"
+  "$LOCAL/src/core/Ordonnances.php" "$LOCAL/src/core/Teleconsultations.php" "$LOCAL/src/core/Medicaments.php" "$LOCAL/src/core/ActesMedicaux.php" "$LOCAL/src/core/TiersPayant.php" "$LOCAL/src/core/PlatformSettings.php" "$TARGET:$REMOTE_DIR/src/core/"
 scp -o ControlPath="$CONTROL" -q "$LOCAL/src/core/Subscription/autoload.php" "$LOCAL/src/core/Subscription/Support.php" "$LOCAL/src/core/Subscription/Settings.php" \
   "$LOCAL/src/core/Subscription/Catalog.php" "$LOCAL/src/core/Subscription/Matrix.php" "$LOCAL/src/core/Subscription/Questionnaire.php" \
   "$LOCAL/src/core/Subscription/Engine.php" "$LOCAL/src/core/Subscription/Notifier.php" "$LOCAL/src/core/Subscription/Documents.php" \
@@ -54,7 +54,7 @@ scp -o ControlPath="$CONTROL" -q "$LOCAL/src/api/applications-mobiles/souscripti
 "${SSH[@]}" "$TARGET" "test -f '$REMOTE_DIR/config/public_legal.php'" || scp -o ControlPath="$CONTROL" -q "$LOCAL/config/public_legal.php" "$TARGET:$REMOTE_DIR/config/"
 
 echo "→ Installing (tables, seeding, router hooks, secret)"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in src/api/mobile/index.php src/api/mobile/assistant.php src/api/mobile/subscription.php src/api/mobile/care.php src/pages/public/privacy.php src/pages/public/account-deletion.php src/pages/public/payment-link.php src/core/Mailer.php src/core/Pdf.php src/core/SecureFiles.php src/core/AccountDeletion.php src/core/PlatformSchema.php src/core/Spreadsheet.php src/core/Ordonnances.php src/core/Teleconsultations.php src/core/Medicaments.php src/core/ActesMedicaux.php src/core/TiersPayant.php src/core/Subscription/*.php config/subscription/defaults.php database/install_mobile_api.php database/upgrade_platform.php database/import_subscription_matrix.php database/import_subscription_formulas.php src/api/applications-mobiles/souscriptions.php; do php -l \$f >/dev/null || { echo \"✗ \$f\"; exit 1; }; done && php database/install_mobile_api.php && php -l src/router.php"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && for f in src/api/mobile/index.php src/api/mobile/assistant.php src/api/mobile/subscription.php src/api/mobile/care.php src/pages/public/privacy.php src/pages/public/account-deletion.php src/pages/public/payment-link.php src/core/Mailer.php src/core/Pdf.php src/core/SecureFiles.php src/core/AccountDeletion.php src/core/PlatformSchema.php src/core/Spreadsheet.php src/core/Ordonnances.php src/core/Teleconsultations.php src/core/Medicaments.php src/core/ActesMedicaux.php src/core/TiersPayant.php src/core/PlatformSettings.php src/core/Subscription/*.php config/subscription/defaults.php database/install_mobile_api.php database/upgrade_platform.php database/import_subscription_matrix.php database/import_subscription_formulas.php src/api/applications-mobiles/souscriptions.php; do php -l \$f >/dev/null || { echo \"✗ \$f\"; exit 1; }; done && php database/install_mobile_api.php && php -l src/router.php"
 
 echo "→ Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/api/mobile/v1/me")

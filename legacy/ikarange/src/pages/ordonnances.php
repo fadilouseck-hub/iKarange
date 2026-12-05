@@ -60,6 +60,19 @@ $canPec = hasPermission('pec');
     </button>
   </div>
 
+  <!-- Staff setting: validity of the ordonnances issued from now on -->
+  <div class="ik-card mb-3" id="ordonnances-reglages">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <label for="ord-validite" style="font-weight:600;font-size:0.88rem;margin:0;">Validit&eacute; d'une ordonnance :</label>
+      <input id="ord-validite" type="number" class="form-control form-control-sm" style="width:6rem;" min="1" :max="validiteMax"
+             x-model.number="validite" :disabled="validiteSaving">
+      <span style="font-size:0.88rem;">jours</span>
+      <button class="btn btn-primary btn-sm" @click="saveValidite()" :disabled="validiteSaving || validite === validiteSaved">Enregistrer</button>
+      <span class="row-sub" x-show="validiteSetting" x-text="validiteSetting ? 'Modifi&eacute; par ' + (validiteSetting.updatedBy || '—') + ' le ' + fmtDateTime(validiteSetting.updatedAt) : ''"></span>
+    </div>
+    <div class="row-sub mt-1">S'applique aux ordonnances &eacute;mises &agrave; partir de maintenant (la date d'expiration est fix&eacute;e &agrave; l'&eacute;mission).</div>
+  </div>
+
   <!-- Table -->
   <div class="ik-card" style="overflow-x:auto;">
     <template x-if="loading">
@@ -246,6 +259,11 @@ $canPec = hasPermission('pec');
 <script>
 function ordonnancesPage() {
   return {
+    validite: 90,
+    validiteSaved: 90,
+    validiteMax: 730,
+    validiteSetting: null,
+    validiteSaving: false,
     statuts: <?= json_encode(Ordonnances::STATUT_LABELS, $jsonFlags) ?>,
     loading: true,
     items: [],
@@ -278,7 +296,29 @@ function ordonnancesPage() {
       if (params.get('q')) this.search = params.get('q').slice(0, 100);
       const id = parseInt(params.get('id') || '', 10);
       this.load();
+      this.loadValidite();
       if (id > 0) this.openDetail(id);
+    },
+
+    async loadValidite() {
+      try {
+        const res = await api('/api/ordonnances/reglages');
+        this.validite = this.validiteSaved = res.validiteJours;
+        this.validiteMax = res.max;
+        this.validiteSetting = res.setting;
+      } catch (e) { /* the list still works */ }
+    },
+
+    async saveValidite() {
+      this.validiteSaving = true;
+      try {
+        await api('/api/ordonnances/reglages', { method: 'POST', body: { validiteJours: this.validite } });
+        toast('Validité enregistrée');
+        await this.loadValidite();
+      } catch (e) {
+        toast(e.error || 'Erreur', 'error');
+      }
+      this.validiteSaving = false;
     },
 
     setStatut(key) {

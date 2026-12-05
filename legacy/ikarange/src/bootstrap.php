@@ -135,8 +135,34 @@ function currentOrgName(): string
     if ($name !== null) return $name;
     $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
     $stmt->execute([orgId()]);
-    $name = $stmt->fetchColumn() ?: '';
+    $name = orgDisplayName((string)($stmt->fetchColumn() ?: ''));
     return $name;
+}
+
+/**
+ * Name of an organization as shown on screen and on printed documents. Both brands share one database, where the
+ * platform's own organization is named after the I'KARANGE brand: on another brand (Assur Plus) that name is shown
+ * as the current brand's name (config/brands.php). Any other organization keeps its own name. Plain text.
+ */
+function orgDisplayName(string $name): string
+{
+    static $default = null;
+    if ($default === null) {
+        $brands = require basePath('config/brands.php');
+        $default = orgNameKey((string)($brands['ikarange']['name'] ?? ''));
+    }
+    if (brand('id') !== 'ikarange' && $default !== '' && orgNameKey($name) === $default) {
+        return (string)brand('name');
+    }
+    return $name;
+}
+
+/** Comparison key of an organization name: letters and digits only, no accents, lower case ("I'Karangé" → "ikarange"). */
+function orgNameKey(string $name): string
+{
+    $name = html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $ascii = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $name);
+    return preg_replace('/[^a-z0-9]/', '', strtolower($ascii !== false ? $ascii : $name)) ?? '';
 }
 
 function allOrgs(): array

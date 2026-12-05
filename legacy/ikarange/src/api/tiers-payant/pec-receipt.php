@@ -65,7 +65,7 @@ if (!$pec) {
 // Get org name
 $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
 $stmt->execute([$oid]);
-$orgName = $stmt->fetchColumn() ?: brand('name');
+$orgName = orgDisplayName((string)($stmt->fetchColumn() ?: brand('name')));
 
 $typeLabel = TiersPayant::typeLabel($pec['type_acte']);
 if (!empty($pec['sous_type_acte'])) $typeLabel .= ' (' . TiersPayant::sousTypeLabel($pec['sous_type_acte']) . ')';

@@ -85,7 +85,7 @@ if ($format === 'print') {
     // Get org name
     $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
     $stmt->execute([$oid]);
-    $orgName = $stmt->fetchColumn() ?: brand('name');
+    $orgName = orgDisplayName((string)($stmt->fetchColumn() ?: brand('name')));
 
     $periodeLabel = '';
     if ($dateDebut && $dateFin) $periodeLabel = 'Du ' . date('d/m/Y', strtotime($dateDebut)) . ' au ' . date('d/m/Y', strtotime($dateFin));

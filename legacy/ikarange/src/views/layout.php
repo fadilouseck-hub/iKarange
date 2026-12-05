@@ -882,7 +882,7 @@ $user       = authUser();
           <?php foreach (allOrgs() as $org): ?>
           <a href="javascript:void(0);" style="display:block;padding:0.5rem 1rem;font-size:0.82rem;color:#333;text-decoration:none;border-bottom:1px solid #f0f0f0;<?= (int)$org['id'] === orgId() ? 'background:rgba(45,212,168,0.08);font-weight:600;color:var(--primary-dark);' : '' ?>"
              onclick="fetch('/api/switch-org',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':CSRF},body:JSON.stringify({org_id:<?= (int)$org['id'] ?>})}).then(()=>location.reload())">
-            <?= e($org['name']) ?>
+            <?= e(orgDisplayName((string)$org['name'])) ?>
             <?php if ((int)$org['id'] === orgId()): ?><i class="bx bx-check" style="float:right;color:var(--primary);"></i><?php endif; ?>
           </a>
           <?php endforeach; ?>

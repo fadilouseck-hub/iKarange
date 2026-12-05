@@ -47,7 +47,7 @@ function localDb(string $repo): PDO
 function cleanupVocabularyOrgs(PDO $pdo, ?array $orgIds = null): int
 {
     if ($orgIds === null) {
-        $orgIds = $pdo->query("SELECT id FROM organizations WHERE slug LIKE 'test-br-%' AND name LIKE 'Test BR %'")->fetchAll(PDO::FETCH_COLUMN);
+        $orgIds = $pdo->query("SELECT id FROM organizations WHERE slug LIKE 'test-br-%' AND (name LIKE 'Test BR %' OR (slug LIKE 'test-br-%-ik' AND name = 'I''KARANGE'))")->fetchAll(PDO::FETCH_COLUMN);
     }
     $orgIds = array_values(array_filter(array_map('intval', $orgIds)));
     if (!$orgIds) return 0;
@@ -462,6 +462,22 @@ try {
         check($st === 200 && !str_contains($html, 'class="ent-members-btn"') && menuLabel($html, '/adherents') === null,
             'without the "adherents" permission: no "Bénéficiaires" button, no Adhérents menu entry');
     }
+
+    // The platform's own organization is named "I'KARANGE" in the shared database: on Assur Plus the super
+    // administrator's organization switcher (top bar, e.g. above the Souscriptions sub-navigation) shows the brand
+    echo "Organization name of the platform: I'KARANGE / Assur Plus\n";
+    $orgIds['ik'] = $insert('INSERT INTO organizations (name, slug, is_active) VALUES (?, ?, 1)', ["I'KARANGE", "test-br-$stamp-ik"]);
+    $pdo->prepare('INSERT INTO users (org_id, login, password_hash, full_name, email, role, profile_id, is_active, is_super) VALUES (?, ?, ?, ?, ?, ?, NULL, 1, 1)')
+        ->execute([$orgIds['ik'], "br.super.$stamp", password_hash($password, PASSWORD_DEFAULT), 'Test BR super administrateur (fictif)', "br.super.$stamp@example.test", 'administrateur']);
+    [$superJar] = $signIn("br.super.$stamp");
+    check($superJar !== null, 'fictional super administrator signed in');
+    foreach (['/souscriptions', '/baremes-cotation', '/ajustement-annuel', '/'] as $path) {
+        [$st, $html] = page($apUrl . $path, (string)$superJar);
+        check($st === 200 && str_contains($html, '<span>Assur Plus</span>') && !str_contains($html, 'KARANG'),
+            "Assur Plus $path: the organization switcher shows \"Assur Plus\", no I'KARANGE anywhere ($st)");
+    }
+    [$st, $html] = page("$ikUrl/souscriptions", (string)$superJar);
+    check($st === 200 && str_contains($html, '<span>I&#039;KARANGE</span>'), "I'KARANGE /souscriptions: the organization switcher keeps \"I'KARANGE\" ($st)");
 } catch (Throwable $e) {
     check(false, 'vocabulary checks: ' . $e->getMessage());
 } finally {

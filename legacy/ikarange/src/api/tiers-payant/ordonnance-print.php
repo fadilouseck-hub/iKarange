@@ -51,7 +51,7 @@ $stmt->execute([(int)$o['prestataire_id'], $oid]);
 $p = $stmt->fetch() ?: [];
 $stmt = $pdo->prepare('SELECT name FROM organizations WHERE id = ?');
 $stmt->execute([$oid]);
-$orgName = $stmt->fetchColumn() ?: brand('name');
+$orgName = orgDisplayName((string)($stmt->fetchColumn() ?: brand('name')));
 $lignes = Ordonnances::lignesFor($pdo, [(int)$o['id']])[(int)$o['id']] ?? [];
 
 $shown = Ordonnances::statutAffiche($o);

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS medicaments (
   forme VARCHAR(100) DEFAULT NULL,
   dosage VARCHAR(100) DEFAULT NULL,
   conditionnement VARCHAR(100) DEFAULT NULL,
+  famille VARCHAR(60) DEFAULT NULL COMMENT 'product family of the insurer list, e.g. PPH - Pharmacie',
   prix DECIMAL(12,0) NOT NULL DEFAULT 0 COMMENT 'unit price in XOF',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -3,11 +3,11 @@
 /**
  * Catalogue des médicaments (back-office, permission "medicaments"; table medicaments, see src/core/Medicaments.php).
  *
- *   GET    /api/medicaments?q=&statut=actif|inactif&page=&per_page=
- *          → {data: [{id, code, nom, dci, forme, dosage, conditionnement, prix, is_active, libelle, nb_lignes, created_at,
- *             updated_at}], total, page, pages, per_page, compteurs: {total, actifs, inactifs}}
+ *   GET    /api/medicaments?q=&statut=actif|inactif&famille=&page=&per_page=
+ *          → {data: [{id, code, nom, dci, forme, dosage, conditionnement, famille, prix, is_active, libelle, nb_lignes, created_at,
+ *             updated_at}], total, page, pages, per_page, compteurs: {total, actifs, inactifs}, familles: [{famille, n}]}
  *   GET    /api/medicaments/{id}
- *   POST   /api/medicaments          {code (empty = next MED-00001…), nom, dci, forme, dosage, conditionnement, prix, is_active}
+ *   POST   /api/medicaments          {code (empty = next MED-00001…), nom, dci, forme, dosage, conditionnement, famille, prix, is_active}
  *          → 201 {ok, id, code}
  *   POST   /api/medicaments/{id}     same fields (missing ones keep their value); {is_active} alone activates / deactivates
  *   DELETE /api/medicaments/{id}     only when no ordonnance line uses it (409 otherwise: deactivate it instead)
@@ -60,6 +60,9 @@ if ($method === 'GET') {
     if ($statut === 'actif') $where[] = 'is_active = 1';
     elseif ($statut === 'inactif') $where[] = 'is_active = 0';
     elseif ($statut !== '') jsonResponse(['error' => 'Statut invalide'], 422);
+    $famille = Medicaments::clean($_GET['famille'] ?? '');
+    if ($famille === '-') $where[] = "(famille IS NULL OR famille = '')";
+    elseif ($famille !== '') { $where[] = 'famille = ?'; $params[] = $famille; }
     $whereSql = implode(' AND ', $where);
 
     $perPage = max(10, min(200, (int)($_GET['per_page'] ?? 50)));
@@ -86,9 +89,13 @@ if ($method === 'GET') {
     $stmt = $pdo->prepare('SELECT COUNT(*) AS total, COALESCE(SUM(is_active = 1), 0) AS actifs FROM medicaments WHERE org_id = ?');
     $stmt->execute([$oid]);
     $c = $stmt->fetch();
+    $stmt = $pdo->prepare("SELECT COALESCE(famille, '') AS famille, COUNT(*) AS n FROM medicaments WHERE org_id = ? GROUP BY COALESCE(famille, '') ORDER BY famille");
+    $stmt->execute([$oid]);
+    $familles = array_map(fn($f) => ['famille' => $f['famille'], 'n' => (int)$f['n']], $stmt->fetchAll());
     jsonResponse([
         'data' => $data, 'total' => $total, 'page' => $page, 'pages' => $pages, 'per_page' => $perPage,
         'compteurs' => ['total' => (int)$c['total'], 'actifs' => (int)$c['actifs'], 'inactifs' => (int)$c['total'] - (int)$c['actifs']],
+        'familles' => $familles,
     ]);
 }
 
@@ -120,13 +127,13 @@ if ($id && array_keys($input) === ['is_active']) {
 
 $existing = $id ? $find($id) : null;
 $merged = [];
-foreach (['code', 'nom', 'dci', 'forme', 'dosage', 'conditionnement', 'prix', 'is_active'] as $f) {
+foreach (['code', 'nom', 'dci', 'forme', 'dosage', 'conditionnement', 'famille', 'prix', 'is_active'] as $f) {
     $merged[$f] = array_key_exists($f, $input) ? $input[$f] : ($existing[$f] ?? null);
 }
 if ($existing && !array_key_exists('prix', $input)) $merged['prix'] = (int)$existing['prix'];
 if ($merged['prix'] === null) $merged['prix'] = '';
 if ($merged['is_active'] === null) $merged['is_active'] = true;
-foreach (['code', 'nom', 'dci', 'forme', 'dosage', 'conditionnement', 'prix', 'is_active'] as $f) {
+foreach (['code', 'nom', 'dci', 'forme', 'dosage', 'conditionnement', 'famille', 'prix', 'is_active'] as $f) {
     if ($merged[$f] !== null && !is_scalar($merged[$f])) jsonResponse(['error' => 'Valeur invalide : ' . $f], 422);
 }
 $check = Medicaments::check($merged);
@@ -135,14 +142,14 @@ $data = $check['data'];
 if ($existing && $data['code'] === '') jsonResponse(['error' => 'Le code est requis'], 422);
 if ($data['code'] !== '' && $codeTaken($data['code'], $id)) jsonResponse(['error' => 'Le code « ' . $data['code'] . ' » existe déjà dans le catalogue'], 422);
 
-$values = [$data['nom'], $data['dci'], $data['forme'], $data['dosage'], $data['conditionnement'], $data['prix'], $data['is_active'] === false ? 0 : 1];
+$values = [$data['nom'], $data['dci'], $data['forme'], $data['dosage'], $data['conditionnement'], $data['famille'], $data['prix'], $data['is_active'] === false ? 0 : 1];
 try {
     if ($existing) {
-        $pdo->prepare('UPDATE medicaments SET code = ?, nom = ?, dci = ?, forme = ?, dosage = ?, conditionnement = ?, prix = ?, is_active = ? WHERE id = ? AND org_id = ?')
+        $pdo->prepare('UPDATE medicaments SET code = ?, nom = ?, dci = ?, forme = ?, dosage = ?, conditionnement = ?, famille = ?, prix = ?, is_active = ? WHERE id = ? AND org_id = ?')
             ->execute([$data['code'], ...$values, $id, $oid]);
         jsonResponse(['ok' => true, 'id' => $id, 'code' => $data['code'], 'message' => 'Médicament mis à jour']);
     }
-    $insert = $pdo->prepare('INSERT INTO medicaments (org_id, code, nom, dci, forme, dosage, conditionnement, prix, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    $insert = $pdo->prepare('INSERT INTO medicaments (org_id, code, nom, dci, forme, dosage, conditionnement, famille, prix, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     $generated = $data['code'] === '';
     for ($attempt = 1; ; $attempt++) {
         $code = $generated ? Medicaments::generatedCode(Medicaments::nextNumber($pdo, $oid)) : $data['code'];

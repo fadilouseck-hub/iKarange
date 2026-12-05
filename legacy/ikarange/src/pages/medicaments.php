@@ -32,6 +32,13 @@ require basePath('src/views/layout.php');
         <option value="inactif">Inactifs</option>
         <option value="">Tous</option>
       </select>
+      <select class="form-select form-select-sm" style="width:auto;min-width:170px;" x-model="filterFamille" @change="page = 1; load()" x-show="familles.length > 1"
+              aria-label="Famille">
+        <option value="">Toutes les familles</option>
+        <template x-for="f in familles" :key="f.famille">
+          <option :value="f.famille || '-'" x-text="(f.famille || 'Sans famille') + ' (' + f.n + ')'"></option>
+        </template>
+      </select>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap">
       <label class="btn btn-light btn-sm" style="margin:0;" :class="{ disabled: importing }">
@@ -57,7 +64,8 @@ require basePath('src/views/layout.php');
   <div class="row-sub mb-2">
     <span x-text="compteurs.actifs + ' médicament(s) actif(s)'"></span><span x-show="compteurs.inactifs > 0" x-text="' · ' + compteurs.inactifs + ' inactif(s)'"></span>.
     Formats accept&eacute;s : Excel (.xlsx) ou CSV (s&eacute;parateur ;), colonnes <strong>Nom</strong> et <strong>Prix (FCFA)</strong>,
-    plus <strong>Code</strong>, <strong>DCI</strong>, <strong>Forme</strong>, <strong>Dosage</strong>, <strong>Conditionnement</strong>, <strong>Actif</strong> (facultatives).
+    plus <strong>Code</strong>, <strong>DCI</strong>, <strong>Forme</strong>, <strong>Dosage</strong>, <strong>Conditionnement</strong>, <strong>Famille</strong>, <strong>Actif</strong> (facultatives).
+    La liste de l'assureur est accept&eacute;e telle quelle (<strong>NOART</strong>, <strong>LIBART</strong>, <strong>P. PUBLIC</strong>, <strong>Famille d'actes</strong>).
     Un code d&eacute;j&agrave; pr&eacute;sent est mis &agrave; jour ; sans code, le m&eacute;dicament est reconnu par son nom, son dosage, sa forme et son conditionnement,
     et un code MED-00001&hellip; lui est attribu&eacute; s'il est nouveau.
   </div>
@@ -87,6 +95,7 @@ require basePath('src/views/layout.php');
             <th>M&eacute;dicament</th>
             <th>DCI</th>
             <th>Conditionnement</th>
+            <th>Famille</th>
             <th style="text-align:right;">Prix</th>
             <th style="text-align:right;" title="Lignes d'ordonnance qui prescrivent ce m&eacute;dicament">Ordonnances</th>
             <th>Statut</th>
@@ -103,6 +112,7 @@ require basePath('src/views/layout.php');
               </td>
               <td x-text="item.dci || '—'"></td>
               <td x-text="item.conditionnement || '—'"></td>
+              <td x-text="item.famille || '—'"></td>
               <td style="text-align:right;white-space:nowrap;" x-text="item.prix > 0 ? fmtMoney(item.prix) : 'Non tarifé'"></td>
               <td style="text-align:right;" x-text="item.nb_lignes"></td>
               <td>
@@ -165,9 +175,14 @@ require basePath('src/views/layout.php');
               </div>
             </div>
             <div class="row g-3 mb-3">
-              <div class="col-md-6">
+              <div class="col-md-3">
                 <label class="form-label">Conditionnement</label>
                 <input type="text" class="form-control" x-model="form.conditionnement" maxlength="100" placeholder="Bo&icirc;te de 16">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label">Famille</label>
+                <input type="text" class="form-control" x-model="form.famille" maxlength="60" list="med-familles" placeholder="PPH - Pharmacie">
+                <datalist id="med-familles"><template x-for="f in familles.filter(f => f.famille)" :key="f.famille"><option :value="f.famille"></option></template></datalist>
               </div>
               <div class="col-md-6">
                 <label class="form-label">Prix unitaire (FCFA)</label>
@@ -215,6 +230,7 @@ require basePath('src/views/layout.php');
                 <div class="stat-card" style="flex:1;min-width:110px;"><div class="stat-label">Nouveaux</div><div class="stat-value" style="color:#15803d;" x-text="importResult.nouveaux"></div></div>
                 <div class="stat-card" style="flex:1;min-width:110px;"><div class="stat-label">Modifi&eacute;s</div><div class="stat-value" style="color:#1565c0;" x-text="importResult.modifies"></div></div>
                 <div class="stat-card" style="flex:1;min-width:110px;"><div class="stat-label">Inchang&eacute;s</div><div class="stat-value" x-text="importResult.inchanges"></div></div>
+                <div class="stat-card" style="flex:1;min-width:110px;" title="Lignes de total de la liste, non import&eacute;es"><div class="stat-label">Ignor&eacute;s</div><div class="stat-value" x-text="importResult.ignores || 0"></div></div>
                 <div class="stat-card" style="flex:1;min-width:110px;" x-show="importDeactivate"><div class="stat-label">&Agrave; d&eacute;sactiver</div><div class="stat-value" style="color:#e65100;" x-text="importResult.desactives"></div></div>
                 <div class="stat-card" style="flex:1;min-width:110px;"><div class="stat-label">Erreurs</div><div class="stat-value" :style="importResult.nb_erreurs ? 'color:#c62828;' : ''" x-text="importResult.nb_erreurs"></div></div>
               </div>
@@ -276,7 +292,7 @@ require basePath('src/views/layout.php');
 
 <script>
 function medicamentsPage() {
-  const emptyForm = () => ({ id: null, code: '', nom: '', dci: '', forme: '', dosage: '', conditionnement: '', prix: '', is_active: true });
+  const emptyForm = () => ({ id: null, code: '', nom: '', dci: '', forme: '', dosage: '', conditionnement: '', famille: '', prix: '', is_active: true });
   return {
     loading: true,
     items: [],
@@ -286,6 +302,8 @@ function medicamentsPage() {
     compteurs: { total: 0, actifs: 0, inactifs: 0 },
     search: '',
     filterStatut: 'actif',
+    filterFamille: '',
+    familles: [],
 
     showModal: false,
     saving: false,
@@ -305,12 +323,14 @@ function medicamentsPage() {
         const params = new URLSearchParams({ page: String(this.page) });
         if (this.search.trim()) params.set('q', this.search.trim());
         if (this.filterStatut) params.set('statut', this.filterStatut);
+        if (this.filterFamille) params.set('famille', this.filterFamille);
         const res = await api('/api/medicaments?' + params.toString());
         this.items = res.data || [];
         this.total = res.total || 0;
         this.page = res.page || 1;
         this.pages = res.pages || 1;
         this.compteurs = res.compteurs || this.compteurs;
+        this.familles = res.familles || [];
       } catch (e) {
         toast(e.error || 'Erreur de chargement du catalogue', 'error');
       }
@@ -325,7 +345,7 @@ function medicamentsPage() {
 
     openEdit(item) {
       this.form = { id: item.id, code: item.code, nom: item.nom, dci: item.dci || '', forme: item.forme || '', dosage: item.dosage || '',
-        conditionnement: item.conditionnement || '', prix: item.prix > 0 ? String(item.prix) : '', is_active: !!item.is_active };
+        conditionnement: item.conditionnement || '', famille: item.famille || '', prix: item.prix > 0 ? String(item.prix) : '', is_active: !!item.is_active };
       this.formError = '';
       this.showModal = true;
     },
@@ -335,7 +355,7 @@ function medicamentsPage() {
       this.formError = '';
       try {
         const body = { code: this.form.code, nom: this.form.nom, dci: this.form.dci, forme: this.form.forme, dosage: this.form.dosage,
-          conditionnement: this.form.conditionnement, prix: String(this.form.prix ?? '').trim(), is_active: !!this.form.is_active };
+          conditionnement: this.form.conditionnement, famille: this.form.famille, prix: String(this.form.prix ?? '').trim(), is_active: !!this.form.is_active };
         const res = await api(this.form.id ? '/api/medicaments/' + this.form.id : '/api/medicaments', { method: 'POST', body });
         toast(res.message || 'Médicament enregistré');
         this.showModal = false;

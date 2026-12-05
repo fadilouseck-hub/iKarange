@@ -1305,7 +1305,7 @@ try {
     step('Médicaments: import Excel / CSV (preview, apply, generated codes, upsert by code or by name), export, template');
     $r = $s['admin']->page('/api/medicaments/export?format=xlsx&modele=1');
     file_put_contents("$scratch/med-modele.xlsx", $r['body']);
-    $header = ['Code', 'Nom', 'DCI', 'Forme', 'Dosage', 'Conditionnement', 'Prix (FCFA)', 'Actif'];
+    $header = ['Code', 'Nom', 'DCI', 'Forme', 'Dosage', 'Conditionnement', 'Famille', 'Prix (FCFA)', 'Actif'];
     ok($r['status'] === 200 && str_contains($r['headers']['content-disposition'] ?? '', 'modele-catalogue-medicaments.xlsx')
         && Spreadsheet::read("$scratch/med-modele.xlsx") === [$header] && str_contains($r['headers']['cache-control'] ?? '', 'no-store'), 'template .xlsx: header row only, private');
     $r = $s['admin']->page('/api/medicaments/export?format=csv&modele=1');
@@ -1385,6 +1385,35 @@ try {
     ok($r['status'] === 422 && str_contains(implode(' ', $r['json']['erreurs'] ?? []), 'TPM-JUM1, TPM-JUM2'), 'a row without code matching two medications → error naming their codes', why($r));
     $r = $s['admin']->upload('/api/medicaments/import', ['file' => upload('sans-prix.csv', "Nom;Forme\nX;Y\n", 'text/csv'), 'mode' => 'preview']);
     ok($r['status'] === 422 && str_contains((string)($r['json']['error'] ?? ''), 'Prix'), 'file without the Prix column → 422 (header not found)', why($r));
+
+    // The insurer's price list as it is (fictional rows): empty first column, "Famille d'actes | NOART | LIBART | P. PUBLIC |
+    // Nomenclature", a total line at the end.
+    $insurer = Spreadsheet::toXlsx([
+        ['', 'Famille d’actes', 'NOART', 'LIBART', 'P. PUBLIC', 'Nomenclature'],
+        ['', 'PPH - Pharmacie', '990001', 'ANTALGIQUE FICTIF 1G CPR B/8', 1500, ''],
+        ['', 'SVAC - Vaccins', '990002', 'VACCIN FICTIF INJ FL/1', 9000, ''],
+        ['', 'PCONT - Contraceptif', '990003', 'CONTRACEPTIF FICTIF CPR B/28', 500, ''],
+        ['', '', '', 'TOTAL', 11000, ''],
+    ], 'Feuil2');
+    $r = $s['admin']->upload('/api/medicaments/import', ['file' => upload('liste-assureur.xlsx', $insurer, Spreadsheet::XLSX_MIME), 'mode' => 'preview']);
+    ok($r['status'] === 200 && ($r['json']['nouveaux'] ?? -1) === 3 && ($r['json']['ignores'] ?? -1) === 1 && ($r['json']['nb_erreurs'] ?? -1) === 0
+        && ($r['json']['colonnes'] ?? []) === ['famille', 'code', 'nom', 'prix'],
+        "insurer's list as it is (NOART, LIBART, P. PUBLIC, Famille d'actes): 3 to add, the total line skipped, Nomenclature ignored", why($r));
+    $r = $s['admin']->upload('/api/medicaments/import', ['file' => upload('liste-assureur.xlsx', $insurer, Spreadsheet::XLSX_MIME), 'mode' => 'apply']);
+    $vac = $pdo->query("SELECT nom, famille, prix FROM medicaments WHERE org_id = $oa AND code = '990002'")->fetch();
+    ok($r['status'] === 200 && ($vac['famille'] ?? '') === 'SVAC - Vaccins' && (int)$vac['prix'] === 9000 && $vac['nom'] === 'VACCIN FICTIF INJ FL/1',
+        'applied: code = NOART, name = LIBART, price = P. PUBLIC, family stored', why($r));
+    $insurer2 = Spreadsheet::toXlsx([['', 'Famille d’actes', 'NOART', 'LIBART', 'P. PUBLIC'], ['', 'SVAC - Vaccins', '990002', 'VACCIN FICTIF INJ FL/1', 9500]], 'Feuil2');
+    $r = $s['admin']->upload('/api/medicaments/import', ['file' => upload('liste-assureur-2.xlsx', $insurer2, Spreadsheet::XLSX_MIME), 'mode' => 'apply']);
+    $r2 = $s['admin']->get('/api/medicaments?famille=' . rawurlencode('SVAC - Vaccins') . '&statut=');
+    ok($r['status'] === 200 && ($r['json']['modifies'] ?? -1) === 1 && (int)$pdo->query("SELECT prix FROM medicaments WHERE org_id = $oa AND code = '990002'")->fetchColumn() === 9500
+        && array_column($r2['json']['data'] ?? [], 'code') === ['990002'] && in_array('PCONT - Contraceptif', array_column($r2['json']['familles'] ?? [], 'famille'), true),
+        'new list: price updated by NOART (upsert); staff list filtered by family, families listed', why($r) . ' ' . why($r2));
+    $r = $s['clinique']->get('/api/tiers-payant/medicaments?q=990002');
+    $r2 = $s['clinique']->get('/api/tiers-payant/medicaments?q=' . rawurlencode('vaccin fic'));
+    ok(($r['json']['data'][0]['code'] ?? '') === '990002' && ($r2['json']['data'][0]['code'] ?? '') === '990002' && ($r['json']['data'][0]['famille'] ?? '') === 'SVAC - Vaccins',
+        'prescriber search by code or by label finds it', why($r));
+    $pdo->exec("DELETE FROM medicaments WHERE org_id = $oa AND code IN ('990001', '990002', '990003')");
 
     $activeBefore = (int)$pdo->query("SELECT COUNT(*) FROM medicaments WHERE org_id = $oa AND is_active = 1")->fetchColumn();
     $r = $s['admin']->upload('/api/medicaments/import', ['file' => upload('partiel.csv', "Code;Nom;Prix\nTPM-AMOX;Amoxicilline fictive;2600\n", 'text/csv'),

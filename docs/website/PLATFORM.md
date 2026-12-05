@@ -60,10 +60,26 @@ Administrators see every module. **Existing access profiles do not get the four 
 
 ## Medication catalogue
 
-- Per organization: code (generated `MED-00001…` when empty), nom, DCI, forme, dosage, conditionnement, prix (whole
-  FCFA), actif. Import/export as on the acts page (`Code | Nom | DCI | Forme | Dosage | Conditionnement | Prix (FCFA) |
-  Actif`). Rows without a code match on nom + dosage + forme + conditionnement.
-- The insurer's list with prices is **not loaded yet**; same rule: import it from `/medicaments`, never commit it.
+- Per organization: code (generated `MED-00001…` when empty), nom, DCI, forme, dosage, conditionnement, famille, prix
+  (whole FCFA), actif. Import/export as on the acts page (`Code | Nom | DCI | Forme | Dosage | Conditionnement | Famille |
+  Prix (FCFA) | Actif`). Rows without a code match on nom + dosage + forme + conditionnement. Staff also add and edit
+  medicines by hand, and filter the list by family.
+- **The insurer's price list is accepted as it is** (.xlsx, first sheet, or CSV): `Famille d'actes | NOART | LIBART |
+  P. PUBLIC | Nomenclature` → famille, code (upsert key), nom, prix; unknown or empty columns are ignored, a line whose
+  name starts with "Total" (no family) is skipped. The import shows added / updated / unchanged / skipped / errors
+  before anything is written. Families in the December 2026 list: PPH - Pharmacie, SVAC - Vaccins, PCONT - Contraceptif.
+- **These prices are the insurer's confidential data: keep the file outside the repository; never commit it nor any
+  CSV / SQL / seed derived from it.** Two ways to load it on a server:
+  - back office: Médicaments › "Importer un fichier Excel/CSV" (preview, then apply);
+  - CLI, from the site root, with the file outside the site:
+    ```
+    php database/import_medicaments.php /path/outside/the/site/medicaments-prix.xlsx --org=ID            # check only
+    php database/import_medicaments.php /path/outside/the/site/medicaments-prix.xlsx --org=ID --apply    # write
+    ```
+    (`--desactiver-absents` also deactivates the medicines missing from the file; prices are never printed; without
+    `--org` the Assur Plus organization is used.) Re-running with a newer list updates prices by NOART.
+- Prices: staff (Médicaments, Ordonnances) and providers (prescriber search, pharmacy dispensing) see them; the member
+  apps and portal never receive them (`GET prescriptions` sends names, quantities and the ordonnance number only).
 
 ## Ordonnances
 

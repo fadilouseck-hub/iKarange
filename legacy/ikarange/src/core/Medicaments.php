@@ -9,8 +9,12 @@ require_once __DIR__ . '/ActesMedicaux.php'; // parseMontant(), normaliseCode(),
  *
  * File format (Excel .xlsx or CSV, one header row, then one medication per row; header labels matched without regard to
  * case or accents, aliases accepted; the header may sit below a title, within the first 20 rows):
- *   Code | Nom | DCI | Forme | Dosage | Conditionnement | Prix (FCFA) | Actif
- *   Nom and Prix are required columns; the others are optional.
+ *   Code | Nom | DCI | Forme | Dosage | Conditionnement | Famille | Prix (FCFA) | Actif
+ *   Nom and Prix are required columns; the others are optional. The insurer's own list is accepted as it is:
+ *   "Famille d'actes | NOART | LIBART | P. PUBLIC | Nomenclature" (NOART = Code, LIBART = Nom, P. PUBLIC = Prix,
+ *   Famille d'actes = Famille; unknown columns such as Nomenclature, and empty columns, are ignored).
+ *   - Famille: product family, e.g. "PPH - Pharmacie", "SVAC - Vaccins", "PCONT - Contraceptif" (60 characters at most).
+ *   - A row whose name starts with "Total" and has no family is a total line: skipped and counted (ignores).
  *   - Code: the key of the medication (upsert), letters without accents, digits, spaces and . _ - / + ( ), 40
  *     characters at most, compared without regard to case. Empty (or no Code column): the medication is matched by its
  *     name + dosage + form + packaging (compared without case, accents or spaces); a new one gets the next free code
@@ -29,13 +33,16 @@ final class Medicaments
 {
     /** Canonical key → header labels (the first one is written by the export). */
     public const COLUMNS = [
-        'code' => ['Code', 'Code médicament', 'Code produit', 'Référence', 'Réf', 'Ref', 'Code CIP', 'CIP'],
-        'nom' => ['Nom', 'Désignation', 'Nom commercial', 'Médicament', 'Libellé', 'Produit', 'Spécialité', 'Dénomination', 'Nom du médicament'],
+        'code' => ['Code', 'Code médicament', 'Code produit', 'Référence', 'Réf', 'Ref', 'Code CIP', 'CIP', 'NOART', 'No art', 'N° article', 'Code article'],
+        'nom' => ['Nom', 'Désignation', 'Nom commercial', 'Médicament', 'Libellé', 'Produit', 'Spécialité', 'Dénomination', 'Nom du médicament',
+                  'LIBART', 'Libellé article'],
         'dci' => ['DCI', 'Molécule', 'Principe actif', 'Dénomination commune', 'Dénomination commune internationale'],
         'forme' => ['Forme', 'Forme galénique', 'Forme pharmaceutique'],
         'dosage' => ['Dosage', 'Concentration'],
         'conditionnement' => ['Conditionnement', 'Présentation', 'Boîte'],
-        'prix' => ['Prix (FCFA)', 'Prix', 'Prix FCFA', 'Prix (F CFA)', 'Prix unitaire', 'Prix unitaire (FCFA)', 'Prix public', 'Prix de vente', 'PU', 'Tarif', 'Tarif (FCFA)', 'Montant'],
+        'famille' => ['Famille', "Famille d'actes", 'Famille de produits', 'Catégorie'],
+        'prix' => ['Prix (FCFA)', 'Prix', 'Prix FCFA', 'Prix (F CFA)', 'Prix unitaire', 'Prix unitaire (FCFA)', 'Prix public', 'Prix de vente', 'PU', 'Tarif', 'Tarif (FCFA)', 'Montant',
+                   'P. PUBLIC', 'P public', 'Prix public (FCFA)'],
         'actif' => ['Actif', 'Active'],
     ];
     public const REQUIRED = ['nom', 'prix'];
@@ -46,6 +53,7 @@ final class Medicaments
     public const MAX_DCI = 255;
     /** forme, dosage, conditionnement: varchar(100) */
     public const MAX_DETAIL = 100;
+    public const MAX_FAMILLE = 60;
     public const MAX_PRIX = ActesMedicaux::MAX_MONTANT;
     public const MAX_ERRORS = ActesMedicaux::MAX_ERRORS;
 
@@ -117,9 +125,9 @@ final class Medicaments
 
     /**
      * Checks one medication (form or file row). $input: code ('' = to generate), nom, dci, forme, dosage, conditionnement,
-     * prix (int or text), is_active (optional).
+     * famille, prix (int or text), is_active (optional).
      * @return array{data:?array, errors:list<string>} data: code ('' when none), nom, dci|null, forme|null, dosage|null,
-     *   conditionnement|null, prix (int), is_active (bool|null when not given)
+     *   conditionnement|null, famille|null, prix (int), is_active (bool|null when not given)
      */
     public static function check(array $input): array
     {
@@ -133,7 +141,7 @@ final class Medicaments
 
         $details = [];
         foreach (['dci' => [self::MAX_DCI, 'DCI'], 'forme' => [self::MAX_DETAIL, 'forme'], 'dosage' => [self::MAX_DETAIL, 'dosage'],
-                     'conditionnement' => [self::MAX_DETAIL, 'conditionnement']] as $key => [$max, $label]) {
+                     'conditionnement' => [self::MAX_DETAIL, 'conditionnement'], 'famille' => [self::MAX_FAMILLE, 'famille']] as $key => [$max, $label]) {
             $value = self::clean($input[$key] ?? '');
             if (mb_strlen($value) > $max) $errors[] = "$label trop long ($max caractères au plus)";
             $details[$key] = $value !== '' ? $value : null;
@@ -166,7 +174,7 @@ final class Medicaments
      * Rows of a spreadsheet (Spreadsheet::read()) → medications. Errors name the line (and the code when readable),
      * never the price. Two rows for the same medication (same code, or same name / dosage / form / packaging when one
      * of them has no code) are an error. columns: the canonical columns the file has (pass them to plan()).
-     * @return array{records:list<array>, errors:list<string>, headerLine:int, columns:list<string>}
+     * @return array{records:list<array>, errors:list<string>, headerLine:int, columns:list<string>, skipped:int}
      * @throws InvalidArgumentException header row not found
      */
     public static function fromRows(array $rows): array
@@ -177,12 +185,18 @@ final class Medicaments
         $errors = [];
         $seenCode = [];
         $seenIdentity = []; // identity → [line, hasCode]
+        $skipped = 0;
         foreach ($sheet['records'] as $record) {
             $values = $record['values'];
             $line = $record['line'];
+            if (self::isTotalRow($values)) {
+                $skipped++;
+                continue;
+            }
             $check = self::check([
                 'code' => $values['code'] ?? '', 'nom' => $values['nom'] ?? '', 'dci' => $values['dci'] ?? '', 'forme' => $values['forme'] ?? '',
-                'dosage' => $values['dosage'] ?? '', 'conditionnement' => $values['conditionnement'] ?? '', 'prix' => $values['prix'] ?? '',
+                'dosage' => $values['dosage'] ?? '', 'conditionnement' => $values['conditionnement'] ?? '', 'famille' => $values['famille'] ?? '',
+                'prix' => $values['prix'] ?? '',
                 'is_active' => array_key_exists('actif', $values) ? $values['actif'] : null,
             ]);
             $code = ActesMedicaux::normaliseCode((string)($values['code'] ?? ''));
@@ -209,7 +223,15 @@ final class Medicaments
             $seenIdentity[$identity] ??= [$line, $data['code'] !== ''];
             $records[] = $data + ['line' => $line, 'identity' => $identity];
         }
-        return ['records' => $records, 'errors' => $errors, 'headerLine' => $sheet['headerLine'], 'columns' => array_keys($sheet['columns'])];
+        return ['records' => $records, 'errors' => $errors, 'headerLine' => $sheet['headerLine'], 'columns' => array_keys($sheet['columns']),
+            'skipped' => $skipped];
+    }
+
+    /** A total line of a price list: name starting with "Total" (or "Totaux"), no family. */
+    public static function isTotalRow(array $values): bool
+    {
+        $nom = Spreadsheet::normalizeLabel((string)($values['nom'] ?? ''));
+        return preg_match('/^tota(l|ux)\b/', $nom) === 1 && self::clean($values['famille'] ?? '') === '';
     }
 
     /**
@@ -224,8 +246,8 @@ final class Medicaments
     {
         $columns ??= array_keys(self::COLUMNS);
         $parts = array_values(array_intersect(self::IDENTITY_PARTS, $columns));
-        $absent = array_values(array_diff(['dci', 'forme', 'dosage', 'conditionnement'], $columns));
-        $stmt = $pdo->prepare('SELECT id, code, nom, dci, forme, dosage, conditionnement, prix, is_active FROM medicaments WHERE org_id = ?');
+        $absent = array_values(array_diff(['dci', 'forme', 'dosage', 'conditionnement', 'famille'], $columns));
+        $stmt = $pdo->prepare('SELECT id, code, nom, dci, forme, dosage, conditionnement, famille, prix, is_active FROM medicaments WHERE org_id = ?');
         $stmt->execute([$orgId]);
         $byCode = [];
         $byIdentity = [];
@@ -269,7 +291,7 @@ final class Medicaments
             $changes = [];
             if ($old['code'] !== $r['code']) $changes[] = 'code';
             if ($old['nom'] !== $r['nom']) $changes[] = 'nom';
-            foreach (['dci' => 'DCI', 'forme' => 'forme', 'dosage' => 'dosage', 'conditionnement' => 'conditionnement'] as $k => $label) {
+            foreach (['dci' => 'DCI', 'forme' => 'forme', 'dosage' => 'dosage', 'conditionnement' => 'conditionnement', 'famille' => 'famille'] as $k => $label) {
                 if ((string)$old[$k] !== (string)$r[$k]) $changes[] = $label;
             }
             if ((int)$old['prix'] !== (int)$r['prix']) $changes[] = 'prix';
@@ -293,13 +315,13 @@ final class Medicaments
     {
         $pdo->beginTransaction();
         try {
-            $insert = $pdo->prepare('INSERT INTO medicaments (org_id, code, nom, dci, forme, dosage, conditionnement, prix, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+            $insert = $pdo->prepare('INSERT INTO medicaments (org_id, code, nom, dci, forme, dosage, conditionnement, famille, prix, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
             foreach ($plan['create'] as $r) {
-                $insert->execute([$orgId, $r['code'], $r['nom'], $r['dci'], $r['forme'], $r['dosage'], $r['conditionnement'], $r['prix'], $r['is_active_final'] ? 1 : 0]);
+                $insert->execute([$orgId, $r['code'], $r['nom'], $r['dci'], $r['forme'], $r['dosage'], $r['conditionnement'], $r['famille'] ?? null, $r['prix'], $r['is_active_final'] ? 1 : 0]);
             }
-            $update = $pdo->prepare('UPDATE medicaments SET code = ?, nom = ?, dci = ?, forme = ?, dosage = ?, conditionnement = ?, prix = ?, is_active = ? WHERE id = ? AND org_id = ?');
+            $update = $pdo->prepare('UPDATE medicaments SET code = ?, nom = ?, dci = ?, forme = ?, dosage = ?, conditionnement = ?, famille = ?, prix = ?, is_active = ? WHERE id = ? AND org_id = ?');
             foreach ($plan['update'] as $r) {
-                $update->execute([$r['code'], $r['nom'], $r['dci'], $r['forme'], $r['dosage'], $r['conditionnement'], $r['prix'], $r['is_active_final'] ? 1 : 0, $r['id'], $orgId]);
+                $update->execute([$r['code'], $r['nom'], $r['dci'], $r['forme'], $r['dosage'], $r['conditionnement'], $r['famille'] ?? null, $r['prix'], $r['is_active_final'] ? 1 : 0, $r['id'], $orgId]);
             }
             $deactivate = $pdo->prepare('UPDATE medicaments SET is_active = 0 WHERE id = ? AND org_id = ?');
             foreach ($plan['deactivate'] as $r) $deactivate->execute([$r['id'], $orgId]);
@@ -327,12 +349,12 @@ final class Medicaments
     /** Header + one row per medication of the organization (name order). @return list<list<mixed>> */
     public static function exportRows(PDO $pdo, int $orgId): array
     {
-        $stmt = $pdo->prepare('SELECT code, nom, dci, forme, dosage, conditionnement, prix, is_active FROM medicaments WHERE org_id = ? ORDER BY nom, dosage, code');
+        $stmt = $pdo->prepare('SELECT code, nom, dci, forme, dosage, conditionnement, famille, prix, is_active FROM medicaments WHERE org_id = ? ORDER BY nom, dosage, code');
         $stmt->execute([$orgId]);
         $rows = [array_values(self::header())];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $m) {
             $rows[] = [$m['code'], $m['nom'], (string)$m['dci'], (string)$m['forme'], (string)$m['dosage'], (string)$m['conditionnement'],
-                (int)$m['prix'], (int)$m['is_active'] === 1];
+                (string)$m['famille'], (int)$m['prix'], (int)$m['is_active'] === 1];
         }
         return $rows;
     }
@@ -342,9 +364,9 @@ final class Medicaments
     {
         $last = max(2, count($rows) + 500);
         return Spreadsheet::toXlsx($rows, self::SHEET_NAME, [
-            'bold' => [0], 'freeze' => 1, 'autoFilter' => 'A1:H' . max(2, count($rows)),
-            'widths' => [0 => 12, 1 => 34, 2 => 26, 3 => 16, 4 => 12, 5 => 22, 6 => 12, 7 => 8],
-            'lists' => [['range' => 'H2:H' . $last, 'values' => ['Oui', 'Non']]],
+            'bold' => [0], 'freeze' => 1, 'autoFilter' => 'A1:I' . max(2, count($rows)),
+            'widths' => [0 => 12, 1 => 34, 2 => 26, 3 => 16, 4 => 12, 5 => 22, 6 => 20, 7 => 12, 8 => 8],
+            'lists' => [['range' => 'I2:I' . $last, 'values' => ['Oui', 'Non']]],
         ]);
     }
 
@@ -355,7 +377,7 @@ final class Medicaments
     {
         return [
             'id' => (int)$r['id'], 'code' => $r['code'], 'nom' => $r['nom'], 'dci' => $r['dci'], 'forme' => $r['forme'],
-            'dosage' => $r['dosage'], 'conditionnement' => $r['conditionnement'], 'prix' => (int)$r['prix'],
+            'dosage' => $r['dosage'], 'conditionnement' => $r['conditionnement'], 'famille' => $r['famille'] ?? null, 'prix' => (int)$r['prix'],
             'libelle' => self::libelle($r),
         ];
     }

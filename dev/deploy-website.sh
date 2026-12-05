@@ -102,6 +102,7 @@ FILES=(
   src/core/PlatformSchema.php
   database/012_platform_extensions.sql
   database/upgrade_platform.php
+  database/import_medicaments.php
   src/core/AccessControl.php
   src/core/Invoices.php
   src/core/Spreadsheet.php

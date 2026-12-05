@@ -20,6 +20,9 @@ final class PlatformSchema
             'ordonnance_id' => "int DEFAULT NULL COMMENT 'ordonnances.id when created by a pharmacy dispensing' AFTER `acte_libelle`",
             'teleconsultation_id' => "int DEFAULT NULL COMMENT 'teleconsultations.id when created from a teleconsultation' AFTER `ordonnance_id`",
         ],
+        'medicaments' => [
+            'famille' => "varchar(60) DEFAULT NULL COMMENT 'product family of the insurer list, e.g. PPH - Pharmacie' AFTER `conditionnement`",
+        ],
         'factures_prestataires' => [
             'date_paiement' => "date DEFAULT NULL COMMENT 'date the invoice was fully paid' AFTER `montant_paye`",
             'motif_rejet' => "varchar(500) DEFAULT NULL COMMENT 'reason given to the provider when statut = rejetee' AFTER `statut`",

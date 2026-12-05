@@ -4,9 +4,10 @@
  * POST /api/medicaments/import — catalogue des médicaments from an Excel (.xlsx) or CSV file (permission "medicaments").
  * Multipart fields: file; mode = "preview" (default: nothing is written) or "apply"; desactiver_absents = 1 to deactivate
  * the active medications that are not in the file. Format: src/core/Medicaments.php (Code, Nom, DCI, Forme, Dosage,
- * Conditionnement, Prix, Actif; upsert by code, else by name + dosage + form + packaging; codes MED-00001… generated).
+ * Conditionnement, Famille, Prix, Actif; the insurer's list NOART / LIBART / P. PUBLIC / Famille d'actes as it is; upsert by code, else by name + dosage + form + packaging; codes MED-00001… generated).
  *
- * Answer (both modes): {ok, mode, fichier, lignes, nouveaux, modifies, inchanges, desactives, codes_generes, erreurs: [..],
+ * Answer (both modes): {ok, mode, fichier, lignes, nouveaux, modifies, inchanges, ignores (total lines skipped), desactives,
+ *   codes_generes, erreurs: [..],
  *   apercu: [{ligne, code, nom, action: ajout|modification|desactivation, changements: [..], code_genere}] (first 50)}
  * "apply" with row errors → 422 {error, erreurs} and nothing is written (all or nothing, one transaction).
  * Row errors give the line and the code, never the price.
@@ -69,6 +70,7 @@ $summary = [
     'nouveaux' => count($plan['create']),
     'modifies' => count($plan['update']),
     'inchanges' => $plan['unchanged'],
+    'ignores' => $parsed['skipped'], // total lines of the price list
     'desactives' => count($plan['deactivate']),
     'codes_generes' => count(array_filter($plan['create'], fn($r) => !empty($r['code_genere']))),
     'erreurs' => Medicaments::capErrors($errors),

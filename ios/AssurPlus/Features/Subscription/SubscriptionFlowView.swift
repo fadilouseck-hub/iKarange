@@ -237,7 +237,7 @@ private struct BeneficiariesStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             Text("Qui souhaitez-vous couvrir ?").font(DS.Typography.title)
-            Text("Vous, vos conjoint(e)s (jusqu'à \(SubscriptionViewModel.maxSpouses)) et vos enfants. Jusqu'à \(model.maxDependents) ayants droit avec cette formule.")
+            Text("Vous, vos conjoint(e)s (jusqu'à \(model.maxSpouses)) et vos enfants. Jusqu'à \(model.maxDependents) ayants droit avec cette formule.")
                 .font(.callout).foregroundStyle(DS.Palette.textSecondary)
             if model.excessDependants > 0 {
                 MessageBanner(message: Message(level: .warning, text: String(

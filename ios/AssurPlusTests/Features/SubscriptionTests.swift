@@ -93,14 +93,40 @@ struct SubscriptionTests {
         #expect(question.kind == .document && question.documentKind == "vaccination")
     }
 
-    @Test func severalSpousesUpToTheLimit() {
-        let model = SubscriptionViewModel(env: makeMockEnvironment())
-        for index in 1...SubscriptionViewModel.maxSpouses {
+    @Test func severalSpousesUpToTheLimit() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        #expect(model.maxSpouses == 4) // mock fixture `rules.maxSpouses`
+        for index in 1...model.maxSpouses {
             #expect(model.canAddSpouse)
             model.addMember(relation: .spouse, firstName: "Épouse \(index)", lastName: "Diop", birthDate: LocalDay(year: 1990, month: 1, day: index), gender: .female)
         }
-        #expect(model.spouseCount == SubscriptionViewModel.maxSpouses)
+        #expect(model.spouseCount == model.maxSpouses)
         #expect(!model.canAddSpouse)
+    }
+
+    /// The limit comes from the server (staff set it in the back office), not from the app.
+    @Test func spouseLimitFollowsTheServer() async throws {
+        let env = makeMockEnvironment(transport: QuestionnaireRulesOverride(maxSpouses: 2))
+        env.session.didAuthenticate(try await env.api.register(RegisterRequest(
+            firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+            email: "ndeye.fall@example.com", phone: "+221781112233", address: "Mermoz", city: "Dakar", password: "motdepasse",
+            cguVersion: "CGU-2026-01")))
+        let model = await loadedModel(env)
+        #expect(model.maxSpouses == 2)
+        model.addMember(relation: .spouse, firstName: "Awa", lastName: "Diop", birthDate: LocalDay(year: 1990, month: 1, day: 1), gender: .female)
+        model.addMember(relation: .spouse, firstName: "Fatou", lastName: "Diop", birthDate: LocalDay(year: 1991, month: 1, day: 1), gender: .female)
+        #expect(!model.canAddSpouse)
+        model.addMember(relation: .spouse, firstName: "Coumba", lastName: "Diop", birthDate: LocalDay(year: 1992, month: 1, day: 1), gender: .female)
+        #expect(model.spouseCount == 2)
+
+        // An older server without the field: the app falls back to 4.
+        let old = makeMockEnvironment(transport: QuestionnaireRulesOverride(maxSpouses: nil))
+        old.session.didAuthenticate(try await old.api.register(RegisterRequest(
+            firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+            email: "ndeye.fall@example.com", phone: "+221781112233", address: "Mermoz", city: "Dakar", password: "motdepasse",
+            cguVersion: "CGU-2026-01")))
+        #expect(await loadedModel(old).maxSpouses == SubscriptionViewModel.defaultMaxSpouses)
     }
 
     @Test func questionnaireApplicabilityBySexAndAge() async throws {

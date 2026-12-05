@@ -124,6 +124,8 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
 
     struct Rules: Codable, Equatable, Sendable {
         let maxSubscriptionAge: Int?
+        /// Staff-editable (Barèmes de cotation › Paramètres); absent on an older server.
+        let maxSpouses: Int?
         let maxRenewalAge: Int?
         let ageSurcharge: AgeSurcharge?
         let waitingPeriods: [WaitingPeriod]?

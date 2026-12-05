@@ -232,9 +232,12 @@ final class SubscriptionViewModel {
     /// Beneficiaries whose identity is incomplete (partial members echoed by the server): to complete before continuing.
     var incompleteMembers: [ApplicationMember] { members.filter { !$0.isComplete } }
     /// Polygamous households (Senegal) declare several spouses; the server allows up to the same number.
-    nonisolated static let maxSpouses = 4
+    /// Fallback for an older server that does not send `rules.maxSpouses`.
+    nonisolated static let defaultMaxSpouses = 4
+    /// Set by the insurer in the back office (`questionnaire.rules.maxSpouses`), never hard-coded.
+    var maxSpouses: Int { questionnaire?.rules?.maxSpouses ?? Self.defaultMaxSpouses }
     var spouseCount: Int { members.filter { $0.relation == .spouse }.count }
-    var canAddSpouse: Bool { canAddDependant && spouseCount < Self.maxSpouses }
+    var canAddSpouse: Bool { canAddDependant && spouseCount < maxSpouses }
     /// The principal comes from the account; birth date and sex are asked only when the account lacks them.
     var principalNeedsDetails: Bool { user?.birthDate == nil || user?.gender == nil }
 

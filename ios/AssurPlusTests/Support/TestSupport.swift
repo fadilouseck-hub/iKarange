@@ -29,10 +29,9 @@ enum Fixture {
 
 /// A full app environment running on the in-process MockServer (no network, no Keychain).
 @MainActor
-func makeMockEnvironment() -> AppEnvironment {
+func makeMockEnvironment(transport: (any HTTPTransport)? = nil) -> AppEnvironment {
     let tokens = InMemoryTokenStore()
-    let server = MockServer(latency: .zero)
-    let api = AssurAPI(client: APIClient(baseURL: MockServer.baseURL, transport: server, tokens: tokens))
+    let api = AssurAPI(client: APIClient(baseURL: MockServer.baseURL, transport: transport ?? MockServer(latency: .zero), tokens: tokens))
     return AppEnvironment(
         api: api, uploader: ResumableUploader(api: api, baseDelay: .milliseconds(1)), cache: SwiftDataCache(inMemory: true),
         settings: AppSettings(defaults: UserDefaults(suiteName: "tests-\(UUID().uuidString)")!), tokens: tokens,
@@ -45,4 +44,23 @@ func makeMockEnvironment() -> AppEnvironment {
 func signIn(_ env: AppEnvironment, phone: String = "770000001") async throws {
     let response = try await env.api.login(LoginRequest(phone: "+221" + phone, password: "assur1234"))
     env.session.didAuthenticate(response)
+}
+
+/// MockServer whose `GET subscription/questionnaire` sends another `rules.maxSpouses` (as staff set it on the
+/// server); nil removes the key (older server).
+actor QuestionnaireRulesOverride: HTTPTransport {
+    private let server = MockServer(latency: .zero)
+    private let maxSpouses: Int?
+
+    init(maxSpouses: Int?) { self.maxSpouses = maxSpouses }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await server.send(request)
+        guard request.url?.path.hasSuffix("subscription/questionnaire") == true,
+              var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (data, response) }
+        var rules = json["rules"] as? [String: Any] ?? [:]
+        rules["maxSpouses"] = maxSpouses
+        json["rules"] = rules
+        return (try JSONSerialization.data(withJSONObject: json), response)
+    }
 }

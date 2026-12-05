@@ -647,6 +647,7 @@
   ],
   "rules": {
    "maxSubscriptionAge": 60,
+   "maxSpouses": 4,
    "maxRenewalAge": 70,
    "ageSurcharge": {
     "fromAge": 56,
@@ -1208,6 +1209,7 @@
  "settings": {
   "ageRules": {
    "maxSubscriptionAge": 60,
+   "maxSpouses": 4,
    "maxRenewalAge": 70,
    "surchargeFromAge": 56,
    "surchargeToAge": 70,

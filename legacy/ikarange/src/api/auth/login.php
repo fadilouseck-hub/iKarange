@@ -64,7 +64,7 @@ if ($user && password_verify($password, $user['password_hash'])) {
 
 // ── Try 2: Prestataire portal users ──
 $stmt = db()->prepare('
-    SELECT up.*, p.nom as prestataire_nom, p.id as prest_id
+    SELECT up.*, p.nom as prestataire_nom, p.id as prest_id, p.type as prestataire_type, p.statut as prestataire_statut
     FROM utilisateurs_prestataires up
     JOIN prestataires p ON p.id = up.prestataire_id
     WHERE up.login = ? AND up.is_active = 1
@@ -80,6 +80,9 @@ if ($prestaUser && password_verify($password, $prestaUser['password_hash'])) {
         'prestataire_nom' => $prestaUser['prestataire_nom'],
         'login'           => $prestaUser['login'],
         'nom_complet'     => $prestaUser['nom_complet'],
+        // Provider type and status: the portal functions depend on them (re-read on each call: requirePrestataireActif()).
+        'prestataire_type'   => $prestaUser['prestataire_type'],
+        'prestataire_statut' => $prestaUser['prestataire_statut'],
     ];
     session_regenerate_id(true);
     jsonResponse(['ok' => true, 'redirect' => '/tiers-payant', 'user_type' => 'prestataire']);

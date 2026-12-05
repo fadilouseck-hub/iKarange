@@ -23,7 +23,7 @@ if (!$login || !$password) {
 
 // Find prestataire user
 $stmt = db()->prepare('
-    SELECT up.*, p.nom as prestataire_nom, p.id as prest_id
+    SELECT up.*, p.nom as prestataire_nom, p.id as prest_id, p.type as prestataire_type, p.statut as prestataire_statut
     FROM utilisateurs_prestataires up
     JOIN prestataires p ON p.id = up.prestataire_id
     WHERE up.login = ? AND up.is_active = 1
@@ -43,6 +43,9 @@ $_SESSION['prestataire_user'] = [
     'prestataire_nom' => $user['prestataire_nom'],
     'login'           => $user['login'],
     'nom_complet'     => $user['nom_complet'],
+    // Provider type and status: the portal functions depend on them (re-read on each call: requirePrestataireActif()).
+    'prestataire_type'   => $user['prestataire_type'],
+    'prestataire_statut' => $user['prestataire_statut'],
 ];
 
 session_regenerate_id(true);

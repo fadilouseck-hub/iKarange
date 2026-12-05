@@ -52,6 +52,7 @@ function route(string $uri, string $method): void
         'GET /souscriptions/{id}'            => 'pages/souscription-detail.php',
         'GET /baremes-cotation'              => 'pages/baremes-cotation.php',
         'GET /ajustement-annuel'             => 'pages/ajustement-annuel.php',
+        'GET /nomenclature-actes'            => 'pages/nomenclature-actes.php',
 
         // ── Public legal pages of the mobile apps (no login; Google Play / App Store URLs) ──
         'GET /assurplus/confidentialite'     => 'pages/public/privacy.php',
@@ -160,6 +161,14 @@ function route(string $uri, string $method): void
         'POST /api/tiers-payant/facture-submit' => 'api/tiers-payant/facture-submit.php',
         'GET /api/tiers-payant/facture-doc/{id}' => 'api/tiers-payant/facture-document.php',
         'GET /api/tiers-payant/factures'        => 'api/tiers-payant/factures.php',
+        'GET /api/tiers-payant/actes'           => 'api/tiers-payant/actes.php',
+        // ── API – Catalogues (back-office): nomenclature des actes, médicaments ──
+        'GET /api/actes'                     => 'api/actes/index.php',
+        'POST /api/actes'                    => 'api/actes/index.php',
+        'POST /api/actes/import'             => 'api/actes/import.php',
+        'GET /api/actes/export'              => 'api/actes/export.php',
+        'POST /api/actes/{id}'               => 'api/actes/index.php',
+        'DELETE /api/actes/{id}'             => 'api/actes/index.php',
 
         // ── API – Statistiques ──
         'GET /api/statistiques'              => 'api/statistiques.php',

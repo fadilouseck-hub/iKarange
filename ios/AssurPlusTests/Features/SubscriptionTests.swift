@@ -463,7 +463,8 @@ struct SubscriptionTests {
         await model.next()
         model.acceptedDeclaration = true
         await model.next()
-        #expect(model.step == .submitted) // not straight to payment
+        // Not approved at once: still under review (the fixture's payBeforeReview offers the payment, held).
+        #expect(model.step == .payment && model.application?.policy == nil)
         #expect(try await env.api.application()?.status.code == "submitted")
     }
 
@@ -576,19 +577,134 @@ struct SubscriptionTests {
         #expect(try await env.api.application()?.status.code == "active")
     }
 
-    @Test func reviewDecisionStaysSubmitted() async throws {
-        let env = try await newApplicant()
+    @Test func reviewDecisionStaysSubmittedWithoutPayBeforeReview() async throws {
+        let env = try await newApplicant(settings: { $0["payBeforeReview"] = false })
         let model = try await fillApplication(env, principalYes: ["autres": ["maladie_non_listee"]]) // "à évaluer"
         await model.next()
         #expect(model.estimate?.decision == .review)
         await model.next()
         model.acceptedDeclaration = true
         await model.next()
-        #expect(model.step == .submitted)
-        #expect(try await env.api.application()?.status.code == "submitted")
-        #expect(try await env.api.application()?.policy == nil)
+        #expect(model.step == .submitted) // "Demande envoyée", as before
+        let application = try #require(try await env.api.application())
+        #expect(application.status.code == "submitted" && application.policy == nil)
+        #expect(application.payment?.canPayNow == false)
         let reopened = await loadedModel(env)
         #expect(reopened.step == .submitted)
+    }
+
+    // MARK: Payment before the insurer's decision (payBeforeReview)
+
+    /// A review file submitted with the fixture's `payBeforeReview`, paid at once (held).
+    private func heldPayment(_ server: MockServer) async throws -> (env: AppEnvironment, model: SubscriptionViewModel, held: Int) {
+        let env = makeMockEnvironment(transport: server)
+        env.session.didAuthenticate(try await env.api.register(RegisterRequest(
+            firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+            email: "ndeye.fall@example.com", phone: "+221781112233", address: "Mermoz", city: "Dakar", password: "motdepasse",
+            cguVersion: "CGU-2026-01")))
+        let model = try await fillApplication(env, principalYes: ["autres": ["maladie_non_listee"]]) // review
+        await model.next()
+        let total = try #require(model.estimate?.totalPremium)
+        await model.next()
+        model.acceptedDeclaration = true
+        await model.next()
+        // Straight to the payment, before the decision: provisional contract, no policy yet.
+        #expect(model.step == .payment)
+        #expect(model.application?.state == .submitted && model.application?.policy == nil)
+        let offer = try #require(model.application?.payment)
+        #expect(offer.canPayNow && offer.amountDue == total && offer.held == nil)
+        let payment = try #require(model.payment)
+        #expect(payment.policyId == offer.policyId && payment.amount == total)
+        payment.pollInterval = .milliseconds(5)
+        await payment.loadMethods()
+        payment.selectedMethod = "wave"
+        await payment.pay()
+        #expect(payment.succeeded)
+        await model.paymentSucceeded()
+        return (env, model, total)
+    }
+
+    @Test func reviewSubmissionPaysAtOnceAndTheHeldPaymentActivatesOnApproval() async throws {
+        let server = MockServer(latency: .zero)
+        let (env, model, total) = try await heldPayment(server)
+        // Held: confirmation, still under review, nothing more to pay.
+        #expect(model.step == .submitted && model.heldPaymentConfirmed)
+        #expect(model.heldPaymentMessage.text.contains("reçu et mis en attente"))
+        let application = try #require(model.application)
+        #expect(application.state == .submitted)
+        #expect(application.payment?.held?.amount == total && application.payment?.canPayNow == false)
+        #expect(try await env.api.payments().first?.purposeLabel == "Souscription — paiement mis en attente")
+        // A second payment while one is held: the server refuses (409) with its message.
+        let policyId = try #require(application.payment?.policyId)
+        await #expect(throws: APIError.server(status: 409, code: "already_paid", message: "Ce contrat est déjà payé.", fields: [:])) {
+            _ = try await env.api.createPayment(PaymentCreateRequest(policyId: policyId, method: "wave", phone: "+221781112233", purpose: "subscription", returnURL: "assurplus://payment"))
+        }
+        // Reopened: the status screen, not the payment.
+        #expect(await loadedModel(env).step == .submitted)
+
+        // The insurer approves at the same total: active at once, no balance, no refund.
+        try await server.staffApprove(applicationNumber: application.number)
+        let active = try #require(try await env.api.application())
+        #expect(active.status.code == "active")
+        #expect(active.payment?.topUpDue == 0 && active.payment?.refund == nil)
+        #expect(try await env.api.card().beneficiaries.count == 2)
+    }
+
+    @Test func higherApprovalAsksForTheBalance() async throws {
+        let server = MockServer(latency: .zero)
+        let (env, model, total) = try await heldPayment(server)
+        let number = try #require(model.application?.number)
+        try await server.staffApprove(applicationNumber: number, total: total + 30_000)
+        let approved = try #require(try await env.api.application())
+        #expect(approved.status.code == "approved")
+        #expect(approved.payment?.topUpDue == 30_000 && approved.payment?.canPayNow == true && approved.payment?.held?.amount == total)
+        #expect(approved.policy?.amountDue == 30_000)
+        #expect(approved.message?.text.contains("complément") == true)
+
+        let flow = await loadedModel(env)
+        #expect(flow.step == .payment)
+        let payment = try #require(flow.payment)
+        #expect(payment.amount == 30_000)
+        payment.pollInterval = .milliseconds(5)
+        await payment.loadMethods()
+        payment.selectedMethod = "wave"
+        await payment.pay()
+        #expect(payment.succeeded)
+        await flow.paymentSucceeded()
+        #expect(flow.step == .paid)
+        #expect(try await env.api.application()?.status.code == "active")
+    }
+
+    @Test func refusalAfterAHeldPaymentOwesARefund() async throws {
+        let server = MockServer(latency: .zero)
+        let (env, model, total) = try await heldPayment(server)
+        let number = try #require(model.application?.number)
+        try await server.staffReject(applicationNumber: number, reason: "Dossier non accepté.")
+        let rejected = try #require(try await env.api.application())
+        #expect(rejected.status.code == "rejected")
+        #expect(rejected.payment?.refund?.amount == total && rejected.payment?.refund?.isDone == false)
+        #expect(await loadedModel(env).step == .closed)
+        try await server.staffMarkRefunded(applicationNumber: number)
+        let refunded = try #require(try await env.api.application()?.payment?.refund)
+        #expect(refunded.isDone && refunded.refundedAt != nil)
+    }
+
+    @Test func cancellingAfterAHeldPaymentOwesARefund() async throws {
+        let (env, model, total) = try await heldPayment(MockServer(latency: .zero))
+        await model.cancelApplication()
+        // Still visible (cancelled) while the refund is owed.
+        let cancelled = try #require(try await env.api.application())
+        #expect(cancelled.status.code == "cancelled" && cancelled.payment?.refund?.amount == total)
+        #expect(await loadedModel(env).step == .closed)
+    }
+
+    @Test func applicationWithoutPaymentFromAnOlderServer() throws {
+        let json = #"{"id":"app_1","number":"DEM-1","status":{"code":"submitted","label":"En cours d'étude"}}"#
+        let decoded = try JSONCoding.decoder().decode(Application.self, from: Data(json.utf8))
+        #expect(decoded.payment == nil && decoded.isUnderReview)
+        let withPayment = #"{"id":"app_1","number":"DEM-1","status":{"code":"rejected","label":"Refusée"},"payment":{"canPayNow":false,"policyId":null,"amountDue":0,"held":null,"topUpDue":0,"refund":{"amount":64515,"status":{"code":"due","label":"Remboursement à venir"},"refundedAt":null}}}"#
+        let refund = try JSONCoding.decoder().decode(Application.self, from: Data(withPayment.utf8)).payment?.refund
+        #expect(refund?.amount == 64_515 && refund?.isDone == false)
     }
 
     @Test func legacyQuoteAndPolicyEndpointsAskForAnUpdate() async throws {

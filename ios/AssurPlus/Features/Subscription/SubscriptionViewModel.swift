@@ -76,6 +76,8 @@ final class SubscriptionViewModel {
     // Declaration, submission, payment
     var acceptedDeclaration = false
     private(set) var justSubmitted = false
+    /// A payment made before the insurer's decision just succeeded: it is held until the decision.
+    private(set) var heldPaymentConfirmed = false
     private(set) var payment: PaymentViewModel?
     private(set) var isDownloadingInvoice = false
     var invoicePreviewURL: URL?
@@ -121,7 +123,8 @@ final class SubscriptionViewModel {
     /// Routes to the screen matching the server state and refills the form from a saved draft.
     private func restore(from saved: Application?) {
         application = saved
-        guard let saved, saved.state != .cancelled else {
+        // A cancelled application stays visible while the refund of a payment made before the decision is owed.
+        guard let saved, saved.state != .cancelled || saved.payment?.refund != nil else {
             startNewApplication()
             return
         }
@@ -131,7 +134,13 @@ final class SubscriptionViewModel {
             fill(from: saved)
             step = resumeStep()
         case .submitted:
-            step = .submitted
+            // The insurer's setting `payBeforeReview`: the applicant can pay at once (held until the decision).
+            if canPayBeforeDecision {
+                preparePayment()
+                step = .payment
+            } else {
+                step = .submitted
+            }
         case .approved:
             preparePayment()
             step = saved.policy == nil ? .submitted : .payment
@@ -623,10 +632,14 @@ final class SubscriptionViewModel {
             let submitted = try await api.submitApplication(declarationVersion: version)
             application = submitted
             justSubmitted = true
-            // Accepted at once (no medical review needed): straight to payment.
+            // Accepted at once (no medical review needed): straight to payment. Under review with the insurer's
+            // `payBeforeReview`: straight to payment too, the payment is held until the decision.
             if submitted.state == .approved, submitted.policy != nil {
                 preparePayment()
                 step = .payment
+            } else if canPayBeforeDecision {
+                preparePayment()
+                step = payment == nil ? .submitted : .payment
             } else {
                 step = .submitted
             }
@@ -651,13 +664,64 @@ final class SubscriptionViewModel {
 
     // MARK: Payment and activation
 
-    private func preparePayment() {
-        guard let policy = application?.policy, payment?.policyId != policy.id else { return }
-        payment = PaymentViewModel(env: env, policyId: policy.id, amount: policy.amountDue, purpose: "subscription")
+    /// Under review and the server lets the applicant pay now (held until the decision).
+    var canPayBeforeDecision: Bool {
+        guard let application, application.isUnderReview, let payment = application.payment else { return false }
+        return payment.canPayNow && payment.policyId != nil && payment.amountDue > 0
     }
 
-    /// The server activated the contract: refresh the account (member number, permissions, card).
+    /// What `POST /payments` charges now: the premium (or balance) once approved, else the payment before the decision.
+    private var payable: (policyId: String, amount: Int)? {
+        guard let application else { return nil }
+        if application.state == .approved, let policy = application.policy {
+            if let payment = application.payment, payment.canPayNow, payment.amountDue > 0 { return (payment.policyId ?? policy.id, payment.amountDue) }
+            return (policy.id, policy.amountDue)
+        }
+        if canPayBeforeDecision, let payment = application.payment, let id = payment.policyId { return (id, payment.amountDue) }
+        return nil
+    }
+
+    private func preparePayment() {
+        guard let payable else { return }
+        guard payment?.policyId != payable.policyId || payment?.amount != payable.amount else { return }
+        payment = PaymentViewModel(env: env, policyId: payable.policyId, amount: payable.amount, purpose: "subscription")
+    }
+
+    /// "Payer maintenant" on the status screen (before the decision, or a balance after approval).
+    func payNow() {
+        preparePayment()
+        if payment != nil { step = .payment }
+    }
+
+    /// Before the decision the payment is optional: back to the status screen.
+    func payLater() {
+        step = .submitted
+    }
+
+    /// Message shown once a payment made before the decision succeeded (the server's when it sends one).
+    var heldPaymentMessage: Message {
+        if let message = application?.message, application?.payment?.held != nil { return message }
+        return Message(level: .success, text: String(localized: "Paiement reçu et mis en attente. Votre dossier est en cours d'étude : votre contrat sera activé dès la validation par l'assureur.", bundle: .appLanguage))
+    }
+
+    /// The payment succeeded: held until the decision (file under review), a balance still due, or the contract is
+    /// active (refresh the account: member number, permissions, card).
     func paymentSucceeded() async {
+        if let refreshed = try? await api.application() {
+            application = refreshed
+            if refreshed.isUnderReview {
+                heldPaymentConfirmed = true
+                payment = nil
+                step = .submitted
+                return
+            }
+            if refreshed.state == .approved, (refreshed.payment?.topUpDue ?? 0) > 0 {
+                payment = nil
+                preparePayment()
+                step = .payment
+                return
+            }
+        }
         step = .paid
         await env.session.refreshUser()
     }

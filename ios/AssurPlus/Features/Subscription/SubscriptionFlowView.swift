@@ -853,6 +853,60 @@ private struct DeclarationStep: View {
 
 // MARK: - Status screens
 
+/// Payment of the application as the server reports it (`Application.payment`): pay now before the decision, payment
+/// held, balance after a higher approval, refund owed or made. Shared by the home card and the status screen.
+struct ApplicationPaymentStatus: View {
+    let application: Application
+    let onPay: () -> Void
+
+    var body: some View {
+        if let payment = application.payment, hasContent(payment) {
+            VStack(alignment: .leading, spacing: DS.Spacing.s) {
+                if let held = payment.held {
+                    Label {
+                        Text("Paiement reçu (\(Money.format(held.amount))), en attente de validation")
+                    } icon: {
+                        Image(systemName: "clock.badge.checkmark").foregroundStyle(DS.Palette.accent)
+                    }
+                    .font(.callout)
+                    .accessibilityIdentifier("application.payment.held")
+                }
+                if payment.topUpDue > 0 {
+                    Text("Complément à payer : \(Money.format(payment.topUpDue))")
+                        .font(.callout.weight(.semibold))
+                        .accessibilityIdentifier("application.payment.topUp")
+                    Button("Payer le complément", action: onPay)
+                        .buttonStyle(.primary)
+                        .accessibilityIdentifier("application.payment.payTopUp")
+                } else if application.isUnderReview, payment.held == nil, payment.canPayNow, payment.amountDue > 0 {
+                    Button("Payer maintenant (\(Money.format(payment.amountDue)))", action: onPay)
+                        .buttonStyle(.primary)
+                        .accessibilityIdentifier("application.payment.payNow")
+                }
+                if let refund = payment.refund {
+                    Group {
+                        if refund.isDone, let date = refund.refundedAt {
+                            Text("Remboursé le \(DateText.day(date)) : \(Money.format(refund.amount))")
+                        } else if refund.isDone {
+                            Text("Remboursé : \(Money.format(refund.amount))")
+                        } else {
+                            Text("Remboursement à venir : \(Money.format(refund.amount))")
+                        }
+                    }
+                    .font(.callout)
+                    .accessibilityIdentifier("application.payment.refund")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func hasContent(_ payment: ApplicationPayment) -> Bool {
+        payment.held != nil || payment.topUpDue > 0 || payment.refund != nil
+            || (application.isUnderReview && payment.canPayNow && payment.amountDue > 0)
+    }
+}
+
 private struct SubmittedStep: View {
     let model: SubscriptionViewModel
     let onDone: () -> Void
@@ -860,10 +914,14 @@ private struct SubmittedStep: View {
 
     var body: some View {
         VStack(spacing: DS.Spacing.l) {
-            Image(systemName: model.justSubmitted ? "paperplane.circle.fill" : "hourglass.circle.fill")
-                .font(.system(size: 64)).foregroundStyle(DS.Palette.accent)
+            Image(systemName: model.heldPaymentConfirmed ? "checkmark.circle.fill" : model.justSubmitted ? "paperplane.circle.fill" : "hourglass.circle.fill")
+                .font(.system(size: 64)).foregroundStyle(model.heldPaymentConfirmed ? DS.Palette.success : DS.Palette.accent)
                 .accessibilityHidden(true)
-            Text(model.justSubmitted ? "Demande envoyée" : "En cours d'étude").font(DS.Typography.title)
+            Text(model.heldPaymentConfirmed ? "Paiement reçu" : model.justSubmitted ? "Demande envoyée" : "En cours d'étude").font(DS.Typography.title)
+                .accessibilityIdentifier("subscription.submitted.title")
+            if model.heldPaymentConfirmed {
+                MessageBanner(message: model.heldPaymentMessage).accessibilityIdentifier("subscription.heldPayment")
+            }
             if let application = model.application {
                 VStack(alignment: .leading, spacing: DS.Spacing.s) {
                     InfoRow(label: String(localized: "N° de demande", bundle: .appLanguage), value: application.number, emphasized: true)
@@ -873,6 +931,7 @@ private struct SubmittedStep: View {
                         Spacer()
                         StatusBadge(application.status)
                     }
+                    ApplicationPaymentStatus(application: application) { model.payNow() }
                 }
                 .card()
             }
@@ -901,8 +960,18 @@ private struct ApplicationPaymentStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
-            Text("Demande acceptée").font(DS.Typography.title)
-            if let message = model.application?.message { MessageBanner(message: message) }
+            if model.application?.isUnderReview == true {
+                // Paid before the insurer's decision (setting `payBeforeReview`): held until the decision.
+                Text("Payer ma cotisation").font(DS.Typography.title)
+                MessageBanner(message: Message(level: .info, text: String(localized: "Votre dossier est en cours d'étude. Vous pouvez payer dès maintenant : le paiement est mis en attente jusqu'à la décision de l'assureur, et remboursé si votre demande n'est pas acceptée.", bundle: .appLanguage)))
+                    .accessibilityIdentifier("subscription.payBeforeReview")
+                if let number = model.application?.number {
+                    InfoRow(label: String(localized: "N° de demande", bundle: .appLanguage), value: number).card()
+                }
+            } else {
+                Text("Demande acceptée").font(DS.Typography.title)
+                if let message = model.application?.message { MessageBanner(message: message) }
+            }
             if let policy = model.application?.policy {
                 VStack(alignment: .leading, spacing: DS.Spacing.s) {
                     InfoRow(label: String(localized: "N° de contrat", bundle: .appLanguage), value: policy.number, emphasized: true)
@@ -918,6 +987,11 @@ private struct ApplicationPaymentStep: View {
             if let estimate = model.estimate { EstimateDetails(estimate: estimate) }
             if let payment = model.payment {
                 PaymentStepView(model: payment) { Task { await model.paymentSucceeded() } }
+            }
+            if model.application?.isUnderReview == true, model.payment?.phase == .choosing {
+                Button("Payer plus tard") { model.payLater() }
+                    .buttonStyle(.secondary)
+                    .accessibilityIdentifier("subscription.payLater")
             }
         }
     }
@@ -981,6 +1055,7 @@ private struct ClosedStep: View {
                 Text("Demande \(application.number)").font(.headline)
                 StatusBadge(application.status).accessibilityIdentifier("subscription.closed.status")
                 if let message = application.message { MessageBanner(message: message) }
+                ApplicationPaymentStatus(application: application) {}.card()
                 if application.state == .cancelled {
                     Button("Nouvelle demande") { model.startNewApplication() }
                         .buttonStyle(.primary)

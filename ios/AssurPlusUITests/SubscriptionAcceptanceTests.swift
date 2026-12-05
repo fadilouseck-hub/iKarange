@@ -10,6 +10,55 @@ final class SubscriptionAcceptanceTests: XCTestCase {
 
     func testApplySubmitApprovedPayAndGetCards() {
         app = XCUIApplication.mock()
+        let next = applyUntilDeclaration(review: false)
+
+        // 7. Declaration, then submission: no medical review needed → the (mock) insurer accepts at once,
+        //    straight to the payment of the premium.
+        toggleOn(app.switches["subscription.acceptDeclaration"].waitToExist())
+        next.tap()
+        app.buttons["payment.method.wave"].waitToExist(15)
+        XCTAssertFalse(app.descendants(matching: .any)["subscription.payBeforeReview"].firstMatch.exists)
+        screenshot(app, "subscription-payment")
+        app.buttons["payment.method.wave"].tap()
+        app.buttons["payment.pay"].tap()
+        app.buttons["payment.continue"].waitToExist(20).tap()
+
+        // 9. Contract active: member number, then a card for each beneficiary.
+        let memberNumber = app.descendants(matching: .any)["subscription.memberNumber"].firstMatch.waitToExist(15)
+        XCTAssertTrue(memberNumber.label.contains("ASP-"), memberNumber.label)
+        XCTAssertTrue(app.descendants(matching: .any)["subscription.policyNumber"].firstMatch.exists)
+        screenshot(app, "subscription-confirmation")
+        app.buttons["subscription.showCard"].tap()
+        app.images["card.qr"].waitToExist(15)
+        let beneficiaries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.beneficiary.'"))
+        XCTAssertEqual(beneficiaries.count, 2)
+        screenshot(app, "subscription-cards")
+    }
+
+    /// Payment before the insurer's decision (fixture `payBeforeReview`): a file the insurer must study goes
+    /// straight to the payment, which is held; the status shows the held amount until the decision.
+    func testReviewSubmissionPaysNowAndTheAmountIsHeld() {
+        app = XCUIApplication.mock()
+        let next = applyUntilDeclaration(review: true)
+        toggleOn(app.switches["subscription.acceptDeclaration"].waitToExist())
+        next.tap()
+        app.descendants(matching: .any)["subscription.payBeforeReview"].firstMatch.waitToExist(15)
+        XCTAssertTrue(app.buttons["subscription.payLater"].exists)
+        screenshot(app, "subscription-pay-before-review")
+        app.buttons["payment.method.wave"].waitToExist().tap()
+        app.buttons["payment.pay"].tap()
+        app.buttons["payment.continue"].waitToExist(20).tap()
+
+        // Held: confirmation, still "En cours d'étude", the held amount, no "Payer maintenant".
+        app.descendants(matching: .any)["subscription.heldPayment"].firstMatch.waitToExist(15)
+        XCTAssertTrue(app.descendants(matching: .any)["application.payment.held"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["application.payment.payNow"].exists)
+        screenshot(app, "subscription-payment-held")
+    }
+
+    /// Account → formula → a child → questionnaire → documents → estimate; `review` adds an answer the insurer
+    /// must study. Returns the "Continuer" button, on the declaration step.
+    private func applyUntilDeclaration(review: Bool) -> XCUIElement {
 
         // 1. Welcome → new application, account step (no SMS).
         app.buttons["welcome.subscribe"].waitToExist().tap()
@@ -54,6 +103,13 @@ final class SubscriptionAcceptanceTests: XCTestCase {
         answerNo(prefix: "question.m1.")
         app.segmentedControls["question.m1.coeur"].buttons[L("Oui", "Yes")].tap()
         app.buttons["question.m1.coeur.item.hypertension"].waitToExist().tap()
+        if review {
+            let autres = app.segmentedControls["question.m1.autres"]
+            var scrolls = 0
+            while !autres.isHittable && scrolls < 8 { app.swipeUp(); scrolls += 1 }
+            autres.buttons[L("Oui", "Yes")].tap()
+            app.buttons["question.m1.autres.item.maladie_non_listee"].waitToExist().tap()
+        }
         // Vaccination booklet: an attachment on the questionnaire page (same upload as the documents step).
         var swipes = 0
         while !app.buttons["question.m1.vaccins.attach"].isHittable && swipes < 8 { app.swipeUp(); swipes += 1 }
@@ -90,27 +146,7 @@ final class SubscriptionAcceptanceTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["subscription.estimate.member.m2"].firstMatch.exists)
         screenshot(app, "subscription-estimate")
         next.tap()
-
-        // 7. Declaration, then submission: no medical review needed → the (mock) insurer accepts at once,
-        //    straight to the payment of the premium.
-        toggleOn(app.switches["subscription.acceptDeclaration"].waitToExist())
-        next.tap()
-        app.buttons["payment.method.wave"].waitToExist(15)
-        screenshot(app, "subscription-payment")
-        app.buttons["payment.method.wave"].tap()
-        app.buttons["payment.pay"].tap()
-        app.buttons["payment.continue"].waitToExist(20).tap()
-
-        // 9. Contract active: member number, then a card for each beneficiary.
-        let memberNumber = app.descendants(matching: .any)["subscription.memberNumber"].firstMatch.waitToExist(15)
-        XCTAssertTrue(memberNumber.label.contains("ASP-"), memberNumber.label)
-        XCTAssertTrue(app.descendants(matching: .any)["subscription.policyNumber"].firstMatch.exists)
-        screenshot(app, "subscription-confirmation")
-        app.buttons["subscription.showCard"].tap()
-        app.images["card.qr"].waitToExist(15)
-        let beneficiaries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.beneficiary.'"))
-        XCTAssertEqual(beneficiaries.count, 2)
-        screenshot(app, "subscription-cards")
+        return next
     }
 
     // MARK: Helpers

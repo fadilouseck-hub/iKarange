@@ -315,6 +315,34 @@ struct ApplicationPolicy: Codable, Equatable, Sendable {
     let paymentLinkSentTo: String?
 }
 
+/// Payment state of an application (`ApplicationPayment`; absent on an older server). With the insurer's setting
+/// `payBeforeReview`, a file under review can be paid at once: the payment is held until the decision.
+struct ApplicationPayment: Codable, Equatable, Sendable {
+    struct Held: Codable, Equatable, Sendable {
+        let amount: Int
+        let paidAt: Date?
+    }
+
+    struct Refund: Codable, Equatable, Sendable {
+        let amount: Int
+        /// `due` (to be refunded by the insurer) or `refunded`.
+        let status: ServerStatus
+        let refundedAt: Date?
+
+        var isDone: Bool { status.code == "refunded" }
+    }
+
+    let canPayNow: Bool
+    /// `policyId` for `POST /payments` (a provisional contract before the decision).
+    let policyId: String?
+    /// Charged by `POST /payments` now (0 when nothing can be paid).
+    let amountDue: Int
+    let held: Held?
+    /// Still to pay after an approval above the held payment.
+    let topUpDue: Int
+    let refund: Refund?
+}
+
 struct Application: Codable, Equatable, Sendable, Identifiable {
     enum Status: Equatable, Sendable {
         case draft, submitted, infoRequested, approved, active, rejected, cancelled
@@ -354,19 +382,23 @@ struct Application: Codable, Equatable, Sendable, Identifiable {
     let submittedAt: Date?
     let decidedAt: Date?
     let policy: ApplicationPolicy?
+    let payment: ApplicationPayment?
 
     var state: Status { Status(code: status.code) }
 
+    /// Under review (submitted / information requested): the insurer has not decided yet.
+    var isUnderReview: Bool { state == .submitted || state == .infoRequested }
+
     enum CodingKeys: String, CodingKey {
         case id, number, status, productId, productName, coverageRate, territoriality, members, general, documents
-        case requiredDocuments, missing, estimate, canEdit, canSubmit, message, submittedAt, decidedAt, policy
+        case requiredDocuments, missing, estimate, canEdit, canSubmit, message, submittedAt, decidedAt, policy, payment
     }
 
     init(
         id: String, number: String, status: ServerStatus, productId: String?, productName: String?, coverageRate: Int?,
         territoriality: String?, members: [ApplicationMember], general: [QuestionnaireAnswer], documents: [ApplicationDocument],
         requiredDocuments: [RequiredDocument], missing: [String], estimate: Estimate?, canEdit: Bool, canSubmit: Bool,
-        message: Message?, submittedAt: Date?, decidedAt: Date?, policy: ApplicationPolicy?
+        message: Message?, submittedAt: Date?, decidedAt: Date?, policy: ApplicationPolicy?, payment: ApplicationPayment? = nil
     ) {
         self.id = id
         self.number = number
@@ -387,6 +419,7 @@ struct Application: Codable, Equatable, Sendable, Identifiable {
         self.submittedAt = submittedAt
         self.decidedAt = decidedAt
         self.policy = policy
+        self.payment = payment
     }
 
     init(from decoder: Decoder) throws {
@@ -410,6 +443,8 @@ struct Application: Codable, Equatable, Sendable, Identifiable {
         submittedAt = try c.decodeIfPresent(Date.self, forKey: .submittedAt)
         decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
         policy = try c.decodeIfPresent(ApplicationPolicy.self, forKey: .policy)
+        // Additive: an older server does not send it, and a malformed one must not hide the application.
+        payment = (try? c.decodeIfPresent(ApplicationPayment.self, forKey: .payment)) ?? nil
     }
 }
 

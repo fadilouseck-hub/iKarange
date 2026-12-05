@@ -1182,6 +1182,16 @@
         }
       }
     },
+    "Complément à payer : %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balance to pay: %@"
+          }
+        }
+      }
+    },
     "Compléter": {
       "localizations": {
         "en": {
@@ -3407,6 +3417,36 @@
         }
       }
     },
+    "Paiement reçu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payment received"
+          }
+        }
+      }
+    },
+    "Paiement reçu (%@), en attente de validation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payment received (%@), awaiting approval"
+          }
+        }
+      }
+    },
+    "Paiement reçu et mis en attente. Votre dossier est en cours d'étude : votre contrat sera activé dès la validation par l'assureur.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payment received and held. Your application is being reviewed: your contract will be activated as soon as the insurer approves it."
+          }
+        }
+      }
+    },
     "Paiement sécurisé. Le statut est confirmé par l'opérateur avant activation.": {
       "localizations": {
         "en": {
@@ -3487,12 +3527,52 @@
         }
       }
     },
+    "Payer le complément": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pay the balance"
+          }
+        }
+      }
+    },
+    "Payer ma cotisation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pay my premium"
+          }
+        }
+      }
+    },
     "Payer ma prime": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Pay my premium"
+          }
+        }
+      }
+    },
+    "Payer maintenant (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pay now (%@)"
+          }
+        }
+      }
+    },
+    "Payer plus tard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pay later"
           }
         }
       }
@@ -4075,12 +4155,48 @@
         }
       }
     },
+    "Remboursement à venir : %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refund pending: %@"
+          }
+        }
+      }
+    },
     "Remboursé": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Reimbursed"
+          }
+        }
+      }
+    },
+    "Remboursé : %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refunded: %@"
+          }
+        }
+      }
+    },
+    "Remboursé le %@ : %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refunded on %1$@: %2$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Remboursé le %1$@ : %2$@"
           }
         }
       }
@@ -5247,6 +5363,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Your request will be handled as the regulations require. Data linked to an active policy may be kept for the legal retention period."
+          }
+        }
+      }
+    },
+    "Votre dossier est en cours d'étude. Vous pouvez payer dès maintenant : le paiement est mis en attente jusqu'à la décision de l'assureur, et remboursé si votre demande n'est pas acceptée.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your application is being reviewed. You can pay now: the payment is held until the insurer's decision, and refunded if your application is not accepted."
           }
         }
       }

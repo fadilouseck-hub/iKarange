@@ -80,6 +80,8 @@ struct MockSubscriptionFixture: Decodable {
         let memberNumberPrefix: String
         let maxSurchargedFamilies: Int?
         let autoApprove: Bool?
+        /// A file under review can be paid at once; the payment is held until the decision.
+        let payBeforeReview: Bool?
         /// Staff settings (Barèmes de cotation › Paramètres), as on the server.
         let maxSpouses: Int?
         let adultAge: Int?

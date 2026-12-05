@@ -52,6 +52,19 @@ actor MockServer: HTTPTransport {
         var finalEstimate: Estimate?
         /// Set at submission: the next read takes the (mock) staff decision.
         var awaitingDecision = false
+        /// Provisional contract opened at a review submission (`payBeforeReview`), at the estimated total.
+        var provisionalPolicyId: String?
+        var provisionalNumber: String?
+        var provisionalAmount = 0
+        /// Sum of the succeeded payments (held before the decision, then the balance).
+        var paid = 0
+        var firstPaidAt: Date?
+        /// Accepted premium once approved (the contract's total).
+        var policyTotal: Int?
+        var refundAmount = 0
+        var refundedAt: Date?
+
+        var isUnderReview: Bool { status == "submitted" || status == "info_requested" }
     }
 
     /// Applicant permissions before activation (DESIGN §5.1).
@@ -640,12 +653,49 @@ actor MockServer: HTTPTransport {
             territoriality: record.territoriality, members: record.members, general: record.general, documents: record.documents,
             requiredDocuments: underwriting.requiredDocuments(members: record.members, documents: record.documents),
             missing: canEdit ? missing : [], estimate: estimate, canEdit: canEdit, canSubmit: canEdit && missing.isEmpty,
-            message: record.message, submittedAt: record.submittedAt, decidedAt: record.decidedAt, policy: record.policy)
+            message: record.message ?? defaultMessage(record), submittedAt: record.submittedAt, decidedAt: record.decidedAt,
+            policy: record.policy, payment: paymentState(record))
+    }
+
+    /// `Application.payment`, as the server's paymentState().
+    private func paymentState(_ record: ApplicationRecord) -> ApplicationPayment {
+        var canPay = false, policyId: String?, due = 0, topUp = 0
+        if record.isUnderReview, let id = record.provisionalPolicyId {
+            policyId = id
+            if underwriting.payBeforeReview, record.paid == 0 {
+                canPay = true
+                due = record.provisionalAmount
+            }
+        } else if record.status == "approved", let policy = record.policy {
+            policyId = policy.id
+            due = policy.amountDue
+            canPay = due > 0
+            if record.paid > 0 { topUp = due }
+        }
+        let held = record.paid > 0 && (record.isUnderReview || record.status == "approved")
+            ? ApplicationPayment.Held(amount: record.paid, paidAt: record.firstPaidAt) : nil
+        let refund = record.refundAmount > 0 ? ApplicationPayment.Refund(
+            amount: record.refundAmount,
+            status: record.refundedAt != nil ? ServerStatus(code: "refunded", label: "Remboursé") : ServerStatus(code: "due", label: "Remboursement à venir"),
+            refundedAt: record.refundedAt) : nil
+        return ApplicationPayment(canPayNow: canPay, policyId: policyId, amountDue: canPay ? due : 0, held: held, topUpDue: topUp, refund: refund)
+    }
+
+    /// Default status text when staff wrote none (server publicMessage()).
+    private func defaultMessage(_ record: ApplicationRecord) -> Message? {
+        if record.isUnderReview, record.paid > 0 {
+            return Message(level: .info, text: "Paiement de \(Money.format(record.paid)) reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.")
+        }
+        if record.status == "approved", record.paid > 0, let policy = record.policy {
+            return Message(level: .success, text: "Votre demande est acceptée. Réglez le complément de \(Money.format(policy.amountDue)) pour activer votre contrat.")
+        }
+        return nil
     }
 
     /// Latest non-cancelled application; takes the mock staff decision after a submission.
     private func readApplication(_ userId: String) throws -> Application? {
-        guard var record = applications[userId], record.status != "cancelled" else { return nil }
+        // A cancelled application stays visible while the refund of a payment made before the decision is owed.
+        guard var record = applications[userId], record.status != "cancelled" || record.refundAmount > 0 else { return nil }
         if record.status == "submitted", record.awaitingDecision {
             record.awaitingDecision = false
             try approveIfNoReview(userId, &record)
@@ -661,20 +711,72 @@ actor MockServer: HTTPTransport {
         guard let formula = underwriting.formula(record.productId) else { return false }
         let estimate = underwriting.estimate(members: record.members, formula: formula, final: true)
         guard estimate.decision != .review, estimate.decision != .ineligible else { return false }
+        try approve(userId, &record, estimate: estimate, total: estimate.totalPremium)
+        return true
+    }
+
+    /// Approval at `total`: the provisional contract (if any) becomes the contract. A payment held before the decision
+    /// counts: equal → active at once, lower → balance due (`topUpDue`), higher → active and refund owed.
+    private func approve(_ userId: String, _ record: inout ApplicationRecord, estimate: Estimate, total: Int) throws {
         record.status = "approved"
         record.decidedAt = .now
         record.finalEstimate = estimate
-        record.message = Message(level: .success, text: "Votre demande est acceptée. Réglez votre première prime pour activer votre contrat.")
+        record.policyTotal = total
+        let due = max(0, total - record.paid)
+        record.message = record.paid > 0 ? nil
+            : Message(level: .success, text: "Votre demande est acceptée. Réglez votre première prime pour activer votre contrat.")
         let email = try account(userId).me.email ?? ""
         record.policy = ApplicationPolicy(
-            id: nextId("pol"), number: "ASP-2026-\(String(format: "%06d", counter))", amountDue: estimate.totalPremium,
+            id: record.provisionalPolicyId ?? nextId("pol"), number: record.provisionalNumber ?? "ASP-2026-\(String(format: "%06d", counter))", amountDue: due,
             status: ServerStatus(code: "pending_payment", label: "En attente de paiement"),
             paymentLinkSentTo: email.isEmpty ? nil : String(email.prefix(1)) + "***@" + (email.split(separator: "@").last.map(String.init) ?? ""))
         let number = record.number
         try mutateHousehold(userId) {
             $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande acceptée", body: "Votre demande \(number) est acceptée. Payez votre prime pour activer le contrat.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
         }
-        return true
+        if record.paid > 0, due == 0, let policyId = record.policy?.id {
+            if record.paid > total { record.refundAmount = record.paid - total }
+            applications[userId] = record
+            activateApplication(userId, policyId: policyId)
+            record = applications[userId] ?? record
+        }
+    }
+
+    // MARK: Mock staff (tests): the insurer's decision on a file under review
+
+    private func userId(ofApplication number: String) throws -> String {
+        guard let userId = applications.first(where: { $0.value.number == number })?.key else { throw notFound }
+        return userId
+    }
+
+    /// Approves a file under review, at `total` (default: the final estimate).
+    func staffApprove(applicationNumber: String, total: Int? = nil) throws {
+        let userId = try userId(ofApplication: applicationNumber)
+        guard var record = applications[userId], record.status == "submitted", let formula = underwriting.formula(record.productId) else { throw notEditable }
+        let estimate = underwriting.estimate(members: record.members, formula: formula, final: true)
+        record.awaitingDecision = false
+        try approve(userId, &record, estimate: estimate, total: total ?? estimate.totalPremium)
+        applications[userId] = record
+    }
+
+    /// Refuses a file under review; a payment held before the decision is owed back in full.
+    func staffReject(applicationNumber: String, reason: String) throws {
+        let userId = try userId(ofApplication: applicationNumber)
+        guard var record = applications[userId], record.isUnderReview else { throw notEditable }
+        record.status = "rejected"
+        record.decidedAt = .now
+        record.awaitingDecision = false
+        record.message = Message(level: .error, text: reason)
+        if record.paid > 0 { record.refundAmount = record.paid }
+        applications[userId] = record
+    }
+
+    /// Staff recorded the refund (made outside the platform).
+    func staffMarkRefunded(applicationNumber: String) throws {
+        let userId = try userId(ofApplication: applicationNumber)
+        guard var record = applications[userId], record.refundAmount > 0 else { throw notFound }
+        record.refundedAt = .now
+        applications[userId] = record
     }
 
     private func saveApplication(_ userId: String, _ update: ApplicationUpdate) throws -> Application {
@@ -758,6 +860,17 @@ actor MockServer: HTTPTransport {
             return render(record)
         }
         record.awaitingDecision = !underwriting.autoApprove
+        // `payBeforeReview`: a provisional contract at the estimated total, so the applicant can pay at once.
+        if underwriting.payBeforeReview, record.paid == 0, let formula = underwriting.formula(record.productId) {
+            let estimate = underwriting.estimate(members: record.members, formula: formula)
+            if estimate.decision != .ineligible, estimate.totalPremium > 0 {
+                if record.provisionalPolicyId == nil {
+                    record.provisionalPolicyId = nextId("pol")
+                    record.provisionalNumber = "ASP-2026-\(String(format: "%06d", counter))"
+                }
+                record.provisionalAmount = estimate.totalPremium
+            }
+        }
         applications[userId] = record
         try mutateHousehold(userId) {
             $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Demande reçue", body: "Votre demande \(record.number) a bien été reçue. L'assureur l'étudie.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
@@ -772,19 +885,22 @@ actor MockServer: HTTPTransport {
         }
         record.status = "cancelled"
         record.awaitingDecision = false
+        if record.paid > 0 { record.refundAmount = record.paid } // held payment owed back
         applications[userId] = record
         return render(record)
     }
 
     /// Payment confirmed: members with member numbers, active contract, card per beneficiary, invoice, notification.
     private func activateApplication(_ userId: String, policyId: String) {
-        guard var record = applications[userId], record.status == "approved", let policy = record.policy, policy.id == policyId,
+        guard var record = applications[userId], record.status == "approved", var policy = record.policy, policy.id == policyId,
               let formula = underwriting.formula(record.productId), var account = accounts[userId] else { return }
         let calendar = Calendar.current
         let start = LocalDay(date: .now)
         let endDate = calendar.date(byAdding: DateComponents(year: 1, day: -1), to: start.date) ?? .now
         let end = LocalDay(date: endDate)
         let active = ServerStatus(code: "active", label: "Actif")
+        // The contract's premium (the balance may be lower after a payment held before the decision).
+        policy = ApplicationPolicy(id: policy.id, number: policy.number, amountDue: record.policyTotal ?? policy.amountDue, status: policy.status, paymentLinkSentTo: policy.paymentLinkSentTo)
         let prefix = underwriting.memberNumberPrefix
         func memberNumber() -> String {
             counter += 1
@@ -845,7 +961,7 @@ actor MockServer: HTTPTransport {
             $0.notifications.insert(AppNotification(id: "ntf_act_\(policy.id)", category: "contract", title: "Contrat activé", body: "Votre contrat \(policy.number) est actif (adhérent \(principalNumber)). La carte tiers-payant de chaque bénéficiaire est disponible.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .card, id: nil)), at: 0)
         }
         record.status = "active"
-        record.policy = ApplicationPolicy(id: policy.id, number: policy.number, amountDue: policy.amountDue, status: active, paymentLinkSentTo: policy.paymentLinkSentTo)
+        record.policy = ApplicationPolicy(id: policy.id, number: policy.number, amountDue: 0, status: active, paymentLinkSentTo: policy.paymentLinkSentTo)
         applications[userId] = record
     }
 
@@ -860,7 +976,16 @@ actor MockServer: HTTPTransport {
         }
         let amount: Int
         let policyNumber: String?
-        if let record = applications[userId], record.status == "approved", let policy = record.policy, policy.id == create.policyId {
+        var held = false
+        let alreadyPaid = Failure(status: 409, code: "already_paid", message: "Ce contrat est déjà payé.")
+        if let record = applications[userId], record.isUnderReview, let id = record.provisionalPolicyId, id == create.policyId {
+            // Before the decision: one payment, held until the decision.
+            guard underwriting.payBeforeReview, record.paid == 0 else { throw alreadyPaid }
+            amount = record.provisionalAmount
+            policyNumber = record.provisionalNumber
+            held = true
+        } else if let record = applications[userId], record.status == "approved", let policy = record.policy, policy.id == create.policyId {
+            guard policy.amountDue > 0 else { throw alreadyPaid }
             amount = policy.amountDue
             policyNumber = policy.number
         } else if let policy = try household(userId).policy, policy.summary.id == create.policyId {
@@ -873,7 +998,7 @@ actor MockServer: HTTPTransport {
         let payment = Payment(
             id: id, reference: "TX-2026-\(String(format: "%07d", counter))", amount: amount, methodLabel: method.label,
             status: ServerStatus(code: "pending", label: "En attente de validation"), createdAt: .now, policyNumber: policyNumber,
-            purposeLabel: create.purpose == "subscription" ? "Souscription — première cotisation" : "Cotisation",
+            purposeLabel: held ? "Souscription — paiement mis en attente" : create.purpose == "subscription" ? "Souscription — première cotisation" : "Cotisation",
             checkoutURL: URL(string: "https://checkout.mock.assurplus.local/\(id)"),
             appURL: method.kind == .wave ? URL(string: "wave://mock/\(id)") : nil)
         paymentPolls[id] = 0
@@ -883,6 +1008,27 @@ actor MockServer: HTTPTransport {
     }
 
     private var pendingPaymentPolicy: [String: String] = [:]
+
+    /// A subscription payment succeeded: held before the decision, otherwise counted until the premium is paid.
+    private func applicationPaid(_ userId: String, policyId: String, amount: Int) throws {
+        guard var record = applications[userId] else { return }
+        if record.isUnderReview, record.provisionalPolicyId == policyId {
+            record.paid += amount
+            record.firstPaidAt = record.firstPaidAt ?? .now
+            applications[userId] = record
+            try mutateHousehold(userId) {
+                $0.notifications.insert(AppNotification(id: nextId("ntf"), category: "subscription", title: "Paiement reçu", body: "Paiement de \(Money.format(amount)) reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.", createdAt: .now, read: false, target: DeepLinkTarget(kind: .subscription, id: nil)), at: 0)
+            }
+        } else if record.status == "approved", let policy = record.policy, policy.id == policyId {
+            record.paid += amount
+            let total = record.policyTotal ?? policy.amountDue
+            record.policy = ApplicationPolicy(id: policy.id, number: policy.number, amountDue: max(0, total - record.paid), status: policy.status, paymentLinkSentTo: policy.paymentLinkSentTo)
+            applications[userId] = record
+            if record.paid >= total { activateApplication(userId, policyId: policyId) }
+        } else {
+            activateApplication(userId, policyId: policyId)
+        }
+    }
 
     /// Pending → processing → succeeded after a few polls (simulates the provider webhook).
     private func pollPayment(_ userId: String, id: String) throws -> Payment {
@@ -898,7 +1044,7 @@ actor MockServer: HTTPTransport {
         let updated = payment
         try mutateHousehold(userId) { $0.payments = $0.payments.map { $0.id == id ? updated : $0 } }
         if payment.isSuccessful, let policyId = pendingPaymentPolicy.removeValue(forKey: id) {
-            activateApplication(userId, policyId: policyId)
+            try applicationPaid(userId, policyId: policyId, amount: payment.amount)
         }
         return payment
     }

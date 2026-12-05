@@ -266,9 +266,15 @@ private struct ApplicationStatusCard: View {
             case .submitted:
                 Text("L'assureur étudie votre dossier. Vous serez informé de sa décision par e-mail et dans l'application.")
                     .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+                paymentStatus
             case .infoRequested:
                 if let message = application.message { MessageBanner(message: message) }
+                paymentStatus
                 action("Compléter mon dossier", id: "home.application.complete")
+            case .approved where (application.payment?.topUpDue ?? 0) > 0:
+                // Approved above the payment held before the decision: the balance activates the contract.
+                if let message = application.message { MessageBanner(message: message) }
+                paymentStatus
             case .approved:
                 if let message = application.message { MessageBanner(message: message) }
                 if let amount = application.policy?.amountDue ?? application.estimate?.totalPremium {
@@ -285,7 +291,9 @@ private struct ApplicationStatusCard: View {
                     MessageBanner(message: Message(level: .error, text: message.text))
                         .accessibilityIdentifier("home.application.reason")
                 }
+                paymentStatus
             case .cancelled:
+                paymentStatus
                 action("Nouvelle demande", id: "home.application.new")
             case .active, .unknown:
                 EmptyView()
@@ -306,6 +314,11 @@ private struct ApplicationStatusCard: View {
         case .cancelled: String(localized: "Demande annulée", bundle: .appLanguage)
         case .active, .unknown: application.status.label
         }
+    }
+
+    /// Pay now / held / balance / refund (server `Application.payment`); paying opens the flow on the payment step.
+    private var paymentStatus: some View {
+        ApplicationPaymentStatus(application: application) { env.router.presentedSheet = .subscription }
     }
 
     private func action(_ title: LocalizedStringKey, id: String) -> some View {

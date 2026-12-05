@@ -26,6 +26,8 @@ struct MockUnderwriting: Sendable {
     private let bloodPressureReview: (systolic: Int, diastolic: Int)
     /// Server setting `autoApprove`: an application that needs no medical review is approved at submission.
     let autoApprove: Bool
+    /// Server setting `payBeforeReview`: a file under review can be paid at once (held until the decision).
+    let payBeforeReview: Bool
 
     /// Short labels of the yes/no items (as the server's ITEM_LABELS).
     private static let shortLabels = ["tabac": "Tabac", "alcool": "Alcool", "hospitalisation": "Hospitalisation", "operation": "Opération chirurgicale", "grossesse": "Grossesse"]
@@ -68,6 +70,7 @@ struct MockUnderwriting: Sendable {
         formulas = fixture.formulas
         memberNumberPrefix = fixture.settings.memberNumberPrefix
         autoApprove = fixture.settings.autoApprove ?? true
+        payBeforeReview = fixture.settings.payBeforeReview ?? false
     }
 
     // MARK: Catalog

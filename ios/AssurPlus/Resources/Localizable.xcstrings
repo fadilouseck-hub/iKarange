@@ -3567,12 +3567,48 @@
         }
       }
     },
+    "Pièce obligatoire : joignez le fichier pour continuer.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required document: attach the file to continue."
+          }
+        }
+      }
+    },
     "Pièces complémentaires demandées": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Additional documents requested"
+          }
+        }
+      }
+    },
+    "Pièces obligatoires : %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required documents: %@."
+          }
+        }
+      }
+    },
+    "Pièces obligatoires : %@. Facultatives : %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required documents: %1$@. Optional: %2$@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Pièces obligatoires : %1$@. Facultatives : %2$@."
           }
         }
       }
@@ -4760,6 +4796,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Any distance"
+          }
+        }
+      }
+    },
+    "Toutes les pièces sont facultatives : vous pouvez les joindre maintenant ou continuer sans elles.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All documents are optional: you can attach them now or continue without them."
           }
         }
       }

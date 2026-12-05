@@ -487,6 +487,10 @@ private struct QuestionRow: View {
             input
             if let message = model.validationMessage(question, answer: answer) {
                 Text(message).font(.caption).foregroundStyle(DS.Palette.danger)
+            } else if model.isAttachmentMissing(question, memberRef: memberRef),
+                      !model.isUploading(member: memberRef ?? model.principal?.ref ?? "", kind: question.documentKind ?? "other") {
+                Text("Pièce obligatoire : joignez le fichier pour continuer.").font(.caption).foregroundStyle(DS.Palette.warning)
+                    .accessibilityIdentifier("\(id).required")
             }
         }
         .card(padding: DS.Spacing.m)
@@ -608,8 +612,19 @@ private struct DocumentsStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.l) {
             Text("Pièces à fournir").font(DS.Typography.title)
-            Text("Une photo par bénéficiaire, la pièce d'identité des adultes, l'extrait de naissance ou la CNI des mineurs. Le carnet de vaccination est facultatif.")
-                .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+            // Which documents are required is the insurer's setting (server rules), never fixed in the app.
+            let labels = model.documentLabels
+            Group {
+                if labels.required.isEmpty {
+                    Text("Toutes les pièces sont facultatives : vous pouvez les joindre maintenant ou continuer sans elles.")
+                } else if labels.optional.isEmpty {
+                    Text("Pièces obligatoires : \(labels.required.joined(separator: ", ")).")
+                } else {
+                    Text("Pièces obligatoires : \(labels.required.joined(separator: ", ")). Facultatives : \(labels.optional.joined(separator: ", ")).")
+                }
+            }
+            .font(.callout).foregroundStyle(DS.Palette.textSecondary)
+            .accessibilityIdentifier("subscription.documents.intro")
             ForEach(model.members) { member in
                 VStack(alignment: .leading, spacing: DS.Spacing.m) {
                     Text(member.fullName).font(.headline)

@@ -79,8 +79,30 @@ struct MockSubscriptionFixture: Decodable {
         let ageRules: AgeRules
         let memberNumberPrefix: String
         let maxSurchargedFamilies: Int?
-        let medicalSurchargeRate: Int?
         let autoApprove: Bool?
+        /// Staff settings (Barèmes de cotation › Paramètres), as on the server.
+        let maxSpouses: Int?
+        let adultAge: Int?
+        /// Medical case ("1"…"4") → action.
+        let medicalCases: [String: MedicalCase]?
+        let biometrics: Biometrics?
+        /// Document kind (or attachment question id) → required.
+        let documentRules: [String: DocumentRule]?
+
+        struct MedicalCase: Decodable, Sendable {
+            enum Action: String, Decodable, Sendable { case none, surcharge, review, refuse }
+            let action: Action
+            let rate: Int?
+        }
+
+        struct Biometrics: Decodable, Sendable {
+            struct BMI: Decodable, Sendable { let review: Double? }
+            struct BloodPressure: Decodable, Sendable { let review: [Int]? }
+            let bmi: BMI?
+            let bloodPressure: BloodPressure?
+        }
+
+        struct DocumentRule: Decodable, Sendable { let required: Bool }
     }
 
     let questionnaire: SubscriptionQuestionnaire
@@ -111,5 +133,17 @@ enum MockFixtures {
 
     static func subscription(bundle: Bundle = .main) throws -> MockSubscriptionFixture {
         try load(MockSubscriptionFixture.self, named: "mock-subscription", bundle: bundle)
+    }
+
+    /// The subscription fixture with other staff settings (tests: what the back office can change).
+    static func subscription(bundle: Bundle = .main, settings patch: (inout [String: Any]) -> Void) throws -> MockSubscriptionFixture {
+        guard let url = bundle.url(forResource: "mock-subscription", withExtension: "json"),
+              var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "mock-subscription"])
+        }
+        var settings = json["settings"] as? [String: Any] ?? [:]
+        patch(&settings)
+        json["settings"] = settings
+        return try JSONCoding.decoder().decode(MockSubscriptionFixture.self, from: JSONSerialization.data(withJSONObject: json))
     }
 }

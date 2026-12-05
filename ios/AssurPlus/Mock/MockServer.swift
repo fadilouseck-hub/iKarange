@@ -77,14 +77,14 @@ actor MockServer: HTTPTransport {
     private var uploads: [String: (size: Int, data: Data)] = [:]
     private var counter = 1000
 
-    init(latency: Duration = .milliseconds(350), qrLifetime: TimeInterval = 60, bundle: Bundle = .main) {
+    init(latency: Duration = .milliseconds(350), qrLifetime: TimeInterval = 60, bundle: Bundle = .main, subscription: MockSubscriptionFixture? = nil) {
         self.latency = latency
         self.qrLifetime = qrLifetime
         // Fixtures ship with the app; failing to decode them is a programming error caught by unit tests.
         let account = try! MockFixtures.account(bundle: bundle)
         catalog = try! MockFixtures.catalog(bundle: bundle)
         providers = (try? MockFixtures.providers(bundle: bundle).providers) ?? []
-        underwriting = MockUnderwriting(fixture: try! MockFixtures.subscription(bundle: bundle))
+        underwriting = MockUnderwriting(fixture: subscription ?? (try! MockFixtures.subscription(bundle: bundle)))
 
         households["hh_demo"] = Household(
             policy: account.policy, limits: account.limits, card: account.card, dependents: account.dependents,

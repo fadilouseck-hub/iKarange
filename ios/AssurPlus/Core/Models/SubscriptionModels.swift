@@ -125,7 +125,7 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
     struct Rules: Codable, Equatable, Sendable {
         let maxSubscriptionAge: Int?
         /// Staff-editable (Barèmes de cotation › Paramètres); absent on an older server.
-        let maxSpouses: Int?
+        var maxSpouses: Int?
         let maxRenewalAge: Int?
         let ageSurcharge: AgeSurcharge?
         let waitingPeriods: [WaitingPeriod]?
@@ -133,11 +133,11 @@ struct SubscriptionQuestionnaire: Codable, Equatable, Sendable {
 
     let version: String
     let declaration: Declaration
-    let adultAge: Int
+    var adultAge: Int
     var sections: [Section]
-    let general: [Question]
+    var general: [Question]
     var documents: [DocumentRule]
-    let rules: Rules?
+    var rules: Rules?
 
     /// Age in whole years on `date` (subscription date = today).
     static func age(of birthDate: LocalDay, on date: Date = .now, calendar: Calendar = .current) -> Int {
@@ -567,20 +567,18 @@ struct Estimate: Codable, Equatable, Sendable {
 
 extension SubscriptionQuestionnaire {
     /// Servers deployed before the `document` kind send the vaccination question as free text ("attach the booklet…"):
-    /// show it as the attachment it is meant to be. Attachments never block the application: every document
-    /// (and every attachment question) is optional, whatever an older server says.
+    /// show it as the optional attachment it is meant to be. Otherwise `required` is the server's (staff set it in the
+    /// back office, Barèmes de cotation › Paramètres): the app never overrides it.
     func withLegacyAttachments() -> SubscriptionQuestionnaire {
         var copy = self
         for s in copy.sections.indices {
-            for q in copy.sections[s].questions.indices {
-                if copy.sections[s].questions[q].id == "vaccins" && copy.sections[s].questions[q].kind == .text {
-                    copy.sections[s].questions[q].kind = .document
-                    copy.sections[s].questions[q].documentKind = "vaccination"
-                }
-                if copy.sections[s].questions[q].kind == .document { copy.sections[s].questions[q].required = false }
+            for q in copy.sections[s].questions.indices
+            where copy.sections[s].questions[q].id == "vaccins" && copy.sections[s].questions[q].kind == .text {
+                copy.sections[s].questions[q].kind = .document
+                copy.sections[s].questions[q].documentKind = "vaccination"
+                copy.sections[s].questions[q].required = false
             }
         }
-        for d in copy.documents.indices { copy.documents[d].required = false }
         return copy
     }
 }

@@ -369,18 +369,26 @@ final class SubscriptionViewModel {
         }
     }
 
-    private func isMissing(_ question: SubscriptionQuestionnaire.Question, answer: QuestionnaireAnswer?) -> Bool {
+    private func isMissing(_ question: SubscriptionQuestionnaire.Question, answer: QuestionnaireAnswer?, memberRef: String?) -> Bool {
+        if question.kind == .document { return isAttachmentMissing(question, memberRef: memberRef) }
         let empty = (answer?.value.trimmingCharacters(in: .whitespaces) ?? "").isEmpty
         if empty { return question.required }
         return !isAnswered(question, answer: answer)
     }
 
     func missingAnswers(for member: ApplicationMember) -> [SubscriptionQuestionnaire.Question] {
-        applicableQuestions(for: member).filter { isMissing($0, answer: answers[member.ref]?[$0.id]) }
+        applicableQuestions(for: member).filter { isMissing($0, answer: answers[member.ref]?[$0.id], memberRef: member.ref) }
     }
 
     var missingGeneralAnswers: [SubscriptionQuestionnaire.Question] {
-        generalQuestions.filter { isMissing($0, answer: generalAnswers[$0.id]) }
+        generalQuestions.filter { isMissing($0, answer: generalAnswers[$0.id], memberRef: principal?.ref) }
+    }
+
+    /// An attachment question is answered by its file (uploaded to this beneficiary), not by a value.
+    func isAttachmentMissing(_ question: SubscriptionQuestionnaire.Question, memberRef: String?) -> Bool {
+        guard question.kind == .document, question.required else { return false }
+        guard let ref = memberRef ?? principal?.ref else { return true }
+        return document(member: ref, kind: question.documentKind ?? "other") == nil
     }
 
     var currentPageMissing: [SubscriptionQuestionnaire.Question] {
@@ -432,6 +440,19 @@ final class SubscriptionViewModel {
 
     func document(member ref: String, kind: String) -> ApplicationDocument? {
         documents.last { $0.memberRef == ref && $0.kind == kind }
+    }
+
+    /// Labels of the documents asked for, required ones and optional ones (server rules, all beneficiaries).
+    var documentLabels: (required: [String], optional: [String]) {
+        var required: [String] = [], optional: [String] = []
+        for member in members {
+            for rule in documentRules(for: member) {
+                if rule.required { if !required.contains(rule.label) { required.append(rule.label) } }
+                else if !optional.contains(rule.label) { optional.append(rule.label) }
+            }
+        }
+        optional.removeAll { required.contains($0) }
+        return (required, optional)
     }
 
     /// Required documents not provided yet, as "label — beneficiary".

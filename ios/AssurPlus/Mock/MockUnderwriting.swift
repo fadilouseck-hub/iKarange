@@ -19,8 +19,11 @@ struct MockUnderwriting: Sendable {
     private let ageRules: MockSubscriptionFixture.Settings.AgeRules
     let formulas: [Formula]
     let memberNumberPrefix: String
-    /// Flat case-3 surcharge (server setting `medicalSurchargeRate`).
-    let medicalSurchargeRate: Int
+    /// Medical case (1–4) → action (server setting `medicalCases`).
+    let medicalCases: [Int: MockSubscriptionFixture.Settings.MedicalCase]
+    /// BMI and blood-pressure levels that send the file to the medical adviser (server setting `biometrics`).
+    private let bmiReview: Double
+    private let bloodPressureReview: (systolic: Int, diastolic: Int)
     /// Server setting `autoApprove`: an application that needs no medical review is approved at submission.
     let autoApprove: Bool
 
@@ -29,14 +32,41 @@ struct MockUnderwriting: Sendable {
     static let disclaimer = "Estimation sous réserve de validation par l'assureur."
 
     init(fixture: MockSubscriptionFixture) {
-        questionnaire = fixture.questionnaire
+        let settings = fixture.settings
+        // As on the server, the staff settings shape the questionnaire the apps receive.
+        var questionnaire = fixture.questionnaire
+        if let adultAge = settings.adultAge { questionnaire.adultAge = adultAge }
+        if let maxSpouses = settings.maxSpouses ?? questionnaire.rules?.maxSpouses { questionnaire.rules?.maxSpouses = maxSpouses }
+        if let rules = settings.documentRules {
+            for d in questionnaire.documents.indices {
+                if let rule = rules[questionnaire.documents[d].kind] { questionnaire.documents[d].required = rule.required }
+            }
+            func apply(_ question: inout Question) {
+                guard question.kind == .document, let rule = rules[question.id] ?? rules[question.documentKind ?? ""] else { return }
+                question.required = rule.required
+            }
+            for s in questionnaire.sections.indices {
+                for q in questionnaire.sections[s].questions.indices { apply(&questionnaire.sections[s].questions[q]) }
+            }
+            for q in questionnaire.general.indices { apply(&questionnaire.general[q]) }
+        }
+        self.questionnaire = questionnaire
+        let defaults: [Int: MockSubscriptionFixture.Settings.MedicalCase] = [
+            1: .init(action: .none, rate: nil), 2: .init(action: .none, rate: nil),
+            3: .init(action: .surcharge, rate: 25), 4: .init(action: .refuse, rate: nil),
+        ]
+        medicalCases = settings.medicalCases.map { cases in
+            Dictionary(uniqueKeysWithValues: cases.compactMap { key, value in Int(key).map { ($0, value) } })
+        } ?? defaults
+        bmiReview = settings.biometrics?.bmi?.review ?? 40
+        let pressure = settings.biometrics?.bloodPressure?.review ?? [180, 110]
+        bloodPressureReview = (pressure.first ?? 180, pressure.count > 1 ? pressure[1] : 110)
         matrix = fixture.matrix.items
         families = fixture.matrix.families
         maxSurchargedFamilies = fixture.matrix.rules?.maxSurchargedFamilies ?? fixture.settings.maxSurchargedFamilies ?? 2
         ageRules = fixture.settings.ageRules
         formulas = fixture.formulas
         memberNumberPrefix = fixture.settings.memberNumberPrefix
-        medicalSurchargeRate = fixture.settings.medicalSurchargeRate ?? 25
         autoApprove = fixture.settings.autoApprove ?? true
     }
 
@@ -98,6 +128,13 @@ struct MockUnderwriting: Sendable {
             }
             let answers = Dictionary(member.answers.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 })
             for question in allQuestions where questionnaire.applies(question, gender: member.gender, birthDate: member.birthDate) {
+                if question.kind == .document {
+                    // Answered by the file attached to this beneficiary (required per `documentRules`).
+                    if question.required, !documents.contains(where: { $0.memberRef == member.ref && $0.kind == (question.documentKind ?? "other") }) {
+                        missing.append("Questionnaire de \(member.firstName) : \(question.label)")
+                    }
+                    continue
+                }
                 let answer = answers[question.id]
                 let empty = (answer?.value ?? "").trimmingCharacters(in: .whitespaces).isEmpty
                 if (question.required && !isAnswered(question, answer)) || (!empty && !isAnswered(question, answer)) {
@@ -154,8 +191,9 @@ struct MockUnderwriting: Sendable {
         let base = price ?? 0
 
         // As on the server: every "yes" item gets a matrix level (1–4 or review); the medical case is the highest.
-        // Insurer rule: cases 1 and 2 keep the premium, case 3 adds one flat surcharge, case 4 refuses the beneficiary.
+        // What each case does is the insurer's setting `medicalCases`: none, surcharge (rate), review or refuse.
         var levels = [1]
+        var levelLabels: [Int: [String]] = [:]
         var exclusions: [String] = []
         var level3Families: [String: Int] = [:] // pathology family → highest matrix rate (only for the family limit)
         let answers = Dictionary(member.answers.map { ($0.questionId, $0) }, uniquingKeysWith: { $1 })
@@ -166,13 +204,16 @@ struct MockUnderwriting: Sendable {
             let pathology = item.family != "lifestyle" && item.family != "history"
             if item.exclusion == true {
                 levels.append(4)
+                levelLabels[4, default: []].append(label)
                 exclusions.append(label)
             } else if item.toDefine == true {
                 review()
             } else if item.level2Allowed == true {
                 levels.append(2)
+                levelLabels[2, default: []].append(label)
             } else if let rate = item.level3Rate {
                 levels.append(3)
+                levelLabels[3, default: []].append(label)
                 if pathology { level3Families[item.family] = max(level3Families[item.family] ?? 0, rate) }
             } else {
                 review()
@@ -197,14 +238,22 @@ struct MockUnderwriting: Sendable {
 
         // More than `maxSurchargedFamilies` pathology families at case 3: study by the medical adviser.
         if level3Families.count > maxSurchargedFamilies { needsReview = true }
-        if levels.max() == 4, eligible {
-            eligible = false
-            let refused = exclusions.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            messages.append(Message(level: .error, text: "Souscription refusée (questionnaire médical, cas 4)" + (refused.isEmpty ? "" : " : " + refused.joined(separator: ", ")) + "."))
-        }
+        let medicalCase = levels.max() ?? 1
         var surcharges: [Estimate.Surcharge] = []
-        if levels.contains(3) {
-            surcharges.append(Estimate.Surcharge(label: "Questionnaire médical (cas 3)", rate: medicalSurchargeRate))
+        switch medicalCases[medicalCase]?.action ?? .none {
+        case .none:
+            break
+        case .surcharge:
+            let rate = medicalCases[medicalCase]?.rate ?? 0
+            if rate != 0 { surcharges.append(Estimate.Surcharge(label: "Questionnaire médical (cas \(medicalCase))", rate: rate)) }
+        case .review:
+            needsReview = true // staff reason "Questionnaire médical (cas N)"; the applicant sees "Étude complémentaire"
+        case .refuse:
+            if eligible {
+                eligible = false
+                let refused = (levelLabels[medicalCase] ?? []).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                messages.append(Message(level: .error, text: "Souscription refusée (questionnaire médical, cas \(medicalCase))" + (refused.isEmpty ? "" : " : " + refused.joined(separator: ", ")) + "."))
+            }
         }
         if let age, (ageRules.surchargeFromAge...ageRules.surchargeToAge).contains(age) {
             surcharges.append(Estimate.Surcharge(label: "Âge (\(ageRules.surchargeFromAge)–\(ageRules.surchargeToAge) ans)", rate: ageRules.surchargeRate))
@@ -214,9 +263,9 @@ struct MockUnderwriting: Sendable {
         if let age, age >= questionnaire.adultAge {
             if let height = Self.number(answers["heightCm"]), let weight = Self.number(answers["weightKg"]), height > 0 {
                 let bmi = weight / pow(height / 100, 2)
-                if bmi >= 40 { needsReview = true }
+                if bmi >= bmiReview { needsReview = true }
             }
-            if let pressure = answers["bloodPressure"].flatMap({ Self.bloodPressure($0.value) }), pressure.systolic >= 180 || pressure.diastolic >= 110 {
+            if let pressure = answers["bloodPressure"].flatMap({ Self.bloodPressure($0.value) }), pressure.systolic >= bloodPressureReview.systolic || pressure.diastolic >= bloodPressureReview.diastolic {
                 needsReview = true
             }
         }

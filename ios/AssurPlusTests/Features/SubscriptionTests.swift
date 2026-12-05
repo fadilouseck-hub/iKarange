@@ -10,8 +10,10 @@ struct SubscriptionTests {
     private static let child = (first: "Awa", birth: LocalDay(year: 2020, month: 3, day: 1))
 
     /// A freshly registered applicant (no OTP), signed in, without contract.
-    private func newApplicant(email: String = "ndeye.fall@example.com") async throws -> AppEnvironment {
-        let env = makeMockEnvironment()
+    /// `settings`: other staff settings (Barèmes de cotation › Paramètres) for the mock server.
+    private func newApplicant(email: String = "ndeye.fall@example.com", settings: ((inout [String: Any]) -> Void)? = nil) async throws -> AppEnvironment {
+        let env = try settings.map { makeMockEnvironment(transport: MockServer(latency: .zero, subscription: try MockFixtures.subscription(settings: $0))) }
+            ?? makeMockEnvironment()
         env.session.didAuthenticate(try await env.api.register(RegisterRequest(
             firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
             email: email, phone: "+221781112233", address: "Mermoz", city: "Dakar", password: "motdepasse",
@@ -396,6 +398,103 @@ struct SubscriptionTests {
         #expect(model.step == .questionnaire)
         let saved = try #require(try await env.api.application()?.members.last)
         #expect(saved.ref == "m2" && saved.firstName == "Awa" && saved.birthDate == Self.child.birth && saved.gender == .female)
+    }
+
+    // MARK: Staff settings (server-driven rules)
+
+    @Test func documentsAreOptionalWithTheDefaultSettings() async throws {
+        let env = try await newApplicant()
+        let model = await loadedModel(env)
+        model.select(product: model.products.first { $0.id == "frm_1" })
+        await model.next()
+        model.addMember(relation: .child, firstName: Self.child.first, lastName: "Fall", birthDate: Self.child.birth, gender: .female)
+        await model.next()
+        answerPage(model); await model.next()
+        answerPage(model); await model.next()
+        answerPage(model); await model.next()
+        #expect(model.step == .documents)
+        #expect(model.documentLabels.required.isEmpty)
+        #expect(model.missingDocuments.isEmpty && model.canContinue) // nothing attached
+        await model.next()
+        #expect(model.step == .estimate)
+    }
+
+    @Test func requiredDocumentBlocksContinuer() async throws {
+        let env = try await newApplicant(settings: { settings in
+            var rules = settings["documentRules"] as? [String: Any] ?? [:]
+            rules["photo"] = ["required": true]
+            rules["vaccins"] = ["required": true]
+            settings["documentRules"] = rules
+        })
+        let model = await loadedModel(env)
+        model.select(product: model.products.first { $0.id == "frm_1" })
+        await model.next()
+        await model.next() // principal only
+        #expect(model.step == .questionnaire)
+        answerPage(model)
+        // The vaccination booklet (an attachment question) is now required: the page waits for the file.
+        let booklet = try question(model, "vaccins")
+        #expect(booklet.required && booklet.kind == .document)
+        #expect(model.currentPageMissing.map(\.id) == ["vaccins"])
+        #expect(!model.canContinue)
+        let sample = try #require(DocumentSource.fromImages([MockDocuments.sampleDocument(title: "Exemple")], baseName: "doc"))
+        await model.upload(sample, member: "m1", kind: booklet.documentKind ?? "vaccination")
+        #expect(model.canContinue)
+        await model.next()
+        answerPage(model); await model.next() // general questions
+        #expect(model.step == .documents)
+        #expect(model.documentLabels.required == ["Photo"])
+        #expect(model.missingDocuments.count == 1 && !model.canContinue)
+        await model.upload(sample, member: "m1", kind: "photo")
+        #expect(model.missingDocuments.isEmpty && model.canContinue)
+    }
+
+    @Test func caseSetToReviewWaitsForTheInsurer() async throws {
+        let env = try await newApplicant(settings: { settings in
+            var cases = settings["medicalCases"] as? [String: Any] ?? [:]
+            cases["3"] = ["action": "review"]
+            settings["medicalCases"] = cases
+        })
+        let model = try await fillApplication(env, principalYes: ["coeur": ["hypertension"]]) // case 3
+        await model.next()
+        let principal = try #require(model.estimate?.members.first { $0.ref == "m1" })
+        #expect(principal.surcharges.isEmpty && principal.messages.contains { $0.text == "Étude complémentaire par l'assureur." })
+        #expect(model.estimate?.decision == .review)
+        await model.next()
+        model.acceptedDeclaration = true
+        await model.next()
+        #expect(model.step == .submitted) // not straight to payment
+        #expect(try await env.api.application()?.status.code == "submitted")
+    }
+
+    @Test func caseTwoSurchargeRateFromTheSettings() async throws {
+        let env = try await newApplicant(settings: { settings in
+            var cases = settings["medicalCases"] as? [String: Any] ?? [:]
+            cases["2"] = ["action": "surcharge", "rate": 10]
+            settings["medicalCases"] = cases
+        })
+        let principal = ApplicationMember(ref: "m1", relation: .principal, firstName: "Ndeye", lastName: "Fall", birthDate: LocalDay(year: 1990, month: 4, day: 12), gender: .female,
+                                          answers: [QuestionnaireAnswer(questionId: "yeux", value: "true", items: ["myopie"])])
+        let saved = try await env.api.saveApplication(ApplicationUpdate(productId: "frm_1", members: [principal], general: []))
+        let member = try #require(saved.estimate?.members.first)
+        #expect(member.surcharges == [Estimate.Surcharge(label: "Questionnaire médical (cas 2)", rate: 10)])
+        #expect(member.premium == 104_500)
+    }
+
+    @Test func bmiReviewThresholdFromTheSettings() async throws {
+        let env = try await newApplicant(settings: { settings in
+            var biometrics = settings["biometrics"] as? [String: Any] ?? [:]
+            var bmi = biometrics["bmi"] as? [String: Any] ?? [:]
+            bmi["review"] = 22
+            biometrics["bmi"] = bmi
+            settings["biometrics"] = biometrics
+        })
+        let model = try await fillApplication(env) // 165 cm, 62 kg: BMI 22.8
+        await model.next()
+        #expect(model.estimate?.decision == .review)
+        let defaults = try await fillApplication(try await newApplicant(email: "awa@example.com"))
+        await defaults.next()
+        #expect(defaults.estimate?.decision == .standard)
     }
 
     // MARK: Draft

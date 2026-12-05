@@ -49,8 +49,10 @@ final class SubscriptionQuestionnaire
     {
         $questionnaire = self::localize($questionnaire, $lang);
         $age = $settings['ageRules'];
+        $questionnaire['adultAge'] = self::adultAge($questionnaire, $settings);
         $questionnaire['rules'] = [
             'maxSubscriptionAge' => (int)$age['maxSubscriptionAge'],
+            'maxSpouses' => (int)($settings['maxSpouses'] ?? SubscriptionApplications::MAX_SPOUSES),
             'maxRenewalAge' => (int)$age['maxRenewalAge'],
             'ageSurcharge' => ['fromAge' => (int)$age['surchargeFromAge'], 'toAge' => (int)$age['surchargeToAge'], 'rate' => (int)$age['surchargeRate']],
             'waitingPeriods' => array_map(fn($p) => ['code' => (string)$p['code'], 'label' => SubscriptionSettings::waitingPeriodLabel($p, $lang), 'months' => (int)$p['months']],
@@ -180,10 +182,16 @@ final class SubscriptionQuestionnaire
         return array_values($out);
     }
 
-    /** Documents expected for one beneficiary of this age (unknown age → treated as an adult). */
-    public static function documentsFor(array $questionnaire, ?int $age): array
+    /** Age of majority: the adultAge setting, else questionnaire.json adultAge, else 18. */
+    public static function adultAge(array $questionnaire, array $settings = []): int
     {
-        $adultAge = (int)($questionnaire['adultAge'] ?? 18);
+        return (int)($settings['adultAge'] ?? $questionnaire['adultAge'] ?? 18);
+    }
+
+    /** Documents expected for one beneficiary of this age (unknown age → treated as an adult); $adultAge: the setting. */
+    public static function documentsFor(array $questionnaire, ?int $age, ?int $adultAge = null): array
+    {
+        $adultAge ??= self::adultAge($questionnaire);
         return array_values(array_filter($questionnaire['documents'] ?? [], function ($doc) use ($age, $adultAge) {
             return match ($doc['appliesTo'] ?? 'all') {
                 'adult' => $age === null || $age >= $adultAge,

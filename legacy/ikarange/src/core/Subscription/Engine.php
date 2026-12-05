@@ -424,7 +424,7 @@ final class UnderwritingEngine
         $flags = [];
         $checks = [];
         $review = [];
-        $adult = $age === null || $age >= (int)($this->questionnaire['adultAge'] ?? 18);
+        $adult = $age === null || $age >= SubscriptionQuestionnaire::adultAge($this->questionnaire, $this->settings);
         $number = function (string $qid) use ($answers, &$checks): ?float {
             if (!isset($answers[$qid])) return null;
             $q = $this->memberIndex[$qid];

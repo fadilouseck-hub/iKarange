@@ -20,6 +20,11 @@ return [
     'medicalSurchargeRate' => 25,
     // An application that needs no medical review is accepted at submission and goes straight to payment.
     'autoApprove' => true,
+    // Beneficiaries: most spouses on one application (polygamous households; the formula's maxDependents still caps
+    // spouses + children), and the age of majority, which picks the adult or minor documents and the adult biometric
+    // checks (falls back to questionnaire.json adultAge, then 18, when absent).
+    'maxSpouses' => 4,
+    'adultAge' => 18,
     // Counted from the contract start date (payment date). Claims inside the period are flagged for staff.
     // labelEn: shown to members using the apps in English.
     'waitingPeriods' => [

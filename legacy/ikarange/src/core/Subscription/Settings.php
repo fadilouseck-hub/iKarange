@@ -2,7 +2,7 @@
 
 /**
  * Online-subscription settings of an organization (sub_settings), with defaults from
- * config/subscription/defaults.php: ageRules, medicalSurchargeRate (case 3), autoApprove, waitingPeriods (label in French, optional labelEn), spAdjustment,
+ * config/subscription/defaults.php: ageRules, medicalSurchargeRate (case 3), autoApprove, maxSpouses, adultAge, waitingPeriods (label in French, optional labelEn), spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix (DESIGN §3).
  *
  *   $settings = new SubscriptionSettings($pdo, $orgId);
@@ -132,6 +132,10 @@ final class SubscriptionSettings
                 return $int($value, 'Surprime du cas 3 (questionnaire médical)', 0, 500);
             case 'autoApprove':
                 return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+            case 'maxSpouses':
+                return $int($value, 'Nombre maximal de conjoint(e)s', 1, 10);
+            case 'adultAge':
+                return $int($value, 'Âge de la majorité', 10, 25);
             case 'memberNumberPrefix':
                 $prefix = strtoupper(trim((string)$value));
                 if (!preg_match('/^[A-Z0-9]{2,6}$/', $prefix)) throw new InvalidArgumentException("Préfixe des numéros d'adhérent : 2 à 6 lettres ou chiffres.");

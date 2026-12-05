@@ -418,6 +418,14 @@ try {
     $setAutoApprove = fn(bool $on) => $pdo->prepare("INSERT INTO sub_settings (org_id, setting, value) VALUES (?, 'autoApprove', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
         ->execute([$orgId, $on ? 'true' : 'false']);
     $setAutoApprove(false);
+    // Beneficiary rules changed by a check below (restored in finally).
+    $savedRules = [];
+    foreach (['maxSpouses', 'adultAge'] as $key) {
+        $stmt = $pdo->prepare('SELECT value FROM sub_settings WHERE org_id = ? AND setting = ?');
+        $stmt->execute([$orgId, $key]);
+        $savedRules[$key] = $stmt->fetchColumn();
+    }
+    $setRule = fn(string $key, int $value) => (new SubscriptionSettings($pdo, $orgId))->set($key, $value);
     $service = new SubscriptionApplications($pdo, $orgId, 'fr');
     $matrixLoaded = $service->matrix()->active() !== null;
     $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('reg:127.0.0.1', 'reg:::1')")->execute();
@@ -452,6 +460,8 @@ try {
     $questionnaire = $r['json'];
     ok($r['status'] === 200 && ($questionnaire['version'] ?? '') !== '' && count($questionnaire['sections'] ?? []) >= 5, 'GET subscription/questionnaire (public)');
     ok(($questionnaire['rules']['maxSubscriptionAge'] ?? null) === 60 && count($questionnaire['rules']['waitingPeriods'] ?? []) === 4, 'questionnaire rules from the settings');
+    ok(($questionnaire['rules']['maxSpouses'] ?? null) === (new SubscriptionSettings($pdo, $orgId))->get('maxSpouses')
+        && ($questionnaire['adultAge'] ?? null) === (new SubscriptionSettings($pdo, $orgId))->get('adultAge'), 'questionnaire: rules.maxSpouses and adultAge from the settings');
     ok(!str_contains($r['body'], 'level3Rate') && !str_contains($r['body'], 'toDefine'), 'no matrix value in the questionnaire');
     ok(!str_contains($r['body'], 'labelEn') && ($questionnaire['sections'][0]['title'] ?? '') === 'Mode de vie', 'French questionnaire, no translation keys');
     $r = http('GET', '/api/mobile/v1/subscription/questionnaire', null, null, ['Accept-Language: en']);
@@ -531,6 +541,29 @@ try {
     ok($r['status'] === 200 && count(array_filter($r['json']['members'] ?? [], fn($m) => $m['relation'] === 'spouse')) === 2, 'two spouses → 200');
     $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => array_merge([$members[0]], array_map($spouse, range(1, 5)))], $token);
     ok($r['status'] === 422 && isset($r['json']['error']['fields']['members']), 'five spouses → 422 fields.members');
+    // Staff change the beneficiary rules in Barèmes de cotation › Paramètres: applied at once, no app rebuild.
+    try {
+        $setRule('maxSpouses', 2);
+        $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => array_merge([$members[0]], array_map($spouse, range(1, 3)))], $token);
+        ok($r['status'] === 422 && str_contains((string)($r['json']['error']['fields']['members'] ?? ''), '2'), 'maxSpouses 2: a third spouse is refused with "2"', short($r['json']['error'] ?? null));
+        $r = http('GET', '/api/mobile/v1/subscription/questionnaire');
+        ok(($r['json']['rules']['maxSpouses'] ?? null) === 2, 'questionnaire: rules.maxSpouses 2');
+        $setRule('adultAge', 21);
+        $r = http('GET', '/api/mobile/v1/subscription/questionnaire');
+        ok(($r['json']['adultAge'] ?? null) === 21, 'questionnaire: adultAge 21');
+        $young = ['ref' => 'y1', 'relation' => 'spouse', 'firstName' => 'Awa', 'lastName' => 'Testeur', 'birthDate' => birthDate(19), 'gender' => 'F', 'answers' => answers('F', 19)];
+        $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => [$members[0], $young]], $token);
+        $kinds = array_column(array_filter($r['json']['requiredDocuments'] ?? [], fn($d) => $d['memberRef'] === 'y1'), 'kind');
+        ok($r['status'] === 200 && in_array('birth_certificate', $kinds, true) && !in_array('identity', $kinds, true), 'adultAge 21: a 19-year-old gets the minor documents', short($kinds));
+        foreach (['maxSpouses' => 0, 'adultAge' => 9] as $key => $bad) {
+            try { $setRule($key, $bad); ok(false, "$key $bad refused"); } catch (InvalidArgumentException $e) { ok(true, "$key $bad refused: " . $e->getMessage()); }
+        }
+    } finally {
+        foreach ($savedRules as $key => $value) {
+            if ($value === false) $pdo->prepare('DELETE FROM sub_settings WHERE org_id = ? AND setting = ?')->execute([$orgId, $key]);
+            else $pdo->prepare('UPDATE sub_settings SET value = ? WHERE org_id = ? AND setting = ?')->execute([$value, $orgId, $key]);
+        }
+    }
     $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => $members, 'general' => generalAnswers()], $token);
     $app = $r['json'];
     ok($r['status'] === 200 && preg_match('/^DEM-\d{4}-\d{5}$/', (string)($app['number'] ?? '')) === 1, 'draft created (DEM-YYYY-NNNNN)', short($r['json']));
@@ -1259,6 +1292,10 @@ try {
     $failures[] = 'aborted: ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine();
     echo "  ABORT " . $e->getMessage() . "\n";
 } finally {
+    foreach ($savedRules ?? [] as $key => $value) {
+        if ($value === false) $pdo->prepare('DELETE FROM sub_settings WHERE org_id = ? AND setting = ?')->execute([$orgId, $key]);
+        else $pdo->prepare('UPDATE sub_settings SET value = ? WHERE org_id = ? AND setting = ?')->execute([$value, $orgId, $key]);
+    }
     if (isset($autoApproveRow)) {
         if ($savedAutoApprove === false) $pdo->prepare("DELETE FROM sub_settings WHERE org_id = ? AND setting = 'autoApprove'")->execute([$orgId]);
         else $pdo->prepare("UPDATE sub_settings SET value = ? WHERE org_id = ? AND setting = 'autoApprove'")->execute([$savedAutoApprove, $orgId]);

@@ -27,6 +27,7 @@
 final class SubscriptionApplications
 {
     /** Spouses per application: polygamous households (Senegal) declare several. */
+    /** Fallback when the maxSpouses setting is missing (settings → Barèmes de cotation › Paramètres). */
     public const MAX_SPOUSES = 4;
 
     private const SINGLE_DOCUMENTS = ['photo', 'identity', 'birth_certificate'];
@@ -441,7 +442,7 @@ final class SubscriptionApplications
                     $missing[] = sprintf($this->t('Questionnaire de %s : %s (précisez les affections)', 'Questionnaire for %s: %s (select the conditions)'), $short, $q['label']);
                 }
             }
-            foreach (SubscriptionQuestionnaire::documentsFor($this->questionnaire, $age) as $doc) {
+            foreach (SubscriptionQuestionnaire::documentsFor($this->questionnaire, $age, SubscriptionQuestionnaire::adultAge($this->questionnaire, $this->settings->all())) as $doc) {
                 $provided = (bool)array_filter($documents, fn($d) => $d['member_ref'] === ($m['ref'] ?? '') && $d['kind'] === $doc['kind']);
                 $required[] = ['memberRef' => $m['ref'] ?? '', 'kind' => $doc['kind'], 'label' => $doc['label'] . ' — ' . SubSupport::memberName($m, $this->lang),
                     'required' => (bool)$doc['required'], 'provided' => $provided];
@@ -1122,14 +1123,15 @@ final class SubscriptionApplications
     }
 
     /**
-     * Spouse and dependants limits (DESIGN §1.4): at most MAX_SPOUSES spouses (polygamous households), at most formula.maxDependents spouse + children.
+     * Spouse and dependants limits (DESIGN §1.4): at most the maxSpouses setting spouses (polygamous households), at most formula.maxDependents spouse + children.
      * Null when the members fit.
      */
     private function membersError(array $members, ?array $formula): ?string
     {
         $relations = array_count_values(array_map(fn($m) => (string)($m['relation'] ?? ''), $members));
         $spouses = $relations['spouse'] ?? 0;
-        if ($spouses > self::MAX_SPOUSES) return $this->t('Au plus ' . self::MAX_SPOUSES . ' conjoint(e)s.', 'At most ' . self::MAX_SPOUSES . ' spouses.');
+        $maxSpouses = (int)($this->settings->get('maxSpouses') ?? self::MAX_SPOUSES);
+        if ($spouses > $maxSpouses) return sprintf($this->t('Au plus %d conjoint(e)s.', 'At most %d spouses.'), $maxSpouses);
         if ($formula && $spouses + ($relations['child'] ?? 0) > (int)$formula['maxDependents']) {
             return sprintf($this->t('Cette formule accepte au plus %d ayants droit.', 'This plan accepts at most %d dependants.'), (int)$formula['maxDependents']);
         }

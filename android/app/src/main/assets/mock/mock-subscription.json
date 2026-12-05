@@ -1218,6 +1218,7 @@
   "maxSurchargedFamilies": 2,
   "maxSpouses": 4,
   "adultAge": 18,
+  "payBeforeReview": true,
   "medicalCases": {
    "1": {"action": "none"},
    "2": {"action": "none"},

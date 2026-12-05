@@ -170,7 +170,7 @@ final class Pdf
             $kids[] = "$pageId 0 R";
         }
         $objects[2] = '<< /Type /Pages /Kids [' . implode(' ', $kids) . '] /Count ' . $count . ' >>';
-        $objects[$next] = '<< /Producer (I\'KARANGE) /Title (' . $this->escape($this->title) . ') >>';
+        $objects[$next] = '<< /Producer (' . $this->escape(function_exists('brand') ? (string)brand('name') : 'Assur Plus') . ') /Title (' . $this->escape($this->title) . ') >>';
         ksort($objects);
         $pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
         $offsets = [];

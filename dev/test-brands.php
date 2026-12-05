@@ -262,6 +262,36 @@ foreach ([
     check(in_array($st, [404, 400], true) && !$leak, "$path → $st, no file content");
 }
 
+echo "Brand of the mobile API, the Wallet card, e-mails and PDFs\n";
+/** Runs $code after the bootstrap in a fresh PHP process (REQUEST_URI = $uri, APP_BRAND env = $envBrand): JSON result. */
+$brandProbe = function (string $uri, string $envBrand = '') use ($repo): array {
+    $code = '$_SERVER["REQUEST_URI"] = ' . var_export($uri, true) . '; require "src/bootstrap.php";'
+        . ' require_once "src/core/Mailer.php"; require_once "src/core/AppleWallet.php"; require_once "src/core/Pdf.php";'
+        . ' $m = new ReflectionMethod(AppleWallet::class, "buildPassJson"); $m->setAccessible(true);'
+        . ' $pass = json_decode($m->invoke(new AppleWallet(), ["id" => 1, "nom" => "TEST", "prenom" => "Fictif", "matricule" => "T-1", "org_name" => "I\'KARANGE"]), true);'
+        . ' $back = array_column($pass["generic"]["backFields"] ?? [], "value", "key");'
+        . ' $pdf = new Pdf("Test"); $pdf->text("x"); preg_match("/\\/Producer \\(([^)]*)\\)/", $pdf->output(), $pm);'
+        . ' echo json_encode(["brand" => brand("name"), "org" => orgDisplayName("I\'KARANGE"), "other" => orgDisplayName("Mutuelle Test"),'
+        . ' "mailer" => Mailer::mailerName(), "walletOrg" => $pass["organizationName"] ?? null, "walletDesc" => $pass["description"] ?? null,'
+        . ' "walletLogo" => $pass["logoText"] ?? null, "walletBack" => $back["org"] ?? null, "serial" => $pass["serialNumber"] ?? null, "pdf" => $pm[1] ?? null]);';
+    $env = ['PATH' => getenv('PATH') ?: '/usr/bin:/bin'] + ($envBrand !== '' ? ['APP_BRAND' => $envBrand] : []);
+    $proc = proc_open([PHP_BINARY, '-r', $code], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, "$repo/legacy/ikarange", $env);
+    $out = stream_get_contents($pipes[1]); $err = stream_get_contents($pipes[2]); proc_close($proc);
+    return json_decode((string)$out, true) ?: ['error' => trim($err . ' ' . $out)];
+};
+$mob = $brandProbe('/api/mobile/v1/me');
+check(($mob['brand'] ?? '') === 'Assur Plus', 'mobile API (/api/mobile/…, called on the I\'KARANGE address): brand Assur Plus' . (isset($mob['error']) ? ': ' . $mob['error'] : ''));
+check(($mob['org'] ?? '') === 'Assur Plus' && ($mob['other'] ?? '') === 'Mutuelle Test', 'mobile API: the platform\'s organization "I\'KARANGE" is named Assur Plus (insurerName / productName); other organizations keep their name');
+check(($mob['walletOrg'] ?? '') === 'Assur Plus' && ($mob['walletDesc'] ?? '') === "Carte d'adhérent Assur Plus" && ($mob['walletLogo'] ?? '') === 'Assur Plus'
+    && str_starts_with((string)($mob['walletBack'] ?? ''), 'Assur Plus'), 'Wallet card from the mobile API: organization, description, logo text and back field "Assur Plus"');
+check(str_starts_with((string)($mob['serial'] ?? ''), 'IKARANGE-1-'), 'Wallet serial number keeps its prefix (passes already in Wallet stay the same pass)');
+check(($mob['mailer'] ?? '') === 'Assur Plus' && ($mob['pdf'] ?? '') === 'Assur Plus', 'mobile API: X-Mailer and PDF producer "Assur Plus"');
+$ap = $brandProbe('/souscriptions', 'assurplus');
+check(($ap['walletOrg'] ?? '') === 'Assur Plus' && ($ap['mailer'] ?? '') === 'Assur Plus' && ($ap['pdf'] ?? '') === 'Assur Plus', 'Assur Plus site: Wallet card, X-Mailer and PDF producer "Assur Plus"');
+$ik = $brandProbe('/souscriptions');
+check(($ik['brand'] ?? '') === "I'KARANGE" && ($ik['org'] ?? '') === "I'KARANGE" && ($ik['walletOrg'] ?? '') === "I'KARANGE"
+    && ($ik['mailer'] ?? '') === "I'KARANGE" && ($ik['pdf'] ?? '') === "I'KARANGE", 'I\'KARANGE site: everything stays I\'KARANGE');
+
 echo "Business vocabulary: Entreprise (I'KARANGE) / Souscripteur (Assur Plus)\n";
 $brands = require "$repo/legacy/ikarange/config/brands.php";
 [$ikTerms, $apTerms] = [$brands['ikarange']['terms'] ?? [], $brands['assurplus']['terms'] ?? []];

@@ -432,7 +432,7 @@ function subPolicyDetail(array $a, array $policy): array
         }
         return [
             'summary' => subPolicySummary($policy),
-            'insurerName' => $a['org_name'] ?: "I'KARANGE",
+            'insurerName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
             'premiumLabel' => number_format((int)$policy['total_premium'], 0, ',', ' ') . ' FCFA ' . t('/ an (tarif de test)', '/ year (test price)'),
             'members' => $members,
             'guarantees' => $product['guarantees'],
@@ -458,7 +458,7 @@ function subPolicyDetail(array $a, array $policy): array
         'rateLabel' => $g['rateLabel'] ?? null, 'description' => $g['description'] ?? null], $snapshot['formula']['guarantees'] ?? []);
     return [
         'summary' => subPolicySummary($policy),
-        'insurerName' => $a['org_name'] ?: "I'KARANGE",
+        'insurerName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
         'premiumLabel' => number_format((int)$policy['total_premium'], 0, ',', ' ') . ' FCFA ' . t('/ an', '/ year')
             . (!empty($snapshot['formula']['provisional']) ? t(' (tarif provisoire)', ' (provisional price)') : ''),
         'members' => $members,
@@ -554,7 +554,7 @@ function subCardBeneficiaries(array $a, array $policy): array
         'relationLabel' => $relationLabel,
         'memberNumber' => $m['matricule'],
         'policyNumber' => $policy['number'],
-        'insurerName' => $a['org_name'] ?: "I'KARANGE",
+        'insurerName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
         'formulaName' => $formulaName,
         'coverageRate' => (int)$policy['coverage_rate'],
         'validUntil' => $policy['end_date'],

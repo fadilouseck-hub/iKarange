@@ -37,6 +37,14 @@ final class Mailer
         return trim((string)(getenv('MAIL_FROM_NAME') ?: '')) ?: 'Assur Plus';
     }
 
+    /** X-Mailer header: the current brand's name (config/brands.php), ASCII only. */
+    public static function mailerName(): string
+    {
+        $name = function_exists('brand') ? (string)brand('name') : 'Assur Plus';
+        $ascii = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $name);
+        return trim(preg_replace('/[^A-Za-z0-9 .\'-]/', '', $ascii !== false ? $ascii : $name) ?? '') ?: 'Assur Plus';
+    }
+
     /**
      * Sends (or logs) one message to one recipient.
      * @param list<array{name:string, mime:string, content:string}> $attachments
@@ -84,7 +92,7 @@ final class Mailer
             'From: ' . $this->encodeHeader(self::fromName()) . ' <' . $from . '>',
             'Reply-To: ' . $from,
             'MIME-Version: 1.0',
-            'X-Mailer: IKARANGE',
+            'X-Mailer: ' . self::mailerName(),
             'Message-ID: <' . bin2hex(random_bytes(12)) . '@' . (substr(strrchr($from, '@'), 1) ?: 'localhost') . '>',
         ];
         $altPart = "--$alt\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"

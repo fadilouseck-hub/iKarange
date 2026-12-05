@@ -56,6 +56,13 @@ adhérent* is then preselected on it. The button is shown to users who hold the 
 - `legacy/ikarange/config/brands.php` holds each brand's name, tagline, logos, icons, manifest and colours.
   `brand('name')`, `brand('logoIcon')`, etc. (`src/bootstrap.php`) return the current brand's value. Without `APP_BRAND`
   (constant, or environment variable) the brand is `ikarange`, so ikarange.mcedge.sn is unchanged.
+- The mobile API (`/api/mobile/…`) uses the mobile apps' brand, whatever address the apps call: `MOBILE_APP_BRAND`
+  (environment variable), default `assurplus`. The Wallet card, `insurerName` / `productName`, e-mails and PDFs it
+  produces therefore say "Assur Plus".
+- Both brands share one database. The platform's own organization is named "I'KARANGE" there. On another brand,
+  `orgDisplayName()` shows it under that brand's name: in the super administrator's organization switcher, on the
+  printed PEC receipt, provider statement and ordonnance, and in the mobile API. Other organizations keep their own name.
+- E-mails send `X-Mailer: <brand name>`, and PDFs record the brand name as their Producer.
 - The Assur Plus logos come from `Logos/`:
   - `public/images/assurplus/logo.svg` (with the name) and `icon.svg` (mark only);
   - the home-screen icons `icon-192.png` / `icon-512.png` are the iOS app icon resized.

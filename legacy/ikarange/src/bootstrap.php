@@ -289,6 +289,8 @@ function app(): App
 /**
  * Website brand (config/brands.php): brand() = all its settings, brand('name') = one of them.
  * The brand is APP_BRAND (constant from the brand's entry point, else the environment variable); default ikarange.
+ * The mobile API (/api/mobile/…) serves the mobile apps, whatever address they call: its brand is MOBILE_APP_BRAND,
+ * default assurplus (the apps call ikarange.mcedge.sn/api/mobile/v1 but are the Assur Plus apps).
  */
 function brand(?string $key = null): mixed
 {
@@ -296,10 +298,20 @@ function brand(?string $key = null): mixed
     if ($brand === null) {
         $brands = require basePath('config/brands.php');
         $id = defined('APP_BRAND') ? (string)constant('APP_BRAND') : (string)(getenv('APP_BRAND') ?: '');
+        if (!defined('APP_BRAND') && isMobileApiRequest()) {
+            $id = (string)(getenv('MOBILE_APP_BRAND') ?: 'assurplus');
+        }
         if (!isset($brands[$id])) $id = 'ikarange';
         $brand = $brands[$id] + ['id' => $id];
     }
     return $key === null ? $brand : ($brand[$key] ?? null);
+}
+
+/** Request to the mobile API (/api/mobile/…), served for the mobile apps. */
+function isMobileApiRequest(): bool
+{
+    $path = (string)(parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH) ?? '');
+    return str_starts_with($path, '/api/mobile/');
 }
 
 /**

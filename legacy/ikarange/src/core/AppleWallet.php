@@ -67,6 +67,11 @@ class AppleWallet
         $fullName   = trim(($a['nom'] ?? '') . ' ' . ($a['prenom'] ?? ''));
         $matricule  = $a['matricule'] ?? '';
         $entreprise = $a['entreprise_nom'] ?? '';
+        // Brand of the address that generates the pass (config/brands.php; the mobile API uses the apps' brand).
+        // The serial number keeps its historical "IKARANGE-" prefix: passes already in Wallet stay the same pass.
+        $brandName  = function_exists('brand') ? (string)brand('name') : 'Assur Plus';
+        $orgName    = function_exists('orgDisplayName') ? orgDisplayName((string)($a['org_name'] ?? '')) : '';
+        $orgName    = $orgName !== '' ? $orgName : $brandName;
 
         $categorie = match ($a['categorie'] ?? '') {
             'titulaire' => 'Titulaire',
@@ -90,9 +95,9 @@ class AppleWallet
             'passTypeIdentifier' => $this->passTypeId,
             'teamIdentifier'     => $this->teamId,
             'serialNumber'       => 'IKARANGE-' . ($a['id'] ?? '0') . '-' . $matricule,
-            'organizationName'   => "I'KARANGE",
-            'description'        => "Carte d'adhérent I'KARANGE",
-            'logoText'           => "I'KARANGÉ",
+            'organizationName'   => $orgName,
+            'description'        => "Carte d'adhérent " . $brandName,
+            'logoText'           => $brandName,
 
             // Colors matching the existing teal card design
             'backgroundColor' => 'rgb(26, 58, 58)',     // #1a3a3a
@@ -126,7 +131,7 @@ class AppleWallet
                     ],
                     [
                         'key'   => 'entreprise',
-                        // Brand vocabulary of the address that generates the pass (the mobile API runs as I'KARANGE)
+                        // Brand vocabulary of the address that generates the pass (the mobile API uses the apps' brand)
                         'label' => mb_strtoupper(function_exists('term') ? term('entreprise') : 'Entreprise', 'UTF-8'),
                         'value' => $entreprise,
                     ],
@@ -166,7 +171,7 @@ class AppleWallet
                     [
                         'key'   => 'org',
                         'label' => 'Organisme',
-                        'value' => "I'KARANGÉ — Gestion Assurance & Mutuelle",
+                        'value' => $orgName . (function_exists('brand') && brand('tagline') ? ' — ' . html_entity_decode((string)brand('tagline'), ENT_QUOTES | ENT_HTML5, 'UTF-8') : ''),
                     ],
                 ],
             ],

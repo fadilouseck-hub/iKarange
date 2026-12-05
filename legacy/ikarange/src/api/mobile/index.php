@@ -251,7 +251,7 @@ function mPolicySummary(array $a): array
     return [
         'id' => 'ent_' . (int)$a['entreprise_id'],
         'number' => $a['matricule'],
-        'productName' => $a['org_name'] ?: "I'KARANGE",
+        'productName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
         'formulaName' => $a['entreprise_nom'] ?: t('Contrat souscripteur', 'Group plan'),
         'startDate' => mDay($a['date_adhesion'] ?: $a['entreprise_adhesion']) ?? date('Y-01-01'),
         'endDate' => date('Y-12-31'),
@@ -728,7 +728,7 @@ function mobileDispatch(string $route, array $ids): void
                 'relationLabel' => t('Assuré(e) principal(e)', 'Main policyholder'),
                 'memberNumber' => $a['matricule'],
                 'policyNumber' => $cover ? $cover['number'] : ($a['entreprise_nom'] ?: ''),
-                'insurerName' => $a['org_name'] ?: "I'KARANGE",
+                'insurerName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
                 'formulaName' => $cover ? subPolicySummary($cover)['formulaName'] : ($a['entreprise_nom'] ?: ''),
                 'coverageRate' => $cover ? (int)$cover['coverage_rate'] : (int)round((float)($a['taux_prise_en_charge'] ?? 0)),
                 'validUntil' => $cover ? $cover['end_date'] : date('Y-12-31'),
@@ -783,7 +783,7 @@ function mobileDispatch(string $route, array $ids): void
             ], $stmt->fetchAll());
             mJson([
                 'summary' => mPolicySummary($a),
-                'insurerName' => $a['org_name'] ?: "I'KARANGE",
+                'insurerName' => orgDisplayName((string)($a['org_name'] ?? '')) ?: brand('name'),
                 'premiumLabel' => null,
                 'members' => [['id' => 'adh_' . $a['id'], 'fullName' => trim($a['prenom'] . ' ' . $a['nom']),
                     'relationLabel' => t('Assuré(e) principal(e)', 'Main policyholder'), 'birthDate' => mDay($a['date_naissance'])]],

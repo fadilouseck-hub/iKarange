@@ -75,6 +75,16 @@ require_once $root . '/src/core/Subscription/autoload.php';
 $added = SubscriptionSetup::upgradeSchema($pdo);
 echo $added ? 'Schema: added ' . implode(', ', $added) . "\n" : "Schema: up to date\n";
 
+// 1a'. Platform extensions (acts nomenclature, medication catalogue, ordonnances, teleconsultations, access audit,
+// invoice payment date): 012 tables, then the new columns of existing tables. Additive only.
+require_once $root . '/src/core/PlatformSchema.php';
+$platformTables = PlatformSchema::createTables($pdo, __DIR__);
+$platformAdded = PlatformSchema::upgradeColumns($pdo);
+echo 'Platform tables: ' . implode(', ', $platformTables) . "\n";
+echo $platformAdded ? 'Platform columns: added ' . implode(', ', $platformAdded) . "\n" : "Platform columns: up to date\n";
+$platformFixed = PlatformSchema::dataFixes($pdo);
+echo $platformFixed ? 'Platform data: fixed ' . implode(', ', $platformFixed) . "\n" : "Platform data: up to date\n";
+
 // 1b. Online subscription seeding (idempotent: only what is missing)
 $matrixFile = $root . '/config/subscription/matrix.local.json';
 $formulasFile = $root . '/config/subscription/formulas.local.json';

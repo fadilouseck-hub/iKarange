@@ -1,0 +1,120 @@
+# Website: November 2026 extensions
+
+Built from the insurer's feedback of 16/11/2026. Same code and database for both brands (see [BRANDS.md](BRANDS.md)).
+Open points to confirm with the insurer are in [OPEN-QUESTIONS.md](../subscription/OPEN-QUESTIONS.md), §"Tiers payant,
+ordonnances, téléconsultation".
+
+| Module | Back-office page (permission key) | Provider portal (`/tiers-payant`) | Member portal |
+|---|---|---|---|
+| Access rights | Gestion des accès `/gestion-acces` (`acces`) | — | — |
+| Invoices paid / not paid | Factures prestataires / entreprises | tab **Mes factures** | — |
+| Acts nomenclature | Nomenclature des actes `/nomenclature-actes` (`nomenclature`) | field **Acte** of the PEC form | — |
+| Medication catalogue | Médicaments `/medicaments` (`medicaments`) | autocomplete of the ordonnance form | — |
+| Ordonnances | Ordonnances `/ordonnances` (`ordonnances`, read-only) | tab **Ordonnances** | tab **Mes ordonnances** |
+| Teleconsultation | Téléconsultations `/teleconsultations` (`teleconsultations`, read-only) | tab **Téléconsultations** | tab **Mes téléconsultations** |
+
+Administrators see every module. **Existing access profiles do not get the four new keys** (`nomenclature`,
+`medicaments`, `ordonnances`, `teleconsultations`): add them in Gestion des accès › Profils d'accès where needed.
+
+## Access rights
+
+- The server checks the rights (`requirePermission()` in `src/bootstrap.php`, helpers in `src/core/AccessControl.php`)
+  for Gestion des accès, Utilisateurs prestataires, Compagnies d'assurance, Souscriptions, Applications mobiles and
+  the modules above. The other legacy modules still only hide their menu entry (follow-up).
+- Staff sessions are re-read from `users` on every request: a role, profile or deactivation change applies at the
+  next click.
+- A Gestionnaire holding `acces` only grants modules he has himself, never the Administrateur role nor `acces`.
+  Nobody changes his own role, profile or active flag; each organization keeps one active Administrateur.
+- Every change is written to `access_audit` (tab **Journal**, last 200 changes, never a password).
+- A new insurer (Assureurs) gets an administrator `<slug>-admin` with a random password shown once and three profiles
+  (Administrateur, Gestionnaire, Consultation).
+
+## Invoices
+
+- Setting an invoice to **Payée** sets *Montant déjà réglé* to the total and records `date_paiement`; a payment equal
+  to the total sets the status to Payée (`src/core/Invoices.php`). Old rows saved as Payée with 0 paid are displayed
+  as fully paid (`Invoices::effectivePaid()`); the stored values are corrected only by the data fix below.
+- Statements: the signature box reads `term('payeur')` (IPM on I'KARANGE, Compagnie on Assur Plus); statements use the
+  invoice's own period and company.
+- Providers see their invoices, status, paid amount, balance and payment date in **Mes factures**
+  (`GET /api/tiers-payant/factures`, their own invoices only).
+
+## Acts nomenclature and the "Acte" field
+
+- Catalogue per organization: code, libellé, type d'acte (the PEC types), sous-type, tarif (whole FCFA), actif.
+  Import as Excel (.xlsx) or CSV (`Code | Libellé | Type d'acte | Sous-type | Tarif (FCFA) | Actif`; usual aliases
+  accepted): preview, then apply as a whole (one transaction); export and template from the same page.
+- In the PEC forms (portal and back-office) **Acte** comes after *Type d'acte*: the list shows the acts of that type;
+  choosing one fills the amount with its tariff (editable). Code and libellé are copied on the PEC.
+- Amount above the tariff: `TP_DEPASSEMENT_TARIF` in `.env` = `signaler` (default: accepted, flagged
+  `[TARIF NOMENCLATURE]` for staff), `plafonner` (brought down to the tariff) or `refuser` (error).
+- The insurer's list (Imed procedures with tariffs) is **not loaded yet**: import it from the page once received.
+  The tariffs are the insurer's data: never commit the file.
+
+## Medication catalogue
+
+- Per organization: code (generated `MED-00001…` when empty), nom, DCI, forme, dosage, conditionnement, prix (whole
+  FCFA), actif. Import/export as on the acts page (`Code | Nom | DCI | Forme | Dosage | Conditionnement | Prix (FCFA) |
+  Actif`). Rows without a code match on nom + dosage + forme + conditionnement.
+- The insurer's list with prices is **not loaded yet**; same rule: import it from `/medicaments`, never commit it.
+
+## Ordonnances
+
+- Written by a **clinique, hôpital or dentiste** (agréé) in the provider portal: member search, lines from the
+  catalogue or free text, posologie, quantity, optional doctor and observations. The ordonnance gets a number
+  `ORD-XXXXXX` (no 0/O/1/I/L) and is printed for the patient.
+- Valid `ORDONNANCE_VALIDITE_JOURS` days (`.env`, default 90). Statuses: émise, partiellement délivrée, délivrée,
+  annulée; *expirée* is computed. The prescriber can cancel it while nothing has been dispensed.
+- A **pharmacie** (agréée) of the same organization types the number (case, spaces and the `ORD` prefix do not
+  matter), checks the member card, enters the quantities and unit prices (prefilled from the catalogue), sees the
+  shares, then validates: one PEC *pharmacie* (en attente) is created per dispensing, in one locked transaction.
+  Prices above the catalogue are flagged `[PRIX MÉDICAMENT]`, lines outside the catalogue `[HORS CATALOGUE]`.
+- Failed number lookups are limited per portal session (20 per 10 minutes).
+- Staff see every ordonnance, its lines, dispensings and PECs (read-only); the member sees his own in the member
+  portal.
+
+## Teleconsultation
+
+- Scheduled by a **clinique or hôpital** (agréé) for a member: date, time, duration, reason, optional doctor, optional
+  external meeting link (then the built-in video is replaced by an "Ouvrir la visioconférence" button).
+- The patient joins from **Mes téléconsultations** in the member portal or with the patient link `/visio/<token>`
+  (copied by the provider; no login, no medical data on the page). The room opens 30 minutes before the time and
+  closes at the end, at the latest 2 hours after the planned end.
+- Video and sound go directly between the two browsers (WebRTC); the server only relays the connection messages and
+  the chat (`teleconsultation_signaux`, polled every few seconds, pruned after 2 minutes; the chat is kept).
+- At the end the provider writes the compte rendu (read by staff with the `teleconsultations` permission, not by the
+  member), can create the PEC (consultation, same rules as the portal form, one per teleconsultation) and an ordonnance.
+- Requirements: the site must be served over **HTTPS** (browsers refuse the camera otherwise) and the browser must
+  be allowed to use the camera and microphone. `.env`:
+  - `TELECONSULT_STUN_URLS`: comma-separated STUN URLs (default: a public Google STUN server; `none` = none);
+  - `TELECONSULT_TURN_URL`, `TELECONSULT_TURN_USER`, `TELECONSULT_TURN_PASS`: a TURN relay. **Recommended**: without
+    it, calls between some mobile or company networks do not connect (the chat still works and the screen says so).
+- Tested in Chrome only (two pages on one machine). Real phones, Safari, Firefox and calls across networks still need
+  a test once deployed.
+
+## Deploying
+
+1. `dev/deploy-website.sh user@host` uploads `src/core/PlatformSchema.php`, `database/012_platform_extensions.sql` and
+   `database/upgrade_platform.php`, runs the upgrade (8 new tables, new columns of `prises_en_charge` and
+   `factures_*`, the access-profile data fix; additive and idempotent), then uploads the code. Without SSH:
+   upload those three files, run `php database/upgrade_platform.php` from the site root, then upload the rest.
+   The code must not be uploaded before the upgrade: the new pages and several lists read the new tables.
+   `database/install_mobile_api.php` runs the same step.
+2. `.env` (optional): `TP_DEPASSEMENT_TARIF`, `ORDONNANCE_VALIDITE_JOURS`, `TELECONSULT_*`.
+3. Proposed data fix, **to run only with the owner's approval, after a backup**: invoices saved as Payée with less
+   than the total paid (display is already correct without it):
+   ```sql
+   SELECT COUNT(*) FROM factures_prestataires WHERE statut = 'payee' AND montant_paye < montant_total;
+   SELECT COUNT(*) FROM factures_entreprises  WHERE statut = 'payee' AND montant_paye < montant_total;
+   UPDATE factures_prestataires SET montant_paye = montant_total WHERE statut = 'payee' AND montant_paye < montant_total;
+   UPDATE factures_entreprises  SET montant_paye = montant_total WHERE statut = 'payee' AND montant_paye < montant_total;
+   ```
+4. Add the new module keys to the access profiles that need them, and import the acts and medication lists when
+   the insurer sends them.
+
+## Testing locally
+
+`php dev/test-tiers-payant.php --port=P` (ports P..P+4) covers the acts, medication catalogue, ordonnances,
+teleconsultation, provider invoices and the portals, in fictional organizations it creates and removes. The other
+suites: `dev/test-backoffice.php`, `dev/test-brands.php`, `dev/test-subscription-flow.php`,
+`legacy/ikarange/tests/subscription_engine_test.php`.

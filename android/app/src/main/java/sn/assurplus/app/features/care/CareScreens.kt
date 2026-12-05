@@ -3,6 +3,7 @@ package sn.assurplus.app.features.care
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -10,8 +11,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,15 +64,25 @@ fun PrescriptionsScreen(onBack: () -> Unit) {
 /** Number to show at the pharmacy, prescriber, medicines with dosage and what is left to collect. No prices. */
 @Composable
 private fun PrescriptionCard(prescription: Prescription) {
+    @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     Card {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DS.Spacing.xxs)) {
                 Text(t("N° à présenter à la pharmacie"), style = DS.Typography.caption, color = DS.Palette.textSecondary)
-                SelectionContainer {
-                    Text(
-                        prescription.number, style = DS.Typography.title3.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
-                        color = DS.Palette.textPrimary, modifier = Modifier.testTag("prescription.number.${prescription.id}"),
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
+                    SelectionContainer {
+                        Text(
+                            prescription.number, style = DS.Typography.title3.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
+                            color = DS.Palette.textPrimary, modifier = Modifier.testTag("prescription.number.${prescription.id}"),
+                        )
+                    }
+                    // Copy for the pharmacy (message, e-prescription field). Android 13+ shows its own "copied" confirmation.
+                    IconButton(
+                        onClick = { clipboard.setText(AnnotatedString(prescription.number)) },
+                        modifier = Modifier.size(36.dp).testTag("prescription.copy.${prescription.id}"),
+                    ) {
+                        Icon(sym("doc.on.doc"), t("Copier le numéro"), tint = DS.Palette.accent, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             StatusBadge(prescription.status)

@@ -124,18 +124,21 @@ fun ApplicationPaymentInfo(application: Application, onPay: () -> Unit, tagPrefi
                 style = DS.Typography.callout.copy(fontWeight = FontWeight.SemiBold), color = DS.Palette.textPrimary,
                 modifier = Modifier.testTag("$tagPrefix.topUp"),
             )
-            if (payment.canPayNow) PrimaryButton(t("Payer %@", Money.format(payment.amountDue)), onPay, symbol = "creditcard", tag = "$tagPrefix.payTopUp")
+            if (payment.canPayNow) PrimaryButton(t("Payer le complément"), onPay, symbol = "creditcard", tag = "$tagPrefix.payTopUp")
         }
         if (application.canPayBeforeDecision) {
             PrimaryButton(
-                "${t("Payer maintenant")} · ${Money.format(payment.amountDue)}", onPay, symbol = "creditcard", tag = "$tagPrefix.payNow",
+                t("Payer maintenant (%@)", Money.format(payment.amountDue)), onPay, symbol = "creditcard", tag = "$tagPrefix.payNow",
             )
         }
         payment.refund?.let { refund ->
+            val amount = Money.format(refund.amount)
             val text = if (refund.isRefunded) {
-                refund.refundedAt?.let { t("Remboursé le %@", DateText.day(it)) } ?: refund.status.label
+                refund.refundedAt?.let { t("Remboursé le %@ : %@", DateText.day(it), amount) } ?: t("Remboursé : %@", amount)
             } else {
-                t("Remboursement à venir : %@", Money.format(refund.amount))
+                // The server's status label (e.g. how the refund is made) when it says more than "Remboursement à venir".
+                val upcoming = t("Remboursement à venir : %@", amount)
+                refund.status.label.takeIf { it.isNotBlank() && !upcoming.startsWith(it) }?.let { "$upcoming\n$it" } ?: upcoming
             }
             MessageBanner(
                 Message(if (refund.isRefunded) Message.Level.success else Message.Level.info, text),

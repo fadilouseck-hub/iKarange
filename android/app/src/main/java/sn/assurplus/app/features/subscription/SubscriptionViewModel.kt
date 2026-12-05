@@ -633,6 +633,11 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     }
 
     /** "Payer maintenant" (status screen, Home): the payment step. */
+    /** Before the decision: leave the payment for later, back to the status screen (Home keeps "Payer maintenant"). */
+    fun payLater() {
+        step = Step.submitted
+    }
+
     fun payNow() {
         preparePayment()
         if (payment != null) step = Step.payment

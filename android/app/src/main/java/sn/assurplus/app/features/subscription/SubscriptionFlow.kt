@@ -525,7 +525,12 @@ private fun SubmittedStep(model: SubscriptionViewModel, onDismiss: () -> Unit) {
             )
         }
         Text(
-            if (model.justSubmitted) t("Demande envoyée") else t("En cours d'étude"), style = DS.Typography.title,
+            when {
+                model.paymentHeld -> t("Paiement reçu")
+                model.justSubmitted -> t("Demande envoyée")
+                else -> t("En cours d'étude")
+            },
+            style = DS.Typography.title, modifier = Modifier.testTag("subscription.submitted.title"),
             color = DS.Palette.textPrimary, textAlign = TextAlign.Center,
         )
         Card {
@@ -577,9 +582,15 @@ private fun PaymentStep(model: SubscriptionViewModel) {
     val beforeDecision = application?.canPayBeforeDecision == true
     Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.l)) {
         Text(
-            if (beforeDecision) t("Paiement") else t("Demande acceptée"), style = DS.Typography.title, color = DS.Palette.textPrimary,
+            if (beforeDecision) t("Payer ma cotisation") else t("Demande acceptée"), style = DS.Typography.title, color = DS.Palette.textPrimary,
             modifier = Modifier.testTag("subscription.payment.title"),
         )
+        if (beforeDecision) {
+            Text(
+                t("Votre dossier est en cours d'étude. Vous pouvez payer dès maintenant : le paiement est mis en attente jusqu'à la décision de l'assureur, et remboursé si votre demande n'est pas acceptée."),
+                style = DS.Typography.callout, color = DS.Palette.textSecondary, modifier = Modifier.testTag("subscription.payment.beforeDecision"),
+            )
+        }
         application?.message?.let { MessageBanner(it) }
         application?.policy?.let { policy ->
             Column(Modifier.card(), verticalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
@@ -594,6 +605,9 @@ private fun PaymentStep(model: SubscriptionViewModel) {
         val payment = model.payment
         if (payment != null) {
             PaymentStepView(payment) { model.onPaymentSucceeded() }
+            if (beforeDecision && !payment.succeeded) {
+                SecondaryButton(t("Payer plus tard"), { model.payLater() }, tag = "subscription.payLater")
+            }
         } else {
             MessageBanner(Message(Message.Level.info, t("Le paiement sera disponible dès l'acceptation de votre demande.")))
         }

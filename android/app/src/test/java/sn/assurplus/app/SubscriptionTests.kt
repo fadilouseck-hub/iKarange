@@ -709,13 +709,13 @@ class SubscriptionFlowTests {
         assertFalse(held.canPayBeforeDecision)
         assertTrue(held.message!!.text.startsWith("Paiement de "))
         assertEquals("Souscription — paiement mis en attente", env.api.payments().first().purposeLabel)
-        // A second payment while one is held: 409 with the server's message.
+        // A second payment while one is held: 409 `already_paid`, checked before the phone (server order).
         try {
-            env.api.createPayment(PaymentCreateRequest(policyId = application.payment!!.policyId!!, method = "wave", phone = "+221781112233", purpose = "subscription", returnURL = "x"))
+            env.api.createPayment(PaymentCreateRequest(policyId = application.payment!!.policyId!!, method = "wave", phone = null, purpose = "subscription", returnURL = "x"))
             fail("expected 409")
         } catch (e: APIError) {
             assertEquals(409, (e as APIError.Server).status)
-            assertEquals("Un paiement est déjà en attente pour cette demande.", e.userMessage)
+            assertEquals("Ce contrat est déjà payé.", e.userMessage)
         }
 
         // The insurer approves the same total: the contract is active at once.
@@ -725,6 +725,38 @@ class SubscriptionFlowTests {
         assertNull(active.payment!!.held)
         assertNull(active.payment!!.refund)
         assertTrue(env.api.me().hasActivePolicy)
+    }
+
+    @Test fun payLaterReturnsToTheStatusScreenWithPayNow() = runTest {
+        val (env, model) = submitForReview("later@example.com")
+        assertEquals(Step.payment, model.step)
+        // An invalid phone is refused (422) only once the contract is payable.
+        try {
+            env.api.createPayment(PaymentCreateRequest(policyId = model.payment!!.policyId, method = "wave", phone = null, purpose = "subscription", returnURL = "x"))
+            fail("expected 422")
+        } catch (e: APIError) {
+            assertEquals(422, (e as APIError.Server).status)
+        }
+        model.payLater()
+        assertEquals(Step.submitted, model.step)
+        assertFalse(model.paymentHeld)
+        assertTrue(model.application!!.canPayBeforeDecision)
+        // Back later (Home "Payer maintenant"): the payment step again, for the same amount.
+        model.payNow()
+        assertEquals(Step.payment, model.step)
+        assertEquals(model.application!!.payment!!.amountDue, model.payment!!.amount)
+    }
+
+    @Test fun lowerAcceptedPremiumActivatesAndRefundsTheDifference() = runTest {
+        val (env, model) = submitForReview("lower@example.com")
+        val total = model.application!!.estimate!!.totalPremium
+        model.payment!!.payWithWave()
+        model.paymentSucceeded()
+        lastMockServer.staffDecision(model.application!!.number!!, approve = true, acceptedTotal = total - 20_000)
+        val active = env.api.currentApplication()!!
+        assertEquals(Application.Status.active, active.status.code)
+        assertEquals(20_000L, active.payment!!.refund!!.amount)
+        assertFalse(active.payment!!.refund!!.isRefunded)
     }
 
     @Test fun higherAcceptedPremiumLeavesATopUp() = runTest {

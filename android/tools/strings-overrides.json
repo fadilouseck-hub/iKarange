@@ -116,9 +116,16 @@
   "Tous les bénéficiaires": "All beneficiaries",
   "Paiement reçu (%@), en attente de validation": "Payment received (%@), awaiting approval",
   "Complément à payer : %@": "Balance to pay: %@",
-  "Payer maintenant": "Pay now",
   "Remboursement à venir : %@": "Refund pending: %@",
-  "Remboursé le %@": "Refunded on %@",
-  "Paiement reçu et mis en attente. Votre dossier est en cours d'étude : votre contrat sera activé dès la validation par l'assureur.": "Payment received and on hold. Your application is under review: your policy will be activated as soon as the insurer approves it."
+  "Paiement reçu et mis en attente. Votre dossier est en cours d'étude : votre contrat sera activé dès la validation par l'assureur.": "Payment received and on hold. Your application is under review: your policy will be activated as soon as the insurer approves it.",
+  "Payer ma cotisation": "Pay my premium",
+  "Votre dossier est en cours d'étude. Vous pouvez payer dès maintenant : le paiement est mis en attente jusqu'à la décision de l'assureur, et remboursé si votre demande n'est pas acceptée.": "Your application is under review. You can pay now: the payment is held until the insurer's decision, and refunded if your application is not accepted.",
+  "Payer plus tard": "Pay later",
+  "Payer maintenant (%@)": "Pay now (%@)",
+  "Payer le complément": "Pay the balance",
+  "Remboursé le %@ : %@": "Refunded on %@: %@",
+  "Remboursé : %@": "Refunded: %@",
+  "Paiement reçu": "Payment received",
+  "Copier le numéro": "Copy the number"
  }
 }

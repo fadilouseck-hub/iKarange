@@ -91,7 +91,11 @@ class AcceptanceTests {
 
     // Acceptance 1 — online subscription (DESIGN §1): account → formula → beneficiaries → medical questionnaire →
     // documents → estimate → declaration → submit → approval (mock auto-approval) → payment → member number → card.
-    @Test fun createAccountSubscribeAndPay() {
+    /**
+     * Creates the account and fills the whole application up to "Envoyer" (formula, applicant + one child,
+     * questionnaire with one "Oui" on [affection], documents from the stubbed pickers), [onEstimate] on the estimate.
+     */
+    private fun applyAndSubmit(affection: Pair<String, String>, onEstimate: () -> Unit = {}) {
         launch()
         compose.tag("welcome.subscribe").performClick()
 
@@ -122,7 +126,7 @@ class AcceptanceTests {
         compose.tag("subscription.next").performClick()
 
         // Medical questionnaire per beneficiary ("Non" everywhere, one "Oui" with an affection), then general questions.
-        answerQuestionnairePage("m1", mapOf("profession" to "Commerçante", "heightCm" to "168", "weightKg" to "64"), yes = "coeur" to "hypertension")
+        answerQuestionnairePage("m1", mapOf("profession" to "Commerçante", "heightCm" to "168", "weightKg" to "64"), yes = affection)
         // Vaccination booklet attached from the photo library (a real pick, answered by a stubbed system picker).
         compose.tag("question.m1.vaccins.attach").performScrollTo().performClick()
         compose.tag("picker.photo").performClick()
@@ -147,18 +151,26 @@ class AcceptanceTests {
         }
         compose.tag("subscription.next").performClick()
 
-        // Server estimate: one flat case-3 surcharge on the principal, subject to the insurer's validation.
-        val total = compose.tag("subscription.estimate.total", 10_000).text()
-        assertTrue(total, total.contains("FCFA"))
-        compose.tag("subscription.estimate.disclaimer")
-        compose.tag("subscription.estimate.member.m2")
-        compose.onNode(hasText("Questionnaire médical (cas 3)", substring = true).and(hasAnyAncestor(hasTestTag("subscription.estimate.member.m1"))), useUnmergedTree = true).assertExists()
-        assertTrue(compose.onAllNodes(hasText("Cœur", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        compose.tag("subscription.estimate.total", 10_000)
+        onEstimate()
         compose.tag("subscription.next").performClick()
 
         // Declaration and submission.
         compose.tag("subscription.acceptDeclaration", 10_000).performScrollTo().performClick()
         compose.tag("subscription.next").performClick()
+
+    }
+
+    @Test fun createAccountSubscribeAndPay() {
+        applyAndSubmit("coeur" to "hypertension") {
+            // Server estimate: one flat case-3 surcharge on the principal, subject to the insurer's validation.
+            val total = compose.tag("subscription.estimate.total", 10_000).text()
+            assertTrue(total, total.contains("FCFA"))
+            compose.tag("subscription.estimate.disclaimer")
+            compose.tag("subscription.estimate.member.m2")
+            compose.onNode(hasText("Questionnaire médical (cas 3)", substring = true).and(hasAnyAncestor(hasTestTag("subscription.estimate.member.m1"))), useUnmergedTree = true).assertExists()
+            assertTrue(compose.onAllNodes(hasText("Cœur", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        }
 
         // No medical review needed: accepted at submission (server `autoApprove`) → straight to payment.
         compose.tag("payment.method.wave", 15_000).performScrollTo().performClick()
@@ -196,6 +208,30 @@ class AcceptanceTests {
         compose.tag("home.application.active", 10_000).performScrollTo()
         compose.tag("home.application.invoice").performScrollTo()
         compose.tag("home.application.card")
+    }
+
+    // Payment before the insurer's decision (`payBeforeReview`): paid at once, held, shown on the status screen and Home.
+    @Test fun reviewApplicationIsPaidAndHeld() {
+        applyAndSubmit("autres" to "maladie_non_listee")
+
+        assertEquals("Payer ma cotisation", compose.tag("subscription.payment.title", 15_000).text())
+        compose.tag("subscription.payment.beforeDecision")
+        compose.tag("subscription.payLater").performScrollTo()
+        compose.tag("payment.method.wave").performScrollTo().performClick()
+        compose.tag("payment.pay").performScrollTo().performClick()
+        compose.tag("payment.continue", 20_000).performScrollTo().performClick()
+
+        // Held: "Paiement reçu", the server's confirmation, still under review.
+        assertEquals("Paiement reçu", compose.tag("subscription.submitted.title", 10_000).text())
+        assertTrue(compose.tag("subscription.paymentHeld").text().startsWith("Paiement de "))
+        assertTrue(compose.tag("subscription.held").performScrollTo().text().startsWith("Paiement reçu ("))
+        assertTrue(compose.onAllNodesWithTag("subscription.payNow").fetchSemanticsNodes().isEmpty())
+
+        // Home: the application under review with the held amount, nothing more to pay.
+        compose.tag("subscription.done").performScrollTo().performClick()
+        val held = compose.tag("home.application.held", 10_000).performScrollTo().text()
+        assertTrue(held, held.contains("FCFA") && held.contains("en attente de validation"))
+        assertTrue(compose.onAllNodesWithTag("home.application.payNow").fetchSemanticsNodes().isEmpty())
     }
 
     /** Answers the questionnaire page of [ref]: "Non" to every yes/no question except [yes] (with one affection), [values] in fields. */

@@ -994,29 +994,37 @@ class MockServer(
 
     // Payments
 
+    /**
+     * Same checks, in the same order, as the server's subCreatePayment: the contract (404), the amount due (409
+     * already_paid, also for a payment already held or not payable before the decision), the method, then the phone.
+     * A payment still pending for the contract is cancelled by the new one.
+     */
     private fun createPayment(userId: String, create: PaymentCreateRequest): Payment {
-        val method = catalog.paymentMethods.firstOrNull { it.code == create.method } ?: throw Failure(422, "invalid_method", "Moyen de paiement indisponible.")
-        if (method.requiresPhone && create.phone?.let(PhoneNumber::e164) == null) {
-            throw Failure(422, "invalid_phone", "Numéro de téléphone invalide.", mapOf("phone" to "Numéro invalide."))
-        }
         val application = applications.firstOrNull { it.userId == userId && it.policy?.id == create.policyId }
         val beforeDecision = applications.firstOrNull { it.userId == userId && it.provisional?.id == create.policyId && it.status in underReview }
         val policy = household(userId).policy
         val (amount, policyNumber) = when {
             beforeDecision != null -> {
-                if (!engine.fixture.settings.payBeforeReview) throw Failure(409, "not_payable", "Le paiement sera disponible dès l'acceptation de votre demande.")
-                if (beforeDecision.held > 0 || pendingPaymentPolicy.containsValue(create.policyId)) {
-                    throw Failure(409, "payment_held", "Un paiement est déjà en attente pour cette demande.")
-                }
-                beforeDecision.provisional!!.amountDue to beforeDecision.provisional!!.number
+                val due = if (engine.fixture.settings.payBeforeReview && beforeDecision.held <= 0) beforeDecision.provisional!!.amountDue else 0L
+                due to beforeDecision.provisional!!.number
             }
             application != null -> {
                 val due = application.policy!!
-                if (due.status.code != "pending_payment" || due.amountDue <= 0) throw Failure(409, "already_paid", "Ce contrat est déjà réglé.")
-                due.amountDue to due.number
+                (if (due.status.code == "pending_payment") due.amountDue else 0L) to due.number
             }
             policy != null && policy.summary.id == create.policyId -> 245_000L to policy.summary.number
             else -> throw notFound
+        }
+        if (amount <= 0) throw Failure(409, "already_paid", "Ce contrat est déjà payé.")
+        val method = catalog.paymentMethods.firstOrNull { it.code == create.method } ?: throw Failure(422, "invalid_method", "Moyen de paiement inconnu.", mapOf("method" to "Moyen de paiement inconnu."))
+        if (method.requiresPhone && create.phone?.let(PhoneNumber::e164) == null) {
+            throw Failure(422, "invalid_phone", "Numéro de téléphone invalide.", mapOf("phone" to "Numéro de téléphone invalide."))
+        }
+        pendingPaymentPolicy.filterValues { it == create.policyId }.keys.forEach { stale ->
+            pendingPaymentPolicy.remove(stale)
+            paymentPolls.remove(stale)
+            val household = household(userId)
+            household.payments = household.payments.map { if (it.id == stale) it.copy(status = ServerStatus("cancelled", "Annulé")) else it }.toMutableList()
         }
         val id = nextId("pay")
         val payment = Payment(

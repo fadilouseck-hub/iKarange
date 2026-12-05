@@ -140,6 +140,8 @@ data class SubscriptionQuestionnaire(
     data class Rules(
         val maxSubscriptionAge: Int? = null,
         val maxRenewalAge: Int? = null,
+        /** Spouses allowed per application (staff setting; polygamous households). */
+        val maxSpouses: Int? = null,
         val ageSurcharge: AgeSurcharge? = null,
         val waitingPeriods: List<WaitingPeriod> = emptyList(),
     )

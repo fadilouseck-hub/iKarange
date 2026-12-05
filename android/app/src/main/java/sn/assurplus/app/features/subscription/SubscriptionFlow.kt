@@ -325,7 +325,7 @@ private fun BeneficiariesStep(model: SubscriptionViewModel, onAdd: (MemberRelati
                 MemberRow(member) { model.removeMember(member.ref) }
             }
             Text(
-                t("Jusqu'à %lld conjoint(e)s, %lld ayants droit au maximum pour cette formule.", SubscriptionViewModel.MAX_SPOUSES, model.maxDependents),
+                t("Jusqu'à %lld conjoint(e)s, %lld ayants droit au maximum pour cette formule.", model.maxSpouses, model.maxDependents),
                 style = DS.Typography.caption, color = DS.Palette.textSecondary,
             )
         }

@@ -320,7 +320,9 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     val canAddDependent: Boolean get() = dependants.size < maxDependents
     /** Polygamous households (Senegal) declare several spouses; the server allows up to the same number. */
     val spouseCount: Int get() = members.count { it.relation == MemberRelation.spouse }
-    val canAddSpouse: Boolean get() = canAddDependent && spouseCount < MAX_SPOUSES
+    /** Staff setting sent with the questionnaire (`rules.maxSpouses`); 4 only for an older server that does not send it. */
+    val maxSpouses: Int get() = questionnaire?.rules?.maxSpouses ?: DEFAULT_MAX_SPOUSES
+    val canAddSpouse: Boolean get() = canAddDependent && spouseCount < maxSpouses
 
     fun addDependent(relation: MemberRelation, firstName: String, lastName: String, birthDate: LocalDay, gender: Gender) {
         if (relation == MemberRelation.spouse && !canAddSpouse) return
@@ -522,7 +524,7 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
             Step.account -> account.isComplete
             Step.formula -> product != null
             Step.beneficiaries -> principal?.birthDate != null && principal?.gender != null && dependants.size <= maxDependents &&
-                spouseCount <= MAX_SPOUSES
+                spouseCount <= maxSpouses
             Step.questionnaire -> pageComplete(questionnairePage)
             Step.documents -> documentsComplete
             Step.estimate -> estimate != null
@@ -645,7 +647,8 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     }
 
     companion object {
-        const val MAX_SPOUSES = 4
+        /** Fallback when the server does not send `rules.maxSpouses`. */
+        const val DEFAULT_MAX_SPOUSES = 4
         const val GENERAL = "general"
 
         /** Upload purpose of the applicant's documents (`POST uploads`). */

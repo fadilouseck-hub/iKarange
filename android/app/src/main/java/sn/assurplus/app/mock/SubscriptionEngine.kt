@@ -84,6 +84,7 @@ data class MockSubscriptionFixture(
         val surchargeFromAge: Int,
         val surchargeToAge: Int,
         val surchargeRate: Int,
+        val maxSpouses: Int = 4,
     )
 }
 
@@ -110,6 +111,9 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
     )
 
     val questionnaire: SubscriptionQuestionnaire get() = fixture.questionnaire
+
+    /** Spouses allowed per application: the fixture's (staff) setting, as the server. */
+    val maxSpouses: Int get() = questionnaire.rules?.maxSpouses ?: fixture.settings.ageRules.maxSpouses
 
     fun formula(id: String?): MockSubscriptionFixture.Formula? = fixture.formulas.firstOrNull { it.id == id }
 

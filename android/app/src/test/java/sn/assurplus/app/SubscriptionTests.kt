@@ -509,6 +509,36 @@ class SubscriptionFlowTests {
         assertEquals(policy.id, home.application?.policy?.id)
     }
 
+    @Test fun spouseLimitComesFromTheServer() = runTest {
+        assertEquals(4, SubscriptionViewModel(mockEnvironment(), backgroundScope).also { it.load() }.maxSpouses) // fixture
+
+        // Staff lowered it to 2 in the back office (`rules.maxSpouses` of GET subscription/questionnaire).
+        fun withMaxSpouses(value: Int?) = mockEnvironment { server ->
+            object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    val response = server.send(request)
+                    if (!request.url.endsWith("subscription/questionnaire")) return response
+                    val body = response.body.decodeToString().replace("\"maxSpouses\":4", if (value == null) "\"x\":0" else "\"maxSpouses\":$value")
+                    return response.copy(body = body.toByteArray())
+                }
+            }
+        }
+        val model = SubscriptionViewModel(withMaxSpouses(2), backgroundScope)
+        model.load()
+        assertEquals(2, model.maxSpouses)
+        model.addDependent(MemberRelation.spouse, "Awa", "Fall", yearsAgo(40), Gender.female)
+        assertTrue(model.canAddSpouse)
+        model.addDependent(MemberRelation.spouse, "Fatou", "Fall", yearsAgo(38), Gender.female)
+        assertFalse(model.canAddSpouse)
+        model.addDependent(MemberRelation.spouse, "Aminata", "Fall", yearsAgo(35), Gender.female)
+        assertEquals(2, model.spouseCount)
+
+        // An older server without the setting: fallback 4.
+        val old = SubscriptionViewModel(withMaxSpouses(null), backgroundScope)
+        old.load()
+        assertEquals(SubscriptionViewModel.DEFAULT_MAX_SPOUSES, old.maxSpouses)
+    }
+
     @Test fun reviewDecisionIsNotAutoApproved() = runTest {
         val env = mockEnvironment()
         val model = SubscriptionViewModel(env, backgroundScope)
@@ -656,10 +686,10 @@ class SubscriptionFlowTests {
             assertEquals("incomplete", (e as APIError.Server).code)
             assertTrue(e.fieldErrors["missing"].orEmpty().contains("Questionnaire de Awa"))
         }
-        // More spouses than the limit are refused (polygamous households may declare up to MAX_SPOUSES).
+        // More spouses than the limit are refused (polygamous households may declare up to `rules.maxSpouses`).
         try {
             val spouse = ApplicationMember("m2", MemberRelation.spouse, "A", "B", yearsAgo(30), Gender.female)
-            val spouses = (0..SubscriptionViewModel.MAX_SPOUSES).map { spouse.copy(ref = "m${it + 2}") }
+            val spouses = (0..subscriptionFixture.questionnaire.rules!!.maxSpouses!!).map { spouse.copy(ref = "m${it + 2}") }
             api.saveApplication(ApplicationUpdate("frm_1", null, null, listOf(principal) + spouses, emptyList()))
             fail("expected 422")
         } catch (e: APIError) {

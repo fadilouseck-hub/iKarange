@@ -196,6 +196,7 @@ function route(string $uri, string $method): void
         'GET /api/actes'                     => 'api/actes/index.php',
         'POST /api/actes'                    => 'api/actes/index.php',
         'POST /api/actes/import'             => 'api/actes/import.php',
+        'POST /api/actes/desactiver-test'    => 'api/actes/desactiver-test.php',
         'GET /api/actes/export'              => 'api/actes/export.php',
         'GET /api/actes/politique'           => 'api/actes/politique.php',
         'POST /api/actes/politique'          => 'api/actes/politique.php',

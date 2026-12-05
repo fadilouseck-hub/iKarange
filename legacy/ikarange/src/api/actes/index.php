@@ -5,7 +5,8 @@
  *
  *   GET    /api/actes?q=&type_acte=&statut=actif|inactif&page=&per_page=
  *          → {data: [{id, code, libelle, type_acte, sous_type_acte, montant, is_active, nb_pec, created_at, updated_at}],
- *             total, page, pages, per_page, compteurs: {total, actifs, inactifs}}
+ *             total, page, pages, per_page, compteurs: {total, actifs, inactifs, test_actifs}}
+ *          test_actifs: active fictional acts (code "TEST-…", database/samples/actes-test.csv)
  *   GET    /api/actes?usage=pec&type_acte=&q=   active acts for the prise en charge forms of the back-office
  *          (permission "pec" or "nomenclature") → {data: [{id, code, libelle, type_acte, sous_type_acte, montant}]}
  *   POST   /api/actes          {code, libelle, type_acte, sous_type_acte, montant, is_active} → 201 {ok, id}
@@ -125,9 +126,11 @@ if ($method === 'GET') {
     $stmt = $pdo->prepare('SELECT COUNT(*) AS total, COALESCE(SUM(is_active = 1), 0) AS actifs FROM actes_medicaux WHERE org_id = ?');
     $stmt->execute([$oid]);
     $c = $stmt->fetch();
+    $testActifs = ActesMedicaux::activeTestCount($pdo, $oid);
     jsonResponse([
         'data' => $data, 'total' => $total, 'page' => $page, 'pages' => $pages, 'per_page' => $perPage,
-        'compteurs' => ['total' => (int)$c['total'], 'actifs' => (int)$c['actifs'], 'inactifs' => (int)$c['total'] - (int)$c['actifs']],
+        'compteurs' => ['total' => (int)$c['total'], 'actifs' => (int)$c['actifs'], 'inactifs' => (int)$c['total'] - (int)$c['actifs'],
+            'test_actifs' => $testActifs],
     ]);
 }
 

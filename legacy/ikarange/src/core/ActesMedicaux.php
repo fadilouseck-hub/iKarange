@@ -273,6 +273,31 @@ final class ActesMedicaux
         return ['nouveaux' => count($plan['create']), 'modifies' => count($plan['update']), 'desactives' => count($plan['deactivate'])];
     }
 
+    // ── Test acts ───────────────────────────────────────
+
+    /**
+     * Code prefix of the fictional acts (database/samples/actes-test.csv) loaded until the insurer's list arrives:
+     * deactivateTestCodes() switches them off once the real list is imported (never deleted: prises en charge keep
+     * their snapshot of code and label).
+     */
+    public const TEST_PREFIX = 'TEST-';
+
+    /** Number of active acts whose code starts with TEST_PREFIX (any case). */
+    public static function activeTestCount(PDO $pdo, int $orgId): int
+    {
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM actes_medicaux WHERE org_id = ? AND is_active = 1 AND UPPER(code) LIKE ?');
+        $stmt->execute([$orgId, self::TEST_PREFIX . '%']);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /** Deactivates every active act whose code starts with TEST_PREFIX (any case). @return int acts deactivated */
+    public static function deactivateTestCodes(PDO $pdo, int $orgId): int
+    {
+        $stmt = $pdo->prepare('UPDATE actes_medicaux SET is_active = 0 WHERE org_id = ? AND is_active = 1 AND UPPER(code) LIKE ?');
+        $stmt->execute([$orgId, self::TEST_PREFIX . '%']);
+        return $stmt->rowCount();
+    }
+
     /** Errors capped at MAX_ERRORS, then "… N autre(s) erreur(s)". */
     public static function capErrors(array $errors): array
     {

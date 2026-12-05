@@ -1,0 +1,29 @@
+# VALEURS DE TEST FICTIVES - codes TEST-, tarifs arrondis inventés : à remplacer par la nomenclature réelle de l'assureur, puis "Désactiver les codes TEST-"
+Code;Libellé;Type d'acte;Sous-type;Tarif (FCFA);Actif
+TEST-CS-GEN;Consultation de médecine générale (test);Consultation;;10000;Oui
+TEST-CS-SPE;Consultation de spécialiste (test);Consultation;;20000;Oui
+TEST-CS-PED;Consultation pédiatrique (test);Consultation;;15000;Oui
+TEST-CS-URG;Consultation d'urgence (test);Consultation;;25000;Oui
+TEST-AN-NFS;Numération formule sanguine (test);Analyse;;5000;Oui
+TEST-AN-GLY;Glycémie à jeun (test);Analyse;;3000;Oui
+TEST-AN-PALU;Goutte épaisse paludisme (test);Analyse;;4000;Oui
+TEST-AN-BILAN;Bilan lipidique (test);Analyse;;15000;Oui
+TEST-IM-RXT;Radiographie thoracique (test);Imagerie;;15000;Oui
+TEST-IM-ECHO;Échographie abdominale (test);Imagerie;;25000;Oui
+TEST-IM-SCAN;Scanner cérébral (test);Imagerie;;80000;Oui
+TEST-HO-JOUR;Journée d'hospitalisation, chambre commune (test);Hospitalisation;;30000;Oui
+TEST-HO-PRIV;Journée d'hospitalisation, chambre individuelle (test);Hospitalisation;;50000;Oui
+TEST-HO-REA;Journée de réanimation (test);Hospitalisation;;100000;Oui
+TEST-CH-APP;Appendicectomie (test);Chirurgie;;300000;Oui
+TEST-CH-HER;Cure de hernie (test);Chirurgie;;250000;Oui
+TEST-DE-SOIN;Soin dentaire simple (test);Dentaire;;10000;Oui
+TEST-DE-EXT;Extraction dentaire (test);Dentaire;;15000;Oui
+TEST-DE-DET;Détartrage (test);Dentaire;;20000;Oui
+TEST-OP-CS;Consultation ophtalmologique (test);Optique;;15000;Oui
+TEST-OP-VERRE;Paire de verres correcteurs (test);Optique;;50000;Oui
+TEST-OP-MONT;Monture (test);Optique;;40000;Oui
+TEST-MA-SIMPLE;Accouchement simple (test);Maternité;Accouchement simple;100000;Oui
+TEST-MA-CESAR;Césarienne (test);Maternité;Accouchement chirurgical;400000;Oui
+TEST-MA-CPN;Consultation prénatale (test);Maternité;Suivi pré/post-natal;10000;Oui
+TEST-PH-ORD;Délivrance d'ordonnance (test);Pharmacie;;5000;Oui
+TEST-AU-KINE;Séance de kinésithérapie (test);Autre;;10000;Oui

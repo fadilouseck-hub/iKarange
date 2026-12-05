@@ -2453,6 +2453,73 @@ try {
         echo "  skip node --check: node not found\n";
     }
 
+    step('Fictional test acts (database/samples/actes-test.csv): import, "Acte" field per type, deactivation of TEST- codes');
+    $sample = (string)file_get_contents("$site/database/samples/actes-test.csv");
+    ok(str_contains(strtok($sample, "\n"), 'TEST') && !preg_match('/^(?!#|Code;)(?!TEST-)/m', trim($sample)),
+        'sample file: header comment says test values, every code starts with TEST-');
+    $r = $s['admin']->upload('/api/actes/import', ['file' => upload('actes-test.csv', $sample, 'text/csv'), 'mode' => 'preview']);
+    ok($r['status'] === 200 && ($r['json']['nb_erreurs'] ?? -1) === 0 && ($r['json']['nouveaux'] ?? 0) === 27, 'sample: preview through the normal import, 27 new acts, no error', why($r));
+    $r = $s['admin']->upload('/api/actes/import', ['file' => upload('actes-test.csv', $sample, 'text/csv'), 'mode' => 'apply']);
+    ok($r['status'] === 200 && ($r['json']['nouveaux'] ?? 0) === 27, 'sample: imported', why($r));
+    $perType = [];
+    foreach (array_keys(TiersPayant::TYPES_ACTE) as $type) {
+        $r = $s['clinique']->get("/api/tiers-payant/actes?type_acte=$type");
+        $test = array_values(array_filter($r['json']['data'] ?? [], fn($a) => str_starts_with($a['code'], 'TEST-')));
+        $bad = array_filter($test, fn($a) => $a['type_acte'] !== $type || (int)$a['montant'] <= 0 || (int)$a['montant'] % 1000 !== 0);
+        $perType[$type] = $bad ? -1 : count($test);
+    }
+    ok($perType === ['consultation' => 4, 'hospitalisation' => 3, 'pharmacie' => 1, 'analyse' => 4, 'imagerie' => 3, 'chirurgie' => 2,
+        'dentaire' => 3, 'optique' => 3, 'maternite' => 3, 'autre' => 1],
+        '"Acte" field after "Type d\'acte" (provider portal): the test acts of each type, each with its round tariff', json_encode($perType));
+    $r = $s['clinique']->get('/api/tiers-payant/actes?type_acte=maternite&sous_type_acte=maternite_chirurgicale');
+    ok(array_column(array_filter($r['json']['data'] ?? [], fn($a) => str_starts_with($a['code'], 'TEST-')), 'code') === ['TEST-MA-CESAR'],
+        'maternité sub-type "Accouchement chirurgical": only its test act');
+    $r = $s['admin']->get('/api/actes?usage=pec&type_acte=dentaire');
+    ok(count(array_filter($r['json']['data'] ?? [], fn($a) => str_starts_with($a['code'], 'TEST-DE-'))) === 3, 'back-office prise en charge form: the dentaire test acts');
+    $r = $s['admin']->get('/api/actes?statut=actif');
+    ok(($r['json']['compteurs']['test_actifs'] ?? 0) === 27, 'nomenclature list: 27 active test acts counted (banner "Désactiver les codes TEST-")');
+    $page = $s['admin']->page('/nomenclature-actes');
+    ok(str_contains($page['body'], 'compteurs.test_actifs > 0') && str_contains($page['body'], "'/api/actes/desactiver-test'"), 'nomenclature page: "Désactiver les codes TEST-" action');
+    $r = $s['pecOnly']->post('/api/actes/desactiver-test', []);
+    $r2 = $s['admin']->post('/api/actes/desactiver-test', [], false);
+    ok($r['status'] === 403 && $r2['status'] === 403, 'deactivating test codes: permission "nomenclature" and CSRF required', why($r) . ' ' . why($r2));
+    $r = $s['admin']->post('/api/actes/desactiver-test', []);
+    $left = $s['clinique']->get('/api/tiers-payant/actes');
+    $stillOther = count(array_filter($left['json']['data'] ?? [], fn($a) => !str_starts_with($a['code'], 'TEST-')));
+    ok($r['status'] === 200 && ($r['json']['desactives'] ?? 0) === 27 && !array_filter($left['json']['data'] ?? [], fn($a) => str_starts_with($a['code'], 'TEST-'))
+        && $stillOther > 0 && ($s['admin']->get('/api/actes')['json']['compteurs']['test_actifs'] ?? -1) === 0,
+        '"Désactiver les codes TEST-": the 27 test acts leave the "Acte" field, the other acts stay', why($r));
+    exec('cd ' . escapeshellarg($site) . ' && ' . escapeshellarg(PHP_BINARY) . " database/import_actes.php database/samples/actes-test.csv --org=$oa --apply --desactiver-test 2>&1", $cliOut, $cliCode);
+    ok($cliCode === 0 && str_contains(implode("\n", $cliOut), 'Imported: 0 added, 27 updated') && str_contains(implode("\n", $cliOut), 'Test acts deactivated: 27.'),
+        'CLI import_actes.php: re-import reactivates them, --desactiver-test switches them off again', implode(' | ', $cliOut));
+
+    step('Mobile API: no catalogue price (act tariff, medicine price) in any member response');
+    $r = http('POST', '/api/mobile/v1/auth/login', ['identifier' => "tp.membre.$stamp", 'password' => $password]);
+    $mToken = $r['json']['tokens']['accessToken'] ?? '';
+    ok($r['status'] === 200 && $mToken !== '', 'member signed in to the mobile API', why($r));
+    /** Keys anywhere in a decoded JSON value. */
+    $keysOf = function (mixed $v) use (&$keysOf): array {
+        if (!is_array($v)) return [];
+        $keys = [];
+        foreach ($v as $k => $x) { if (is_string($k)) $keys[] = $k; array_push($keys, ...$keysOf($x)); }
+        return $keys;
+    };
+    $priceKey = '/(prix|price|tarif|montant|unit_?cost|cost)/i';
+    $leaks = [];
+    foreach (['prescriptions', 'teleconsultations', 'me', 'me/dashboard', 'me/card', 'claims', 'claim-types', 'dependents', 'providers', 'notifications'] as $route) {
+        $r = http('GET', "/api/mobile/v1/$route", null, ['headers' => ['Accept: application/json', "Authorization: Bearer $mToken"]]);
+        if ($r['status'] !== 200) { $leaks[] = "$route → {$r['status']}"; continue; }
+        foreach (array_unique($keysOf($r['json'])) as $k) if (preg_match($priceKey, $k)) $leaks[] = "$route: $k";
+        if ($route === 'prescriptions') $prescriptions = $r;
+    }
+    ok(!$leaks, 'mobile responses (prescriptions, teleconsultations, me, dashboard, card, claims, claim types, dependents, providers, notifications): no price / tariff field', implode(', ', $leaks));
+    $mine = array_values(array_filter($prescriptions['json']['prescriptions'] ?? [], fn($o) => ($o['number'] ?? '') === $o1Numero))[0] ?? [];
+    $lineKeys = array_unique(array_merge(...array_map('array_keys', $mine['lines'] ?? [[]])));
+    sort($lineKeys);
+    ok(count($mine['lines'] ?? []) === 3 && $lineKeys === ['dispensed', 'dosage', 'id', 'label', 'prescribed', 'remaining']
+        && !preg_match('/prix|price|tarif|montant/i', $prescriptions['body']),
+        'GET prescriptions: the ORD number and its lines (label, dosage, quantities) without any price', json_encode($lineKeys));
+
     $after = $footprint();
     ok($after === $footprintBefore, 'nothing changed outside the fictional organizations',
         implode(', ', array_keys(array_diff_assoc($after, $footprintBefore)))); // table names only (counts / ids of real data are not printed)

@@ -62,6 +62,18 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_
     Un code d&eacute;j&agrave; pr&eacute;sent est mis &agrave; jour.
   </div>
 
+  <!-- Fictional test acts (codes TEST-…): switched off once the insurer's list is imported -->
+  <template x-if="compteurs.test_actifs > 0">
+    <div class="alert alert-warning py-2 px-3 small d-flex flex-wrap align-items-center justify-content-between gap-2" id="actes-test">
+      <span><i class="bx bx-test-tube"></i>
+        <strong x-text="compteurs.test_actifs + ' acte(s) de test actif(s)'"></strong> (codes <code>TEST-</code>, tarifs fictifs).
+        D&eacute;sactivez-les apr&egrave;s l'import de la nomenclature r&eacute;elle de l'assureur.</span>
+      <button class="btn btn-sm btn-outline-danger" @click="deactivateTest()" :disabled="deactivatingTest">
+        <i class="bx bx-block"></i> D&eacute;sactiver les codes TEST-
+      </button>
+    </div>
+  </template>
+
   <!-- Staff rule: amount above the act's tariff (every prise en charge form) -->
   <div class="ik-card mb-3" id="nomenclature-politique">
     <div class="d-flex flex-wrap align-items-center gap-2">
@@ -333,7 +345,8 @@ function nomenclaturePage() {
     total: 0,
     page: 1,
     pages: 1,
-    compteurs: { total: 0, actifs: 0, inactifs: 0 },
+    compteurs: { total: 0, actifs: 0, inactifs: 0, test_actifs: 0 },
+    deactivatingTest: false,
     search: '',
     filterType: '',
     filterStatut: 'actif',
@@ -418,6 +431,19 @@ function nomenclaturePage() {
       } catch (e) {
         toast(e.error || 'Erreur', 'error');
       }
+    },
+
+    async deactivateTest() {
+      if (!confirm('Désactiver les ' + this.compteurs.test_actifs + ' acte(s) de test (codes TEST-) ? Ils ne seront plus proposés aux prestataires.')) return;
+      this.deactivatingTest = true;
+      try {
+        const res = await api('/api/actes/desactiver-test', { method: 'POST', body: {} });
+        toast(res.message || 'Actes de test désactivés', 'success');
+        await this.load();
+      } catch (e) {
+        toast(e.error || 'Erreur', 'error');
+      }
+      this.deactivatingTest = false;
     },
 
     // ── Import: preview (nothing written), then apply ──

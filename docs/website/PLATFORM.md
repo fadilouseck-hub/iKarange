@@ -58,8 +58,17 @@ Administrators see every module. **Existing access profiles do not get the four 
   organization, who and when kept): `signaler` (default: accepted, flagged `[TARIF NOMENCLATURE]` for staff),
   `plafonner` (brought down to the tariff) or `refuser` (error). `TP_DEPASSEMENT_TARIF` in `.env` is only the default
   until staff save a value (`src/core/PlatformSettings.php`, table `platform_settings`).
-- The insurer's list (Imed procedures with tariffs) is **not loaded yet**: import it from the page once received.
-  The tariffs are the insurer's data: never commit the file.
+- Official template ("Télécharger le modèle"): `Code | Libellé | Type d'acte | Sous-type | Tarif (FCFA) | Actif`
+  (required: Code, Libellé, Type d'acte, Tarif).
+- The insurer's list (Imed procedures with tariffs) is **not loaded yet**. Until it arrives, the committed fictional
+  sample `legacy/ikarange/database/samples/actes-test.csv` (27 acts, codes `TEST-`, invented round tariffs, every
+  type of care) fills the "Acte" field. Once the real list is imported, the banner **"Désactiver les codes TEST-"** on
+  Nomenclature des actes (`POST /api/actes/desactiver-test`) or `--desactiver-test` of the CLI switches them off
+  (never deleted: prises en charge keep their snapshot). The real tariffs are the insurer's data: never commit them.
+- CLI: `php database/import_actes.php <file> [--org=ID] [--apply] [--desactiver-absents] [--desactiver-test]`
+  (check only without `--apply`; prints counts per type, never a tariff).
+- Tariffs and prices are for staff and providers only. The mobile API and the member portal never send an act
+  tariff or a medicine price (test: `dev/test-tiers-payant.php`, step "Mobile API: no catalogue price").
 
 ## Medication catalogue
 
@@ -176,11 +185,22 @@ or needs a secret; the scripts read the server `.env`.
    Without `--org` it uses the online-subscription organization (`SUBSCRIPTION_ORG_ID`, else slug `assurplus`, else
    the first active one) and prints which one: check it is the Assur Plus organization. The check prints counts and
    families, never prices. Re-running updates prices by NOART. Staff can also import it from the Médicaments page.
-   The acts list (Nomenclature des actes) is imported from its page when the insurer sends it.
-6. **`.env` (optional):** `TELECONSULT_STUN_URLS` / `TELECONSULT_TURN_*` (a TURN server is recommended for
+6. **Acts nomenclature.** Until the insurer's list arrives, load the fictional sample (codes `TEST-`): from
+   Nomenclature des actes › "Importer un fichier Excel/CSV" with `database/samples/actes-test.csv`, or
+   ```
+   php database/import_actes.php database/samples/actes-test.csv --org=ID            # check only
+   php database/import_actes.php database/samples/actes-test.csv --org=ID --apply    # write (27 test acts)
+   ```
+   When the real list arrives (keep it outside the site folder, like the medicines), import it the same way and switch
+   the test acts off in the same run:
+   ```
+   php database/import_actes.php /path/outside/the/site/actes.xlsx --org=ID --apply --desactiver-test
+   ```
+   or import it from the page, then click "Désactiver les codes TEST-". `--org` as for the medicines.
+7. **`.env` (optional):** `TELECONSULT_STUN_URLS` / `TELECONSULT_TURN_*` (a TURN server is recommended for
    teleconsultation); `MOBILE_APP_BRAND` only to override the mobile apps' brand (default `assurplus`).
    `TP_DEPASSEMENT_TARIF` and `ORDONNANCE_VALIDITE_JOURS` are defaults only: staff set them in the back office.
-7. **Post-deploy checks** (the scripts print most of them):
+8. **Post-deploy checks** (the scripts print most of them):
    - `https://ikarange.mcedge.sn/login` → 200 with the I'KARANGE logo; `https://assurplus.mcedge.sn/login` → 200 with
      the Assur Plus logo and no "I'KARANGE" anywhere.
    - Without a session: `/souscriptions`, `/ordonnances` → 302; `/api/souscriptions`, `/api/ordonnances`,
@@ -189,10 +209,11 @@ or needs a secret; the scripts read the server `.env`.
      Téléconsultations for an administrator; the top bar shows "Assur Plus" (not "I'KARANGE"); Médicaments lists the
      imported count; a provider invoice can be set to Rejetée with a reason; an invoice set to Payée shows the full
      amount paid.
-   - Provider portal (tiers payant): tabs Mes factures, Ordonnances, Téléconsultation open.
-   - Mobile app: sign in, "Mes ordonnances" shows the ORD number, the Wallet card says "Assur Plus".
+   - Provider portal (tiers payant): tabs Mes factures, Ordonnances, Téléconsultation open; in a prise en charge, the
+     "Acte" field after "Type d'acte" lists the acts of that type with their tariff.
+   - Mobile app: sign in, "Mes ordonnances" shows the ORD number and no price, the Wallet card says "Assur Plus".
    - `php database/upgrade_platform.php` and `php database/fix_paid_invoices.php` both report nothing left to do.
-8. **Rollback:** `tar xzf backups/pre-website-<stamp>.tgz` and `tar xzf backups/pre-mobile-api-<stamp>.tgz` (site
+9. **Rollback:** `tar xzf backups/pre-website-<stamp>.tgz` and `tar xzf backups/pre-mobile-api-<stamp>.tgz` (site
    root) restore the code; the schema changes are additive and can stay. Restore the dump of step 1 only if data must
    be rolled back (the data fix of step 4 is the only change to existing rows besides the profile grants).
 

@@ -104,6 +104,8 @@ FILES=(
   database/upgrade_platform.php
   database/import_medicaments.php
   database/fix_paid_invoices.php
+  database/import_actes.php
+  database/samples/actes-test.csv
   src/core/AccessControl.php
   src/core/Invoices.php
   src/core/Spreadsheet.php
@@ -153,6 +155,7 @@ FILES=(
   src/api/utilisateurs-prestataires/update.php
   src/api/actes/index.php
   src/api/actes/import.php
+  src/api/actes/desactiver-test.php
   src/api/actes/export.php
   src/api/actes/politique.php
   src/api/medicaments/index.php
@@ -232,7 +235,7 @@ echo "→ Backing up files that will change"
 "${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-website-$STAMP.tgz \$(for f in ${FILES[*]}; do test -f \"\$f\" && echo \"\$f\"; done)"
 
 echo "→ Uploading"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database public/images/assurplus public/js src/api/acces src/api/actes src/api/medicaments src/api/ordonnances src/api/teleconsultations src/api/portail-adherent src/api/tiers-payant"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database database/samples public/images/assurplus public/js src/api/acces src/api/actes src/api/medicaments src/api/ordonnances src/api/teleconsultations src/api/portail-adherent src/api/tiers-payant"
 echo "→ Database upgrade first (new tables and columns; the new code reads them)"
 for f in "${SCHEMA_FILES[@]}"; do
   scp -o ControlPath="$CONTROL" -q "$LOCAL/$f" "$TARGET:$REMOTE_DIR/$f"

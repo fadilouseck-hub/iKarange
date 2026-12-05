@@ -68,7 +68,15 @@ Who approves: any user with the `souscriptions` permission (see OPEN-QUESTIONS 1
 Formulas (annual limit per person and per family), price tables, guarantees with their claim settings (type of care,
 rate, ceiling, period), the *provisoire* flag, the settings (age rules, waiting periods, insurer notification
 e-mails, S/P brackets, payment-link validity, member-number prefix) and the matrix editor (levels/rates/exclusions
-per questionnaire item, JSON import/export). See §5 to load or update the barèmes.
+per questionnaire item). The matrix is imported and exported as an **Excel (.xlsx) or CSV** file ("Importer un
+fichier Excel/CSV", "Exporter (Excel)", "CSV"; with no matrix yet, "Télécharger le modèle" gives every questionnaire
+item without rule): one sheet with a "Paramètre | Valeur" block (version, source, families surcharged at most,
+confidential), a "Famille | Libellé" block and the affections table ("Identifiant | Affection | Groupe | Règle |
+Famille | Niv. 3 : taux % | Niv. 2 possible | Exclusion (niv. 4) | À définir"; Oui/Non, rate = integer 0-500). Edit
+it in Excel without changing the headers or the identifiers; an import becomes a new active version. A file with an
+error is refused as a whole, the message giving the line and the item (never the value). A JSON file in the stored
+format is still accepted. The exported file holds the insurer's confidential values: do not e-mail or share it
+outside the insurer and the owner. See §5 to load or update the barèmes.
 
 ### 2.3 Ajustement annuel (`/ajustement-annuel`)
 
@@ -195,7 +203,11 @@ stored or printed. Each script backs up the files it replaces and prints the res
      If the file is already in place when the subscription is first used and no matrix exists yet, the server
      imports it by itself ("import automatique"); the script is for later updates;
    - then delete the copied file from the server, or keep it only in that git-ignored location;
-   - alternative: the JSON import of the matrix editor in Barèmes de cotation (same file).
+   - the CLI also reads an Excel (.xlsx) or CSV file in the format of the back-office export:
+     `php database/import_subscription_matrix.php config/subscription/matrix.local.xlsx --dry-run`
+     (`config/subscription/*.local.*` files are git-ignored), then without `--dry-run`;
+   - alternative: "Importer un fichier Excel/CSV" in Barèmes de cotation › Matrice médicale (an Excel or CSV file
+     in the format of "Exporter (Excel)"; the JSON file is accepted too).
    Without an active matrix nothing breaks: no surcharge is computed, every application goes to review and the
    estimate says "Tarification par l'assureur".
 6. **Confidential barème** — same rule, the file is never committed and never uploaded by the deploy scripts:

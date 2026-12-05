@@ -303,13 +303,28 @@ require basePath('src/views/layout.php');
           <template x-if="!matrix.active"><div class="row-name" style="color:#c62828;">Aucune matrice charg&eacute;e</div></template>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
-          <label class="btn btn-sm btn-light" style="margin:0;">
-            <i class="bx bx-upload"></i> Importer un fichier JSON
-            <input type="file" accept="application/json,.json" style="display:none;" @change="importMatrix($event)">
+          <label class="btn btn-sm btn-light" style="margin:0;" :class="{ disabled: importing }">
+            <i class="bx" :class="importing ? 'bx-loader-alt bx-spin' : 'bx-upload'"></i> Importer un fichier Excel/CSV
+            <input type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:none;" :disabled="importing" @change="importMatrix($event)">
           </label>
-          <a class="btn btn-sm btn-light" :class="{ disabled: !matrix.active }" href="/api/baremes-cotation/matrix/export"><i class="bx bx-download"></i> Exporter (JSON)</a>
+          <a class="btn btn-sm btn-light" href="/api/baremes-cotation/matrix/export?format=xlsx" x-show="matrix.active"><i class="bx bx-download"></i> Exporter (Excel)</a>
+          <a class="btn btn-sm btn-light" href="/api/baremes-cotation/matrix/export?format=xlsx" x-show="!matrix.active" title="Toutes les affections du questionnaire, sans r&egrave;gle : &agrave; remplir puis importer"><i class="bx bx-download"></i> T&eacute;l&eacute;charger le mod&egrave;le</a>
+          <a class="btn btn-sm btn-light" href="/api/baremes-cotation/matrix/export?format=csv" :title="matrix.active ? 'Exporter (CSV, s&eacute;parateur ;)' : 'Mod&egrave;le (CSV, s&eacute;parateur ;)'"><i class="bx bx-download"></i> CSV</a>
         </div>
       </div>
+      <div class="row-sub" style="margin-top:0.5rem;">
+        Formats accept&eacute;s : Excel (.xlsx) ou CSV (s&eacute;parateur ;). Exportez la matrice (ou le mod&egrave;le), modifiez-la dans Excel
+        sans changer les en-t&ecirc;tes ni les identifiants, puis importez-la : elle devient une nouvelle version active.
+      </div>
+      <template x-if="importError">
+        <div style="color:#c62828;font-size:0.82rem;white-space:pre-wrap;margin-top:0.5rem;max-height:240px;overflow:auto;" x-text="importError"></div>
+      </template>
+      <template x-if="importNotes.length">
+        <details style="margin-top:0.6rem;font-size:0.8rem;">
+          <summary style="cursor:pointer;color:#e65100;" x-text="importNotes.length + ' remarque(s) sur le fichier import&eacute;'"></summary>
+          <ul style="margin:0.3rem 0 0;padding-left:1.1rem;"><template x-for="(w, i) in importNotes" :key="i"><li x-text="w"></li></template></ul>
+        </details>
+      </template>
       <template x-if="matrix.warnings.length">
         <details style="margin-top:0.6rem;font-size:0.8rem;">
           <summary style="cursor:pointer;color:#e65100;" x-text="matrix.warnings.length + ' remarque(s) de validation'"></summary>
@@ -351,7 +366,7 @@ require basePath('src/views/layout.php');
                       <div class="row-sub" x-text="fmtDateTimeLocal(v.createdAt) + ' · ' + v.items + ' affection(s) · ' + (v.source || '')"></div>
                     </div>
                     <div style="white-space:nowrap;">
-                      <a class="action-btn download" title="Exporter" :href="'/api/baremes-cotation/matrix/export?id=' + v.id"><i class="bx bx-download"></i></a>
+                      <a class="action-btn download" title="Exporter (Excel)" :href="'/api/baremes-cotation/matrix/export?format=xlsx&amp;id=' + v.id"><i class="bx bx-download"></i></a>
                       <button class="action-btn edit" title="R&eacute;activer" x-show="!v.isActive" @click="activateVersion(v)"><i class="bx bx-revision"></i></button>
                     </div>
                   </li>
@@ -570,6 +585,9 @@ function baremesCotationPage() {
     matrix: { active: null, versions: [], items: [], warnings: [] },
     matrixLoaded: null,
     edit: null,
+    importing: false,
+    importError: '',
+    importNotes: [],
     matrixError: '',
 
     init() {
@@ -766,7 +784,8 @@ function baremesCotationPage() {
       } else {
         const seen = new Set();
         for (const it of this.matrix.items) {
-          if (it.section === 'diseases' && !seen.has(it.questionId)) { seen.add(it.questionId); families.push({ id: it.questionId, label: it.questionLabel }); }
+          // One family per pathology question (not the yes/no "grossesse" question, scored in "gynecologie").
+          if (it.section === 'diseases' && it.questionId === it.defaultFamily && !seen.has(it.questionId)) { seen.add(it.questionId); families.push({ id: it.questionId, label: it.questionLabel }); }
         }
         families.push({ id: 'lifestyle', label: 'Mode de vie' }, { id: 'history', label: 'Antécédents' });
       }
@@ -854,14 +873,20 @@ function baremesCotationPage() {
       if (!confirm('Importer « ' + file.name + ' » comme nouvelle version active de la matrice ?')) return;
       const body = new FormData();
       body.append('file', file);
+      this.importing = true;
+      this.importError = '';
+      this.importNotes = [];
       try {
         const res = await api('/api/baremes-cotation/matrix/import', { method: 'POST', body });
         toast('Matrice importée' + (res.warnings && res.warnings.length ? ' (' + res.warnings.length + ' remarque(s))' : ''), 'success');
+        // Remarks about the file itself (rows ignored…); the questionnaire remarks are listed above after the reload.
+        this.importNotes = (res.warnings || []).filter(w => /^Ligne /.test(w));
         await this.loadMatrix();
       } catch (e) {
-        this.matrixError = e.error || 'Erreur';
+        this.importError = (e.status === 413 ? 'Fichier trop volumineux (2 Mo maximum).' : (e.error || 'Erreur')) + '';
         toast('Import refusé', 'error');
       }
+      this.importing = false;
     },
     async activateVersion(v) {
       if (!confirm('Réactiver la version « ' + v.version + ' » ?')) return;

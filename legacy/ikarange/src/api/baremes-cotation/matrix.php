@@ -8,36 +8,21 @@
  * GET  /api/baremes-cotation/matrix               → {data: {active|null, versions, items, warnings}}
  *        items: the questionnaire's scored items [{id, label, questionId, questionLabel, section, defaultFamily}]
  * POST /api/baremes-cotation/matrix               {data: matrix, version?} → new active version {ok, id, warnings}
- * POST /api/baremes-cotation/matrix/import        multipart "file" (JSON, same format) → {ok, id, warnings}
- * GET  /api/baremes-cotation/matrix/export?id=    JSON file of a version (default: the active one)
+ * POST /api/baremes-cotation/matrix/import        multipart "file": Excel (.xlsx) or CSV in the spreadsheet format of
+ *        SubscriptionMatrix (a JSON file in the format below is still accepted) → {ok, id, warnings}; 422 with the row
+ *        errors (line + item, never a value) joined by "\n"
+ * GET  /api/baremes-cotation/matrix/export?format=xlsx|csv|json&id=
+ *        file of a version (default: the active one; format default xlsx). Without any version (no id, no active
+ *        matrix), xlsx/csv return the empty template (every questionnaire item, Règle = Non) and json 404.
  * POST /api/baremes-cotation/matrix/{id}/activate → {ok}
  *
- * Format: {"version", "source", "rules": {"maxSurchargedFamilies": 2}, "families": {"coeur": "Cœur", …},
- *          "items": {"<item id>": {"family", "level3Rate", "level2Allowed", "exclusion", "toDefine"}}}
+ * JSON format: {"version", "source", "rules": {"maxSurchargedFamilies": 2}, "families": {"coeur": "Cœur", …},
+ *               "items": {"<item id>": {"family", "level3Rate", "level2Allowed", "exclusion", "toDefine"}}}
  */
 
 require __DIR__ . '/../souscriptions/_guard.php';
 
 const SUB_MATRIX_MAX_FILE = 2 * 1024 * 1024;
-
-/** Scored questionnaire items (pathology items and yes/no questions used as matrix items). */
-function subMatrixItems(array $questionnaire): array
-{
-    $fallback = ['tabac' => 'lifestyle', 'alcool' => 'lifestyle', 'hospitalisation' => 'history', 'operation' => 'history', 'grossesse' => 'gynecologie'];
-    $items = [];
-    foreach (SubscriptionQuestionnaire::memberQuestions($questionnaire) as $q) {
-        if (($q['kind'] ?? '') === 'pathologies') {
-            foreach ($q['items'] ?? [] as $item) {
-                $items[] = ['id' => $item['id'], 'label' => $item['label'], 'questionId' => $q['id'], 'questionLabel' => $q['label'],
-                    'section' => $q['section'], 'defaultFamily' => $q['id']];
-            }
-        } elseif (($q['kind'] ?? '') === 'boolean' && isset($fallback[$q['id']])) {
-            $items[] = ['id' => $q['id'], 'label' => $q['label'], 'questionId' => $q['id'], 'questionLabel' => $q['label'],
-                'section' => $q['section'], 'defaultFamily' => $fallback[$q['id']]];
-        }
-    }
-    return $items;
-}
 
 subTry(function () use ($userId) {
     $matrix = subService()->matrix();
@@ -46,18 +31,29 @@ subTry(function () use ($userId) {
     $method = requestMethod();
 
     if ($method === 'GET' && str_ends_with($path, '/export')) {
+        $format = strtolower(trim((string)($_GET['format'] ?? 'xlsx')));
+        if (!in_array($format, ['xlsx', 'csv', 'json'], true)) throw new InvalidArgumentException('Format d\'export inconnu (xlsx, csv ou json).');
         $id = (int)($_GET['id'] ?? 0);
         $version = $id ? $matrix->version($id) : $matrix->active();
-        if (!$version) jsonResponse(['error' => 'Aucune matrice à exporter'], 404);
-        $data = $version['data'];
-        $data['version'] = $data['version'] ?? $version['version'];
-        $name = 'matrice-' . (preg_replace('/[^A-Za-z0-9._-]+/', '_', (string)$version['version']) ?: $version['id']) . '.json';
-        header('Content-Type: application/json; charset=utf-8');
-        header('Content-Disposition: attachment; filename="' . $name . '"');
-        header('X-Content-Type-Options: nosniff');
-        header('Cache-Control: private, no-store');
-        echo json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        exit;
+        if (!$version && ($id || $format === 'json')) jsonResponse(['error' => $id ? 'Version de matrice introuvable' : 'Aucune matrice à exporter'], 404);
+        if ($version) {
+            $data = $version['data'];
+            $data['version'] = $data['version'] ?? $version['version'];
+            $name = 'matrice-' . (preg_replace('/[^A-Za-z0-9._-]+/', '_', (string)$version['version']) ?: $version['id']);
+        } else {
+            $data = null;
+            $name = 'matrice-modele';
+        }
+        if ($format === 'json') {
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . $name . '.json"');
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: private, no-store');
+            echo json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+        $bytes = SubscriptionMatrix::exportFile($data, $questionnaire, $format);
+        Spreadsheet::send($bytes, $name . '.' . $format);
     }
 
     if ($method === 'GET') {
@@ -65,7 +61,7 @@ subTry(function () use ($userId) {
         jsonResponse(['data' => [
             'active' => $active,
             'versions' => $matrix->versions(),
-            'items' => subMatrixItems($questionnaire),
+            'items' => SubscriptionMatrix::scoredItems($questionnaire),
             'warnings' => $active ? SubscriptionMatrix::validate($active['data'], $questionnaire)['warnings'] : [],
         ]]);
     }
@@ -78,17 +74,19 @@ subTry(function () use ($userId) {
 
     if (str_ends_with($path, '/import')) {
         $file = $_FILES['file'] ?? null;
-        if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
-            throw new InvalidArgumentException('Fichier JSON requis.');
+        $error = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if (in_array($error, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) throw new InvalidArgumentException('Fichier trop volumineux (2 Mo maximum).');
+        if (!$file || $error !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
+            throw new InvalidArgumentException('Fichier Excel (.xlsx) ou CSV requis.');
         }
         if ($file['size'] > SUB_MATRIX_MAX_FILE) throw new InvalidArgumentException('Fichier trop volumineux (2 Mo maximum).');
-        $data = json_decode((string)file_get_contents($file['tmp_name']), true);
-        if (!is_array($data)) throw new InvalidArgumentException('Fichier de matrice : JSON invalide.');
+        $name = mb_substr(basename((string)($file['name'] ?? 'matrice.xlsx')), 0, 120);
+        $sheetWarnings = [];
+        $data = SubscriptionMatrix::readFile($file['tmp_name'], $name, $sheetWarnings);
         $check = SubscriptionMatrix::validate($data, $questionnaire);
         if ($check['errors']) throw new InvalidArgumentException(implode("\n", $check['errors']));
-        $name = mb_substr(basename((string)($file['name'] ?? 'matrice.json')), 0, 120);
         $id = $matrix->save($data, 'import ' . $name . ' (back-office)', $userId);
-        jsonResponse(['ok' => true, 'id' => $id, 'warnings' => $check['warnings']], 201);
+        jsonResponse(['ok' => true, 'id' => $id, 'warnings' => array_merge($sheetWarnings, $check['warnings'])], 201);
     }
 
     $input = jsonInput();

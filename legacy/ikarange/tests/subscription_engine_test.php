@@ -583,6 +583,256 @@ test('matrix validation', function () {
         ['errors' => SubscriptionMatrix::validate([])['errors']], 'empty matrix');
 });
 
+// ── Spreadsheet import / export (src/core/Spreadsheet.php, matrix Excel/CSV format) ──
+
+require_once $root . '/src/core/Spreadsheet.php';
+
+/** A temporary file with $bytes, removed at the end of the run. */
+function tempSheet(string $bytes, string $ext): string
+{
+    static $dir = null;
+    if ($dir === null) {
+        $dir = sys_get_temp_dir() . '/ik-sheet-test-' . getmypid();
+        @mkdir($dir, 0700, true);
+        register_shutdown_function(function () use ($dir) {
+            foreach (glob("$dir/*") ?: [] as $file) @unlink($file);
+            @rmdir($dir);
+        });
+    }
+    $path = $dir . '/f' . bin2hex(random_bytes(4)) . '.' . $ext;
+    file_put_contents($path, $bytes);
+    return $path;
+}
+
+/** Deep key sort (MySQL JSON does not keep the key order: only the content is compared). */
+function deepSorted(mixed $value): mixed
+{
+    if (!is_array($value)) return $value;
+    ksort($value);
+    return array_map('deepSorted', $value);
+}
+
+/** Message of the InvalidArgumentException thrown by $fn, null when none. */
+function errorOf(callable $fn): ?string
+{
+    try {
+        $fn();
+        return null;
+    } catch (InvalidArgumentException $e) {
+        return $e->getMessage();
+    }
+}
+
+/** An .xlsx archive made of the given parts (ZipArchive). */
+function zipParts(array $parts): string
+{
+    $tmp = tempnam(sys_get_temp_dir(), 'ikz');
+    $zip = new ZipArchive();
+    $zip->open($tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    foreach ($parts as $name => $content) $zip->addFromString($name, $content);
+    $zip->close();
+    $bytes = (string)file_get_contents($tmp);
+    unlink($tmp);
+    return $bytes;
+}
+
+/** Matrix data read from an import file built from CSV text (rows joined with "\n"). */
+function sheetImport(string $csv): array
+{
+    return SubscriptionMatrix::fromSheetRows(Spreadsheet::parseCsv($csv));
+}
+
+const SHEET_HEAD = "Paramètre;Valeur\nVersion;T-1\n\nFamille;Libellé\ncoeur;Cœur\nlifestyle;Mode de vie\nhistory;Antécédents\n\n"
+    . "Identifiant;Affection;Groupe;Règle;Famille;Niv. 3 : taux %;Niv. 2 possible;Exclusion (niv. 4);À définir\n";
+
+test('matrix spreadsheet: lossless round trip through CSV and XLSX', function () {
+    $q = SubscriptionQuestionnaire::load(dirname(__DIR__));
+    $data = sampleMatrix();
+    // Beyond the sample: a family no item uses, an item unknown to the questionnaire, a 0 rate, extra rules keys,
+    // a label that starts like a formula and needs escaping.
+    $data['families']['vide'] = 'Famille sans affection';
+    $data['families']['coeur'] = '=Cœur & <vaisseaux> "test"';
+    $data['items']['hors_test'] = ['family' => 'history', 'exclusion' => true, 'toDefine' => true];
+    $data['items']['tabac']['level3Rate'] = 0;
+    $data['rules'] += ['seuilTest' => 3, 'noteTest' => 'texte libre', 'ratioTest' => 1.5, 'activeTest' => true];
+    $want = deepSorted(SubscriptionMatrix::validate($data)['data']);
+    $formats = class_exists('ZipArchive') ? ['csv', 'xlsx'] : ['csv'];
+    if (!class_exists('ZipArchive')) $GLOBALS['skipped'][] = 'matrix XLSX round trip (no ZipArchive)';
+    foreach ($formats as $format) {
+        $bytes = SubscriptionMatrix::exportFile($data, $q, $format);
+        $warnings = null;
+        $read = SubscriptionMatrix::readFile(tempSheet($bytes, $format), "matrice.$format", $warnings);
+        same($want, deepSorted(SubscriptionMatrix::validate($read)['data']), "$format: validate(read(export(d))) == validate(d)");
+        same([], $warnings, "$format: no remark");
+        same([], SubscriptionMatrix::validate($read, $q)['errors'], "$format: valid with the questionnaire");
+    }
+    $csv = SubscriptionMatrix::exportFile($data, $q, 'csv');
+    check(str_starts_with($csv, "\xEF\xBB\xBF") && str_contains($csv, "\r\n") && str_contains($csv, "Paramètre;Valeur\r\n"), 'CSV: UTF-8 BOM, CRLF, ";"');
+    check(str_contains($csv, "\"'=Cœur & <vaisseaux> \"\"test\"\"\""), 'CSV: a text starting with "=" is prefixed with "\'" (formula injection)');
+    $rows = SubscriptionMatrix::toSheetRows($data, $q);
+    same(SubscriptionMatrix::SHEET_TITLE, $rows[0][0], 'title row');
+    $header = array_search(SubscriptionMatrix::SHEET_ITEM_HEADER, $rows, true);
+    check(is_int($header), 'affections header row');
+    $ids = array_column(array_slice($rows, $header + 1), 0);
+    same(array_column(SubscriptionMatrix::scoredItems($q), 'id'), array_slice($ids, 0, -1), 'every questionnaire item, in bulletin order');
+    same('hors_test', end($ids), 'items unknown to the questionnaire last');
+    $byId = array_column(array_slice($rows, $header + 1), null, 0);
+    same(['tabac', 'Fumez-vous ?', 'Mode de vie', 'Oui', 'lifestyle', 0, 'Non', 'Non', 'Non'], $byId['tabac'], 'rule row (0 is a real rate)');
+    $withoutRule = array_values(array_diff($ids, array_keys($data['items'])))[0];
+    same(['Non', '', '', '', ''], array_merge(array_slice($byId[$withoutRule], 3, 1), array_slice($byId[$withoutRule], 5)), 'item without rule: Règle = Non, no value');
+    same('Hors questionnaire', $byId['hors_test'][2], 'unknown item group');
+
+    // XLSX details: numbers as numbers, header rows bold, drop-down Oui/Non, the pure-PHP zip writer.
+    if (class_exists('ZipArchive')) {
+        $zip = new ZipArchive();
+        $zip->open(tempSheet(SubscriptionMatrix::exportFile($data, $q, 'xlsx'), 'xlsx'));
+        $sheet = (string)$zip->getFromName('xl/worksheets/sheet1.xml');
+        $zip->close();
+        check(str_contains($sheet, '<formula1>&quot;Oui,Non&quot;</formula1>') && str_contains($sheet, '<autoFilter ref="A'), 'xlsx: Oui/Non list and filter on the affections');
+        check(!str_contains($sheet, '<f>') && !str_contains($sheet, '<f '), 'xlsx: no formula cell');
+        $pure = Spreadsheet::toXlsx($rows, 'Matrice', ['pureZip' => true]);
+        $asText = array_map(fn($r) => array_map(fn($v) => (string)$v, $r), $rows);
+        same(SubscriptionMatrix::fromSheetRows($asText)['data'], SubscriptionMatrix::fromSheetRows(Spreadsheet::read(tempSheet($pure, 'xlsx')))['data'],
+            'xlsx written without ext-zip reads back the same');
+    }
+
+    // Template (no matrix yet): every item without rule, the default families; importing it unchanged is refused.
+    $template = SubscriptionMatrix::toSheetRows(null, $q);
+    $header = array_search(SubscriptionMatrix::SHEET_ITEM_HEADER, $template, true);
+    same(['Non'], array_values(array_unique(array_column(array_slice($template, $header + 1), 3))), 'template: Règle = Non everywhere');
+    $pathologyQuestions = count(array_filter(SubscriptionQuestionnaire::memberQuestions($q), fn($x) => ($x['kind'] ?? '') === 'pathologies'));
+    same($pathologyQuestions + 2, count(SubscriptionMatrix::defaultFamilies($q)), 'template: one family per pathology question + lifestyle + history');
+    check(!isset(SubscriptionMatrix::defaultFamilies($q)['grossesse']), 'template: no "grossesse" family (scored in gynecologie)');
+    $read = SubscriptionMatrix::readFile(tempSheet(SubscriptionMatrix::exportFile(null, $q, 'csv'), 'csv'), 'modele.csv');
+    contains(SubscriptionMatrix::validate($read)['errors'], '« items » manquant', 'template imported unchanged → no rule → refused');
+
+    // JSON is still accepted (by name or by content), invalid JSON is reported as before.
+    same(deepSorted($data), deepSorted(SubscriptionMatrix::readFile(tempSheet(json_encode($data, JSON_UNESCAPED_UNICODE), 'json'), 'matrice.json')), 'JSON file');
+    same(deepSorted($data), deepSorted(SubscriptionMatrix::readFile(tempSheet(json_encode($data), 'xlsx'), 'mal-nommee.xlsx')), 'JSON content whatever the name');
+    same('Fichier de matrice : JSON invalide.', errorOf(fn() => SubscriptionMatrix::readFile(tempSheet('{not json', 'json'), 'casse.json')), 'invalid JSON');
+});
+
+test('matrix spreadsheet: strict values, aliases and row errors (never the value)', function () {
+    // Header aliases, accents/case ignored, Règle inferred, family given by its label, "12 %", Non flags.
+    $r = sheetImport("Matrice (titre ignoré)\n\nparametre;VALEUR\nversion;T-2\nConfidentiel;non\nRègle seuilTest;4\n\n"
+        . "famille;libelle\nCOEUR;Cœur\nlifestyle;Mode de vie\n\nIdentifiant;Dans la matrice;Famille;Taux niveau 3 (%);Exclusion;A definir\n"
+        . "tabac;Oui;lifestyle;12 %;Non;\nhypertension;;coeur;\u{202F}7,0;non;NON\nasthme;Non;coeur;9;;\npalpitations;x;Cœur;0;;\nglaucome;;;;;\n");
+    same([], $r['errors'], 'aliases: no error');
+    same(['tabac' => ['family' => 'lifestyle', 'level3Rate' => 12], 'hypertension' => ['family' => 'coeur', 'level3Rate' => 7],
+        'palpitations' => ['family' => 'coeur', 'level3Rate' => 0]], $r['data']['items'], 'rules read ("Non" is false, empty Règle with a rate = Oui, label → family id)');
+    same(['T-2', false, ['seuilTest' => 4]], [$r['data']['version'], $r['data']['confidential'], $r['data']['rules']], 'parameters');
+    same(1, count($r['warnings']), 'Règle = Non with values: one remark');
+    contains($r['warnings'], 'Ligne 15 (asthme)', 'remark names the line and the item');
+
+    $errorOf = fn(string $row) => implode("\n", sheetImport(SHEET_HEAD . $row . "\n")['errors']);
+    foreach (['peut-être' => 'Exclusion (niv. 4)', 'VRAI?' => 'Exclusion (niv. 4)'] as $bad => $column) {
+        $error = $errorOf("tabac;;;Oui;lifestyle;;;$bad;");
+        check(str_contains($error, 'Ligne 10 (tabac)') && str_contains($error, "« $column » doit valoir Oui ou Non") && !str_contains($error, $bad), "flag \"$bad\" refused, value not echoed");
+    }
+    foreach (['0,2', 'dix', '600', '-1', '12.5'] as $bad) {
+        $error = $errorOf("tabac;;;Oui;lifestyle;$bad;;;");
+        check(str_contains($error, 'Ligne 10 (tabac) : « Niv. 3 : taux % » doit être un entier de 0 à 500') && !str_contains($error, $bad), "rate \"$bad\" refused, value not echoed");
+    }
+    same(['tabac' => ['family' => 'lifestyle', 'level3Rate' => 12]], sheetImport(SHEET_HEAD . "tabac;;;Oui;lifestyle;12,0;;;\n")['data']['items'], 'rate "12,0" = 12');
+    $error = $errorOf("tabac;;;Oui;inconnue;5;;;");
+    check(str_contains($error, 'Ligne 10 (tabac) : famille absente du bloc') && !str_contains($error, 'inconnue'), 'unknown family refused (value not echoed)');
+    check(str_contains($errorOf("tabac;;;peut-être;lifestyle;5;;;"), '« Règle » doit valoir Oui ou Non'), 'Règle must be Oui/Non');
+    check(str_contains($errorOf("tabac;;;Oui;;5;;;"), 'famille manquante'), 'missing family');
+    check(str_contains($errorOf("tabac;;;Oui;lifestyle;5;;;\ntabac;;;Oui;lifestyle;6;;;"), 'Ligne 11 : affection « tabac » en double (déjà ligne 10)'), 'duplicate item');
+    check(str_contains($errorOf("Tabac Fort;;;Oui;lifestyle;5;;;"), 'Ligne 10 : identifiant d\'affection invalide'), 'invalid item id');
+    check(str_contains(implode("\n", sheetImport(str_replace("history;Antécédents\n", "history;Antécédents\ncoeur;Autre libellé\n", SHEET_HEAD))['errors']),
+        'famille « coeur » déjà définie ligne 5 avec un autre libellé'), 'family defined twice with two labels');
+    check(str_contains(implode("\n", sheetImport("Identifiant;Règle;Famille;Niv. 3 : taux %\ntabac;Oui;lifestyle;5\n")['errors']), 'Bloc « Famille | Libellé » introuvable'), 'families block required');
+    check(str_contains(implode("\n", sheetImport("Famille;Libellé\ncoeur;Cœur\n")['errors']), 'Tableau des affections introuvable'), 'affections table required');
+    check(str_contains(implode("\n", sheetImport(str_replace('Version;T-1', "Version;T-1\nVersion;T-2", SHEET_HEAD))['errors']), 'paramètre en double'), 'duplicate parameter');
+    check(str_contains(implode("\n", sheetImport(str_replace('Version;T-1', 'Familles majorées au maximum;3,5', SHEET_HEAD))['errors']), 'entier de 0 à 20'), 'maxSurchargedFamilies integer 0-20');
+    // readFile() joins the row errors; .xls (OLE) is refused with a clear message.
+    $error = errorOf(fn() => SubscriptionMatrix::readFile(tempSheet("\xEF\xBB\xBF" . SHEET_HEAD . "tabac;;;Oui;lifestyle;dix;;;\n", 'csv'), 'm.csv'));
+    check($error !== null && str_contains($error, 'Ligne 10 (tabac)') && !str_contains($error, 'dix'), 'readFile: row errors');
+    $error = errorOf(fn() => SubscriptionMatrix::readFile(tempSheet("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" . str_repeat("\0", 600), 'xls'), 'ancien.xls'));
+    check($error !== null && str_contains($error, '.xlsx'), 'readFile: .xls refused (save as .xlsx or CSV)');
+});
+
+test('spreadsheet reader/writer: encodings, separators, foreign xlsx, refused formats', function () {
+    // CSV: Windows-1252 with ',' (French Excel "CSV" in ANSI), UTF-16 with BOM and tabs, old Mac CR, quotes, NBSP.
+    same([['Identifiant', 'À définir', 'Libellé'], ['coeur', 'Oui', 'Cœur']],
+        Spreadsheet::parseCsv(mb_convert_encoding("Identifiant,À définir,Libellé\r\ncoeur,Oui,Cœur\r\n", 'Windows-1252', 'UTF-8')), 'Windows-1252 + ","');
+    same([['a', 'é'], ['c', 'd']], Spreadsheet::parseCsv("\xFF\xFE" . mb_convert_encoding("a\té\r\nc\td\r\n", 'UTF-16LE', 'UTF-8')), 'UTF-16LE with BOM, tabs');
+    same([['a', 'b'], ['c', 'd']], Spreadsheet::parseCsv("a;b\rc;d\r"), 'CR line endings');
+    same([['x;y', "deux\nlignes", 'il dit "oui"'], [], [], ['z']], Spreadsheet::parseCsv("\"x;y\";\"deux\nlignes\";\"il dit \"\"oui\"\"\"\n\n;\nz\n"), 'quotes, separator and line break inside a cell, blank rows');
+    same([['x', 'y']], Spreadsheet::parseCsv("\u{00A0} x \u{00A0};y;;\n"), 'cells trimmed (also NBSP), trailing empty cells dropped');
+    $csv = Spreadsheet::toCsv([['=1+1', '+x', '-5', '@a', 'ok', 3, 1.5, true, null]]);
+    same("\xEF\xBB\xBF'=1+1;'+x;'-5;'@a;ok;3;1,5;Oui;\r\n", $csv, 'CSV writer: formula injection guard, decimal comma, Oui/Non');
+    same([['=1+1', '+x', '-5', '@a', 'ok', '3', '1,5', 'Oui']], Spreadsheet::parseCsv($csv), 'the guard is removed on import');
+    same('Fichier trop long : 2 lignes maximum.', errorOf(fn() => Spreadsheet::parseCsv("a\nb\nc\n", ['maxRows' => 2])), 'row cap');
+    same(Spreadsheet::MSG_TOO_MANY_CELLS, errorOf(fn() => Spreadsheet::parseCsv("a;b\nc;d\ne\n", ['maxCells' => 4])), 'cell cap (CSV)');
+
+    // Header mapping and values.
+    $columns = ['code' => ['Code', 'Code acte'], 'libelle' => ['Libellé', 'Désignation'], 'tarif' => ['Tarif', 'Prix (F CFA)']];
+    same(['code' => 1, 'libelle' => 2, 'tarif' => 3], Spreadsheet::mapHeader(['N°', ' CODE ACTE ', 'designation', 'Prix (F CFA)', 'Code'], $columns), 'mapHeader: aliases, case, accents, first match wins');
+    $records = Spreadsheet::records([['Catalogue des actes'], [], ['Code', 'Libellé', 'Tarif'], ['A1', 'Consultation', '5 000'], [], ['A2', 'Visite']], $columns, ['code', 'libelle']);
+    same([3, [['line' => 4, 'values' => ['code' => 'A1', 'libelle' => 'Consultation', 'tarif' => '5 000']], ['line' => 6, 'values' => ['code' => 'A2', 'libelle' => 'Visite', 'tarif' => '']]]],
+        [$records['headerLine'], $records['records']], 'records: header found under a title, spreadsheet line numbers, blank rows skipped');
+    contains([(string)errorOf(fn() => Spreadsheet::records([['Nom', 'Prix']], $columns, ['code', 'libelle']))], '« Code », « Libellé »', 'records: missing columns named');
+    same([true, true, true, false, false, false, null, null], array_map([Spreadsheet::class, 'parseBool'], ['OUI', ' x ', 'Vrai', 'Faux', '', 'n', 'peut-être', '✓']), 'parseBool strict');
+    same([1234.5, 1234.0, 12.0, 1234.56, 1234567.0, 0.2, null, null], [Spreadsheet::parseNumber('1 234,5'), Spreadsheet::parseNumber("1\u{202F}234"),
+        Spreadsheet::parseNumber('12 %', true), Spreadsheet::parseNumber('1.234,56'), Spreadsheet::parseNumber('1,234,567'), Spreadsheet::parseNumber('0,2'),
+        Spreadsheet::parseNumber('abc'), Spreadsheet::parseNumber('')], 'parseNumber');
+    same(['A', 'Z', 'AA', 'ZZ', 'AAA'], array_map([Spreadsheet::class, 'columnName'], [0, 25, 26, 701, 702]), 'column names');
+    same([0, 25, 26, 701, 702], array_map([Spreadsheet::class, 'columnIndex'], ['A', 'Z', 'AA', 'ZZ', 'AAA']), 'column indexes');
+
+    // Refused formats.
+    contains([(string)errorOf(fn() => Spreadsheet::read(tempSheet("<html><table><tr><td>x</td></tr></table></html>", 'xls'), 'export.xls'))], 'pas un vrai classeur', 'HTML "Excel" export refused');
+    same(Spreadsheet::MSG_UNKNOWN, errorOf(fn() => Spreadsheet::read(tempSheet("\x00\x01\x02binaire", 'csv'), 'x.csv')), 'binary file refused');
+    same('Fichier vide.', errorOf(fn() => Spreadsheet::read(tempSheet('', 'csv'))), 'empty file refused');
+    if (!class_exists('ZipArchive')) {
+        $GLOBALS['skipped'][] = 'xlsx reader tests (no ZipArchive)';
+        return;
+    }
+    same(Spreadsheet::MSG_ODS, errorOf(fn() => Spreadsheet::read(tempSheet(zipParts(['mimetype' => 'application/vnd.oasis.opendocument.spreadsheet', 'content.xml' => '<x/>']), 'ods'))), '.ods refused');
+
+    // A workbook as other tools write it: hidden first sheet, sheet and shared strings found through the relationships,
+    // rich text + phonetic runs, cells without "r", float noise, boolean, formula (cached value), error, far column.
+    $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    $sheet = fn(string $data) => '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="' . $main . '"><sheetData>' . $data . '</sheetData></worksheet>';
+    $parts = [
+        '[Content_Types].xml' => '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        '_rels/.rels' => '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="' . $rel . '/officeDocument" Target="/xl/workbook.xml"/></Relationships>',
+        'xl/workbook.xml' => '<?xml version="1.0"?><workbook xmlns="' . $main . '" xmlns:r="' . $rel . '"><sheets><sheet name="Listes" sheetId="2" state="hidden" r:id="rB"/><sheet name="Données" sheetId="1" r:id="rA"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels' => '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            . '<Relationship Id="rA" Type="' . $rel . '/worksheet" Target="feuilles/donnees.xml"/><Relationship Id="rB" Type="' . $rel . '/worksheet" Target="feuilles/listes.xml"/>'
+            . '<Relationship Id="rS" Type="' . $rel . '/sharedStrings" Target="../xl/textes.xml"/></Relationships>',
+        'xl/textes.xml' => '<?xml version="1.0"?><sst xmlns="' . $main . '"><si><t>Code</t></si><si><r><rPr><b/></rPr><t>Li</t></r><r><t xml:space="preserve">bellé </t></r><rPh sb="0" eb="1"><t>ignoré</t></rPh></si></sst>',
+        'xl/feuilles/donnees.xml' => $sheet('<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+            . '<row r="3"><c t="inlineStr"><is><t>X1</t></is></c><c><v>11.999999999999998</v></c><c r="E3" t="b"><v>1</v></c>'
+            . '<c r="F3" t="str"><f>A3&amp;"!"</f><v>X1!</v></c><c r="AA3" t="inlineStr"><is><r><t>riche</t></r><r><t xml:space="preserve"> texte</t></r></is></c></row>'
+            . '<row><c r="A4" t="e"><v>#N/A</v></c><c r="B4"><v>0.5</v></c></row>'),
+        'xl/feuilles/listes.xml' => $sheet('<row r="1"><c r="A1" t="inlineStr"><is><t>Oui</t></is></c></row>'),
+    ];
+    $path = tempSheet(zipParts($parts), 'xlsx');
+    $rows = Spreadsheet::read($path, 'autre-outil.xlsx');
+    same(['Code', 'Libellé'], $rows[0] ?? null, 'shared strings: rich-text runs joined, phonetic run ignored, trimmed');
+    same([], $rows[1] ?? null, 'missing row = []');
+    same(['X1', '12', '', '', '1', 'X1!'], array_slice($rows[2] ?? [], 0, 6), 'cells without r, float noise, boolean, formula cached value');
+    same('riche texte', $rows[2][26] ?? null, 'column AA');
+    same(['#N/A', '0.5'], $rows[3] ?? null, 'row without r follows the previous one; error cell; decimal');
+    same([['Oui']], Spreadsheet::read($path, null, ['sheet' => 'listes']), 'sheet chosen by name');
+    contains([(string)errorOf(fn() => Spreadsheet::read($path, null, ['maxPartBytes' => 200]))], 'trop volumineux une fois décompressé', 'zip-bomb guard (uncompressed size)');
+    same(Spreadsheet::MSG_TOO_MANY_CELLS, errorOf(fn() => Spreadsheet::read($path, null, ['maxCells' => 5])), 'cell cap (xlsx)');
+    same([['Oui']], Spreadsheet::read($path, null, ['maxRows' => 2, 'sheet' => 'Listes']), 'row cap: a smaller sheet is read');
+    contains([(string)errorOf(fn() => Spreadsheet::read($path, null, ['maxRows' => 2]))], 'Fichier trop long', 'row cap (xlsx)');
+    $parts['xl/feuilles/donnees.xml'] = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaaaaaa">]><worksheet xmlns="' . $main . '"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>&a;</t></is></c></row></sheetData></worksheet>';
+    contains([(string)errorOf(fn() => Spreadsheet::read(tempSheet(zipParts($parts), 'xlsx')))], 'DTD', 'part with a DTD refused (entity expansion)');
+    $parts['xl/feuilles/donnees.xml'] = $sheet('<row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row><row r="5"><c r="A5"');
+    contains([(string)errorOf(fn() => Spreadsheet::read(tempSheet(zipParts($parts), 'xlsx')))], 'XML invalide', 'truncated sheet refused');
+    contains([(string)errorOf(fn() => Spreadsheet::read(tempSheet("PK\x03\x04" . str_repeat('x', 100), 'xlsx')))], 'endommagée', 'broken archive refused');
+
+    // Writer: cell types, escaping, sheet name, frozen header, and the file reads back.
+    $written = Spreadsheet::toXlsx([['Code', 'Libellé'], ['A1', '<b>&"\'' . "\x01"], ['=2+2', 15000, 2.5, true]], 'Actes/Tarifs: 2026', ['bold' => [0], 'freeze' => 1]);
+    same([['Code', 'Libellé'], ['A1', '<b>&"\''], ['=2+2', '15000', '2.5', 'Oui']], Spreadsheet::read(tempSheet($written, 'xlsx')), 'xlsx writer round trip (control character dropped, text never a formula)');
+});
+
 test('English labels (Accept-Language: en)', function () {
     $raw = SubscriptionQuestionnaire::load(dirname(__DIR__));
     // Every wording of the bulletin has its English translation next to it.

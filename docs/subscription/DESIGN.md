@@ -13,7 +13,8 @@ Field names, ids, statuses and endpoints below are normative. `docs/api/openapi.
 
 > The repository is public. The insurer's per-pathology **rates, levels and exclusions are confidential**: they are
 > never committed. They live in the database (`sub_matrix`), imported from a git-ignored file
-> `legacy/ikarange/config/subscription/matrix.local.json` or edited in the back-office. The insurer's **barème
+> `legacy/ikarange/config/subscription/matrix.local.json` (or `matrix.local.xlsx` / `.csv`), uploaded as an Excel/CSV
+> file or edited in the back-office. The insurer's **barème
 > figures** (premiums, limits, ceilings, per-line rates) are not committed either: they live in the database
 > (`sub_formulas`, `sub_formula_prices`, `sub_formula_guarantees`), imported from the git-ignored file
 > `legacy/ikarange/config/subscription/formulas.local.json` or edited in the back-office. (The apps receive the
@@ -442,7 +443,9 @@ Every attempt is logged in `sub_mail_log`. Events:
   per family — "Plafond annuel par famille", empty = none), price tables, guarantees with their schedule columns
   ("Type d'acte" — "—" = display only —, "Taux %" — empty = rate of the formula —, "Plafond (F CFA)" — empty = frais
   réels —, "Période": par événement / par an / tous les 2 ans civils), provisional flag; settings (age rules, waiting periods, notification e-mails, S/P brackets); matrix editor
-  (rates/levels/exclusions per item, import/export JSON).
+  (rates/levels/exclusions per item; import/export as Excel .xlsx or CSV — one "Matrice" sheet: "Paramètre | Valeur",
+  "Famille | Libellé" and the affections table, format in `src/core/Subscription/Matrix.php`; a template when no matrix
+  is loaded; JSON still accepted on import; generic reader/writer `src/core/Spreadsheet.php`).
 - **Ajustement annuel** (`/ajustement-annuel`, permission `souscriptions`): over a 12-month period, premiums
   collected vs claims of online contracts → S/P ratio → bracket → proposed majoration (or "révision tarifaire");
   record the decision (`sub_adjustments`).

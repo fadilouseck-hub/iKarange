@@ -6,11 +6,13 @@
  *
  * Usage (from the site root):
  *   php database/import_subscription_matrix.php [path] [--org=ID] [--dry-run]
- *     path       default config/subscription/matrix.local.json (git-ignored, uploaded separately, never committed)
+ *     path       an Excel (.xlsx), CSV or JSON file; default config/subscription/matrix.local.json
+ *                (config/subscription/*.local.* files are git-ignored, uploaded separately, never committed)
  *     --org=ID   organization (default: SUBSCRIPTION_ORG_ID, else slug "assurplus", else the first active one)
  *     --dry-run  validate only
  *
- * Format: see src/core/Subscription/Matrix.php. Variables already set in the environment win over .env.
+ * Format: see src/core/Subscription/Matrix.php (spreadsheet: the file exported by Barèmes de cotation › Matrice
+ * médicale; JSON: the stored data). Variables already set in the environment win over .env.
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -26,7 +28,8 @@ foreach (array_slice($argv, 1) as $arg) {
     if (preg_match('/^--org=(\d+)$/', $arg, $m)) $orgId = (int)$m[1];
     elseif ($arg === '--dry-run') $dryRun = true;
     elseif ($arg === '--help' || $arg === '-h') {
-        echo "Usage: php database/import_subscription_matrix.php [path] [--org=ID] [--dry-run]\n";
+        echo "Usage: php database/import_subscription_matrix.php [path.xlsx|path.csv|path.json] [--org=ID] [--dry-run]\n"
+            . "  default path: config/subscription/matrix.local.json\n";
         exit(0);
     } elseif (!str_starts_with($arg, '--') && $path === null) $path = $arg;
     else {
@@ -53,13 +56,17 @@ if (is_file($envFile)) {
 
 require_once $root . '/src/core/Subscription/autoload.php';
 
-$data = json_decode((string)file_get_contents($path), true);
-if (!is_array($data)) {
-    fwrite(STDERR, "Invalid JSON: $path\n");
+$sheetWarnings = [];
+try {
+    // .xlsx / .csv (Spreadsheet.php is loaded on demand) or JSON, sniffed from the content.
+    $data = SubscriptionMatrix::readFile($path, basename($path), $sheetWarnings);
+} catch (InvalidArgumentException $e) {
+    foreach (explode("\n", $e->getMessage()) as $error) fwrite(STDERR, "  error: $error\n");
+    fwrite(STDERR, "Unreadable matrix file: nothing imported.\n");
     exit(1);
 }
 $check = SubscriptionMatrix::validate($data, SubscriptionQuestionnaire::load($root));
-foreach ($check['warnings'] as $warning) echo "  warning: $warning\n";
+foreach (array_merge($sheetWarnings, $check['warnings']) as $warning) echo "  warning: $warning\n";
 if ($check['errors']) {
     foreach ($check['errors'] as $error) fwrite(STDERR, "  error: $error\n");
     fwrite(STDERR, count($check['errors']) . " error(s): nothing imported.\n");

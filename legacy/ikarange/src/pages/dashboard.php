@@ -11,9 +11,9 @@ require basePath('src/views/layout.php');
   <div class="row g-3 mb-4">
     <div class="col-sm-6 col-xl-3">
       <div class="stat-card">
-        <div class="stat-label">Entreprises</div>
+        <div class="stat-label"><?= e(term('entreprises')) ?></div>
         <div class="stat-value" x-text="data.entreprises ?? '—'"></div>
-        <div class="stat-sub">Entreprises actives</div>
+        <div class="stat-sub"><?= e(term('entreprises_actives')) ?></div>
         <div class="stat-icon" style="background:#e3f2fd;color:#1565c0;">
           <i class="bx bx-buildings"></i>
         </div>

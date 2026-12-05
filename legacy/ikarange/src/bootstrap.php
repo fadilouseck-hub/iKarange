@@ -276,6 +276,29 @@ function brand(?string $key = null): mixed
     return $key === null ? $brand : ($brand[$key] ?? null);
 }
 
+/**
+ * Business vocabulary of the current brand (config/brands.php 'terms'), e.g. term('entreprise') = "Entreprise" on
+ * I'KARANGE, "Souscripteur" on Assur Plus. Unknown in the brand → the ikarange term → the key itself. Plain text.
+ */
+function term(string $key): string
+{
+    static $default = null;
+    if ($default === null) {
+        $brands = require basePath('config/brands.php');
+        $default = $brands['ikarange']['terms'] ?? [];
+    }
+    return (string)(brand('terms')[$key] ?? $default[$key] ?? $key);
+}
+
+/**
+ * term() as a JavaScript string literal (JSON with every HTML-sensitive character escaped): as is inside a <script>,
+ * through e() inside an HTML attribute (Alpine expressions), e.g. x-text="<?= e(termJs('entreprise')) ?> + ' : '".
+ */
+function termJs(string $key): string
+{
+    return (string)json_encode(term($key), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE);
+}
+
 // ── Core Services ───────────────────────────────────────
 require_once $basePath . '/src/core/App.php';
 

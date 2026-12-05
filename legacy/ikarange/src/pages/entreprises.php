@@ -1,9 +1,23 @@
 <?php
 $user = requireAuth();
-$pageTitle = 'Entreprises';
+$pageTitle = term('entreprises');
 $activeTab = 'entreprises';
+// Button from a policyholder to its members (Adhérents page filtered on it), for users who may open that page.
+$canSeeMembers = hasPermission('adherents');
+$jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
 require basePath('src/views/layout.php');
 ?>
+
+<style>
+  .ent-members-btn { display:inline-flex;align-items:center;gap:0.3rem;padding:0.2rem 0.6rem;margin-right:0.35rem;border:1px solid #cfe0f5;border-radius:14px;
+    background:#f3f8fe;color:#1565c0;font-size:0.75rem;font-weight:600;text-decoration:none;white-space:nowrap;vertical-align:middle;transition:background .15s, border-color .15s; }
+  .ent-members-btn:hover, .ent-members-btn:focus-visible { background:#e3f2fd;border-color:#1565c0;color:#0d47a1; }
+  .ent-members-btn i { font-size:0.95rem; }
+  .ent-members-btn .n { background:#fff;border-radius:10px;padding:0 0.4rem;font-weight:700;color:#0d47a1; }
+  .ent-actions { white-space:nowrap; }
+  /* Narrow screens: icon + count only (the name stays in the tooltip and for screen readers) */
+  @media (max-width: 991.98px) { .ent-members-btn .lbl { display:none; } }
+</style>
 
 <div x-data="entreprisesPage()" x-init="load()">
 
@@ -11,12 +25,12 @@ require basePath('src/views/layout.php');
   <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem;margin-bottom:1.25rem;">
     <div class="ik-search">
       <i class="bx bx-search"></i>
-      <input type="text" placeholder="Rechercher une entreprise..."
+      <input type="text" placeholder="<?= e('Rechercher ' . term('une_entreprise') . '...') ?>"
              x-model="search"
              @input.debounce.350ms="load()">
     </div>
     <button class="btn btn-primary" @click="openCreate()" style="display:flex;align-items:center;gap:0.4rem;">
-      <i class="bx bx-plus"></i> Nouvelle entreprise
+      <i class="bx bx-plus"></i> <?= e(term('nouvelle_entreprise')) ?>
     </button>
   </div>
 
@@ -27,7 +41,7 @@ require basePath('src/views/layout.php');
     <template x-if="!loading && rows.length === 0">
       <div class="empty-state">
         <i class="bx bx-buildings"></i>
-        <p>Aucune entreprise trouv&eacute;e</p>
+        <p><?= e(term('aucune_entreprise_trouvee')) ?></p>
       </div>
     </template>
 
@@ -66,7 +80,15 @@ require basePath('src/views/layout.php');
                       :class="'badge-' + row.statut"
                       x-text="formatStatut(row.statut)"></span>
               </td>
-              <td>
+              <td class="ent-actions">
+                <?php if ($canSeeMembers): ?>
+                <a class="ent-members-btn" :href="'/adherents?entreprise_id=' + encodeURIComponent(row.id)"
+                   :title="<?= e(termJs('beneficiaires')) ?> + ' : ' + row.raison_sociale"
+                   :aria-label="<?= e(termJs('beneficiaires')) ?> + ' : ' + row.raison_sociale + ' (' + (parseInt(row.nb_adherents) || 0) + ')'">
+                  <i class="bx bx-group"></i> <span class="lbl"><?= e(term('beneficiaires')) ?></span>
+                  <span class="n" x-text="parseInt(row.nb_adherents) || 0"></span>
+                </a>
+                <?php endif; ?>
                 <button class="action-btn view" title="Bar&egrave;me" @click="openBareme(row)">
                   <i class="bx bx-list-check"></i>
                 </button>
@@ -96,7 +118,7 @@ require basePath('src/views/layout.php');
 
     <div class="ik-modal" @click.stop>
       <div class="ik-modal-header">
-        <h3 x-text="editing ? 'Modifier entreprise' : 'Nouvelle entreprise'"></h3>
+        <h3 x-text="editing ? <?= e(termJs('modifier_entreprise')) ?> : <?= e(termJs('nouvelle_entreprise')) ?>"></h3>
         <button class="close-btn" @click="showModal = false"><i class="bx bx-x"></i></button>
       </div>
 
@@ -286,6 +308,14 @@ require basePath('src/views/layout.php');
 </div>
 
 <script>
+const ENT_TERMS = <?= json_encode([
+    'loadError' => 'Erreur chargement des ' . term('entreprises_min'),
+    'updated'   => term('entreprise_modifiee'),
+    'created'   => term('entreprise_creee'),
+    'deleted'   => term('entreprise_supprimee'),
+    'deleteAsk' => 'Supprimer ' . term('l_entreprise'),
+], $jsonFlags) ?>;
+
 function entreprisesPage() {
   return {
     loading: true,
@@ -356,7 +386,7 @@ function entreprisesPage() {
         const res = await api('/api/entreprises' + params);
         this.rows = res.data || [];
       } catch (e) {
-        toast('Erreur chargement des entreprises', 'error');
+        toast(ENT_TERMS.loadError, 'error');
       }
       this.loading = false;
     },
@@ -409,13 +439,13 @@ function entreprisesPage() {
             method: 'POST',
             body: this.form,
           });
-          toast('Entreprise mise à jour');
+          toast(ENT_TERMS.updated);
         } else {
           await api('/api/entreprises', {
             method: 'POST',
             body: this.form,
           });
-          toast('Entreprise créée');
+          toast(ENT_TERMS.created);
         }
         this.showModal = false;
         this.load();
@@ -426,11 +456,11 @@ function entreprisesPage() {
     },
 
     async remove(row) {
-      if (!window.confirm("Supprimer l'entreprise « " + row.raison_sociale + " » ?")) return;
+      if (!window.confirm(ENT_TERMS.deleteAsk + ' « ' + row.raison_sociale + ' » ?')) return;
 
       try {
         await api('/api/entreprises/' + row.id, { method: 'DELETE' });
-        toast('Entreprise supprimée');
+        toast(ENT_TERMS.deleted);
         this.load();
       } catch (e) {
         toast(e.error || 'Erreur lors de la suppression', 'error');

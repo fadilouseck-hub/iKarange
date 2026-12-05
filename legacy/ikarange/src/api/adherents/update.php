@@ -56,14 +56,14 @@ if ($nom === '' || $prenom === '') {
 }
 
 if ($entrepriseId <= 0) {
-    jsonResponse(['error' => 'Entreprise est requise'], 422);
+    jsonResponse(['error' => term('entreprise_requise')], 422);
 }
 
 // Verify entreprise exists and belongs to org
 $stmt = db()->prepare('SELECT id FROM entreprises WHERE id = ? AND org_id = ?');
 $stmt->execute([$entrepriseId, $oid]);
 if (!$stmt->fetch()) {
-    jsonResponse(['error' => 'Entreprise introuvable'], 404);
+    jsonResponse(['error' => term('entreprise_introuvable')], 404);
 }
 
 // Handle photo upload

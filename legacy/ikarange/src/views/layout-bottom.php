@@ -149,7 +149,7 @@
             message: 'Erreur lors de la recherche. Veuillez reessayer.',
             suggestions: [
               "Combien d'adherents ?",
-              'Page entreprises'
+              <?= json_encode('Page ' . term('entreprises_min'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>
             ]
           };
         } finally {

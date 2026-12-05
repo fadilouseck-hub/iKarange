@@ -18,7 +18,7 @@ return [
         'brandColor' => '#00C896',
         'brandDark' => '#003D2E',
         // Legal entity responsible for the processing (data controller) and its postal address.
-        'controller' => '',
+        'controller' => 'Modeling Creator Edge LLC',
         'address' => '',
         // Contact for privacy requests (access, correction, deletion) and general support.
         'privacyEmail' => '',

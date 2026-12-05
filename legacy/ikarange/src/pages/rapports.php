@@ -55,9 +55,9 @@ require basePath('src/views/layout.php');
       <template x-if="tab === 'beneficiaires'">
         <div style="display:flex;flex-wrap:wrap;gap:0.75rem;flex:1;">
           <div>
-            <label class="form-label" style="font-size:0.75rem;">Entreprise</label>
+            <label class="form-label" style="font-size:0.75rem;"><?= e(term('entreprise')) ?></label>
             <select class="form-select form-select-sm" x-model="filters.entreprise_id" @change="loadReport()" style="min-width:180px;">
-              <option value="">Toutes</option>
+              <option value=""><?= e(term('toutes')) ?></option>
               <template x-for="e in entreprises" :key="e.id">
                 <option :value="e.id" x-text="e.raison_sociale"></option>
               </template>
@@ -88,9 +88,9 @@ require basePath('src/views/layout.php');
       <template x-if="tab === 'prestations'">
         <div style="display:flex;flex-wrap:wrap;gap:0.75rem;flex:1;">
           <div>
-            <label class="form-label" style="font-size:0.75rem;">Entreprise</label>
+            <label class="form-label" style="font-size:0.75rem;"><?= e(term('entreprise')) ?></label>
             <select class="form-select form-select-sm" x-model="filters.entreprise_id" @change="loadReport()" style="min-width:180px;">
-              <option value="">Toutes</option>
+              <option value=""><?= e(term('toutes')) ?></option>
               <template x-for="e in entreprises" :key="e.id">
                 <option :value="e.id" x-text="e.raison_sociale"></option>
               </template>
@@ -301,7 +301,7 @@ require basePath('src/views/layout.php');
       <table class="ik-table">
         <thead><tr>
           <th>Matricule</th><th>Nom</th><th>Pr&eacute;nom</th><th>Sexe</th>
-          <th>Cat&eacute;gorie</th><th>Entreprise</th><th>Plafond</th><th>Statut</th>
+          <th>Cat&eacute;gorie</th><th><?= e(term('entreprise')) ?></th><th>Plafond</th><th>Statut</th>
         </tr></thead>
         <tbody>
           <template x-for="r in reportData.slice(0, 100)" :key="r.matricule">
@@ -488,7 +488,7 @@ function rapportsPage() {
       let rowsFn;
 
       if (this.tab === 'beneficiaires') {
-        headers = ['Matricule', 'Nom', 'Prenom', 'Sexe', 'Categorie', 'Entreprise', 'Plafond', 'Statut'];
+        headers = ['Matricule', 'Nom', 'Prenom', 'Sexe', 'Categorie', <?= termJs('entreprise') ?>, 'Plafond', 'Statut'];
         rowsFn = r => [r.matricule, r.nom, r.prenom, r.sexe, r.categorie, r.entreprise, fmtMoney(r.plafond_annuel), r.statut];
       } else if (this.tab === 'prestations') {
         headers = ['N\u00b0', 'Date', 'Adherent', 'Prestataire', 'Acte', 'Montant', 'Part IPM', 'Part Adh.', 'Statut'];

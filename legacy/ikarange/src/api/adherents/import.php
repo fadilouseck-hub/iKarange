@@ -7,6 +7,8 @@
  * Expected CSV columns (semicolon-separated, UTF-8):
  *   Nom; Prenom; Entreprise; Sexe; Date de naissance; Telephone;
  *   Categorie; Plafond annuel; Date adhesion; Statut
+ * The policyholder column is "Entreprise" (I'KARANGE template) or "Souscripteur" (Assur Plus template, term()):
+ * both headers are accepted on both brands, so files made from either template import anywhere.
  *
  * Entreprise is matched by raison_sociale.
  * Matricule is auto-generated.
@@ -93,7 +95,7 @@ foreach ($rows as $idx => $row) {
     // Match entreprise
     $entKey = mb_strtolower($entreprise);
     if (!isset($entreprisesMap[$entKey])) {
-        $errors[] = "Ligne $lineNum : Entreprise '$entreprise' introuvable";
+        $errors[] = "Ligne $lineNum : " . term('entreprise') . " '$entreprise' introuvable";
         $skipped++;
         continue;
     }
@@ -213,6 +215,7 @@ function parseCsv(string $filePath): array
         'prenom'          => 'prenom',
         'prénom'          => 'prenom',
         'entreprise'      => 'entreprise',
+        'souscripteur'    => 'entreprise',
         'sexe'            => 'sexe',
         'date de naissance'=> 'date_naissance',
         'date_naissance'  => 'date_naissance',
@@ -376,6 +379,7 @@ function mapXlsxRows(array $rawRows): array
         'prenom'          => 'prenom',
         'prénom'          => 'prenom',
         'entreprise'      => 'entreprise',
+        'souscripteur'    => 'entreprise',
         'sexe'            => 'sexe',
         'date de naissance'=> 'date_naissance',
         'date_naissance'  => 'date_naissance',

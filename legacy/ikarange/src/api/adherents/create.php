@@ -42,7 +42,7 @@ if ($nom === '' || $prenom === '') {
 }
 
 if ($entrepriseId <= 0) {
-    jsonResponse(['error' => 'Entreprise est requise'], 422);
+    jsonResponse(['error' => term('entreprise_requise')], 422);
 }
 
 // Verify entreprise exists and belongs to org
@@ -51,7 +51,7 @@ $stmt->execute([$entrepriseId, $oid]);
 $entreprise = $stmt->fetch();
 
 if (!$entreprise) {
-    jsonResponse(['error' => 'Entreprise introuvable'], 404);
+    jsonResponse(['error' => term('entreprise_introuvable')], 404);
 }
 
 // Auto-generate matricule

@@ -126,7 +126,8 @@ class AppleWallet
                     ],
                     [
                         'key'   => 'entreprise',
-                        'label' => 'ENTREPRISE',
+                        // Brand vocabulary of the address that generates the pass (the mobile API runs as I'KARANGE)
+                        'label' => mb_strtoupper(function_exists('term') ? term('entreprise') : 'Entreprise', 'UTF-8'),
                         'value' => $entreprise,
                     ],
                 ],

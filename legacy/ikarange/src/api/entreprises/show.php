@@ -18,7 +18,7 @@ $stmt->execute([$id, $oid]);
 $row = $stmt->fetch();
 
 if (!$row) {
-    jsonResponse(['error' => 'Entreprise introuvable'], 404);
+    jsonResponse(['error' => term('entreprise_introuvable')], 404);
 }
 
 jsonResponse($row);

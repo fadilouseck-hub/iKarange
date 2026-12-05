@@ -17,7 +17,7 @@ $entreprises = $stmt->fetchAll(PDO::FETCH_COLUMN);
 $headers = [
     'Nom',
     'Prenom',
-    'Entreprise',
+    term('entreprise'), // "Souscripteur" on Assur Plus: the import accepts both headers
     'Sexe',
     'Date de naissance',
     'Telephone',
@@ -29,8 +29,8 @@ $headers = [
 
 // Example rows
 $examples = [
-    ['Diallo', 'Mamadou', $entreprises[0] ?? 'Nom Entreprise', 'masculin', '1990-05-15', '+222 36 12 34 56', 'titulaire', '500000', '2025-01-01', 'actif'],
-    ['Ba', 'Aissatou', $entreprises[0] ?? 'Nom Entreprise', 'feminin', '1985-11-20', '+222 46 78 90 12', 'conjoint', '300000', '2025-01-01', 'actif'],
+    ['Diallo', 'Mamadou', $entreprises[0] ?? 'Nom ' . term('entreprise'), 'masculin', '1990-05-15', '+222 36 12 34 56', 'titulaire', '500000', '2025-01-01', 'actif'],
+    ['Ba', 'Aissatou', $entreprises[0] ?? 'Nom ' . term('entreprise'), 'feminin', '1985-11-20', '+222 46 78 90 12', 'conjoint', '300000', '2025-01-01', 'actif'],
 ];
 
 // Instructions row
@@ -71,7 +71,7 @@ foreach ($examples as $row) {
 // If there are entreprises, add a blank line then list them as reference
 if (!empty($entreprises)) {
     fputcsv($out, [], ';');
-    fputcsv($out, ['--- Entreprises disponibles ---'], ';');
+    fputcsv($out, ['--- ' . term('entreprises') . ' disponibles ---'], ';');
     foreach ($entreprises as $e) {
         fputcsv($out, [$e], ';');
     }

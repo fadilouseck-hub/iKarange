@@ -17,7 +17,7 @@ if (!$entreprise_id) {
 $stmt = db()->prepare('SELECT id FROM entreprises WHERE id = ? AND org_id = ?');
 $stmt->execute([$entreprise_id, $oid]);
 if (!$stmt->fetch()) {
-    jsonResponse(['error' => 'Entreprise introuvable'], 404);
+    jsonResponse(['error' => term('entreprise_introuvable')], 404);
 }
 
 $stmt = db()->prepare('

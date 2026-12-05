@@ -45,7 +45,7 @@ require basePath('src/views/layout.php');
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4">
     <div class="ik-search" style="flex:1;max-width:380px;">
       <i class="bx bx-search"></i>
-      <input type="text" placeholder="Rechercher par entreprise..."
+      <input type="text" placeholder="<?= e('Rechercher par ' . term('entreprise_min') . '...') ?>"
              x-model="search" @input.debounce.400ms="load()">
     </div>
     <button class="btn btn-primary btn-sm" @click="openCreate()">
@@ -71,7 +71,7 @@ require basePath('src/views/layout.php');
         <table class="ik-table">
           <thead>
             <tr>
-              <th>Entreprise</th>
+              <th><?= e(term('entreprise')) ?></th>
               <th>Mois</th>
               <th>Adh&eacute;rents</th>
               <th>Montant</th>
@@ -129,7 +129,7 @@ require basePath('src/views/layout.php');
 
             <!-- Entreprise -->
             <div class="mb-3">
-              <label class="form-label">Entreprise <span style="color:#dc3545;">*</span></label>
+              <label class="form-label"><?= e(term('entreprise')) ?> <span style="color:#dc3545;">*</span></label>
               <select class="form-select" x-model="form.entreprise_id" required>
                 <option value="">-- S&eacute;lectionner --</option>
                 <template x-for="e in entreprises" :key="e.id">
@@ -192,7 +192,7 @@ require basePath('src/views/layout.php');
 
             <!-- Entreprise -->
             <div class="mb-3">
-              <label class="form-label">Entreprise <span style="color:#dc3545;">*</span></label>
+              <label class="form-label"><?= e(term('entreprise')) ?> <span style="color:#dc3545;">*</span></label>
               <select class="form-select" x-model="form.entreprise_id" required>
                 <option value="">-- S&eacute;lectionner --</option>
                 <template x-for="e in entreprises" :key="e.id">

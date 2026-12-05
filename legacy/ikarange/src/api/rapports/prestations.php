@@ -67,7 +67,7 @@ if (($_GET['format'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="etat-prestations-' . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
-    fputcsv($out, ['Numero', 'Date soins', 'Type acte', 'Sous-type', 'Adherent', 'Matricule', 'Entreprise', 'Prestataire', 'Motif', 'Montant total', 'Taux %', 'Part IPM', 'Part Adherent', 'Statut', 'Observations'], ';');
+    fputcsv($out, ['Numero', 'Date soins', 'Type acte', 'Sous-type', 'Adherent', 'Matricule', term('entreprise'), 'Prestataire', 'Motif', 'Montant total', 'Taux %', 'Part IPM', 'Part Adherent', 'Statut', 'Observations'], ';');
     foreach ($rows as $r) {
         fputcsv($out, [
             $r['numero'], $r['date_soins'], $r['type_acte'], $r['sous_type_acte'],

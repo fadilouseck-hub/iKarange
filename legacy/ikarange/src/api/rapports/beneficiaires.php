@@ -50,7 +50,7 @@ if (($_GET['format'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="etat-beneficiaires-' . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF)); // BOM
-    fputcsv($out, ['Matricule', 'Nom', 'Prenom', 'Sexe', 'Date naissance', 'Telephone', 'Categorie', 'Plafond annuel', 'Date adhesion', 'Statut', 'Entreprise'], ';');
+    fputcsv($out, ['Matricule', 'Nom', 'Prenom', 'Sexe', 'Date naissance', 'Telephone', 'Categorie', 'Plafond annuel', 'Date adhesion', 'Statut', term('entreprise')], ';');
     foreach ($rows as $r) {
         fputcsv($out, [
             $r['matricule'], $r['nom'], $r['prenom'], $r['sexe'],

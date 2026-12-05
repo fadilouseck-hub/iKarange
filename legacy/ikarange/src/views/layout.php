@@ -840,7 +840,7 @@ $user       = authUser();
       <li class="<?= $activeTab === $item['key'] ? 'active' : '' ?>">
         <a href="<?= $item['href'] ?>">
           <i class="<?= $item['icon'] ?>"></i>
-          <span><?= $item['label'] ?></span>
+          <span><?= e($item['label']) ?></span>
         </a>
       </li>
       <?php endforeach; ?>

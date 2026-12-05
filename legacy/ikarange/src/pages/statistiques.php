@@ -41,9 +41,9 @@ require basePath('src/views/layout.php');
     </div>
     <div class="col-sm-6 col-xl-3">
       <div class="stat-card">
-        <div class="stat-label">Entreprises clientes</div>
+        <div class="stat-label"><?= e(term('entreprises_clientes')) ?></div>
         <div class="stat-value" x-text="data.entreprises_clientes ?? '—'"></div>
-        <div class="stat-sub">Entreprises actives</div>
+        <div class="stat-sub"><?= e(term('entreprises_actives')) ?></div>
         <div class="stat-icon" style="background:#f3e5f5;color:#7b1fa2;">
           <i class="bx bx-buildings"></i>
         </div>
@@ -58,7 +58,7 @@ require basePath('src/views/layout.php');
       <div class="ik-card" style="height:100%;">
         <h6 style="font-weight:600;margin-bottom:1rem;">
           <i class="bx bx-bar-chart" style="color:var(--primary);"></i>
-          D&eacute;penses par entreprise
+          <?= e('Dépenses ' . term('par_entreprise')) ?>
         </h6>
         <div style="position:relative;height:280px;">
           <canvas id="chartDepEntreprise"></canvas>

@@ -2,10 +2,22 @@
 $user = requireAuth();
 $pageTitle = 'Adhérents';
 $activeTab = 'adherents';
+$jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
 require basePath('src/views/layout.php');
 ?>
 
-<div x-data="adherentsPage()" x-init="load()">
+<style>
+  .adh-filter { display:flex;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-top:0.85rem;padding-top:0.85rem;border-top:1px solid #f0f0f0;font-size:0.82rem;color:#666; }
+  .adh-filter-chip { display:inline-flex;align-items:center;gap:0.35rem;padding:0.25rem 0.35rem 0.25rem 0.7rem;border-radius:999px;background:#e3f2fd;color:#0d47a1;border:1px solid #bbdefb;font-weight:500;max-width:100%; }
+  .adh-filter-chip strong { font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28rem; }
+  .adh-filter-chip button { display:inline-flex;align-items:center;justify-content:center;width:1.4rem;height:1.4rem;border:none;border-radius:50%;background:transparent;color:#0d47a1;cursor:pointer;font-size:1rem;padding:0; }
+  .adh-filter-chip button:hover, .adh-filter-chip button:focus-visible { background:#bbdefb; }
+  .adh-filter a { color:#1565c0;text-decoration:none; }
+  .adh-filter a:hover { text-decoration:underline; }
+</style>
+
+<!-- init() reads ?entreprise_id= (button "Bénéficiaires" of the policyholders page), then loads: no x-init, Alpine calls init() -->
+<div x-data="adherentsPage()">
 
   <!-- Toolbar -->
   <div class="ik-card mb-4">
@@ -25,6 +37,19 @@ require basePath('src/views/layout.php');
           <i class="bx bx-plus"></i> Nouvel adh&eacute;rent
         </button>
       </div>
+    </div>
+
+    <!-- Active policyholder filter (from the "Bénéficiaires" button of the policyholders page) -->
+    <div class="adh-filter" x-show="entrepriseId" x-cloak data-adh-filter>
+      <span class="adh-filter-chip">
+        <i class="bx bx-buildings"></i>
+        <span><?= e(term('entreprise')) ?> :</span>
+        <strong x-text="entrepriseFilterLabel()" :title="entrepriseFilterLabel()"></strong>
+        <button type="button" @click="clearEntrepriseFilter()" title="Retirer le filtre" aria-label="Retirer le filtre">
+          <i class="bx bx-x"></i>
+        </button>
+      </span>
+      <a href="/entreprises"><i class="bx bx-arrow-back"></i> <?= e(term('entreprises')) ?></a>
     </div>
   </div>
 
@@ -50,7 +75,7 @@ require basePath('src/views/layout.php');
     <template x-if="!loading && items.length === 0">
       <div class="empty-state">
         <i class="bx bx-group"></i>
-        <p>Aucun adh&eacute;rent trouv&eacute;</p>
+        <p>Aucun adh&eacute;rent trouv&eacute;<span x-show="entrepriseId"> <?= e('pour ' . term('cette_entreprise')) ?></span></p>
       </div>
     </template>
 
@@ -61,7 +86,7 @@ require basePath('src/views/layout.php');
           <tr>
             <th>Adh&eacute;rent</th>
             <th>Matricule</th>
-            <th>Entreprise</th>
+            <th><?= e(term('entreprise')) ?></th>
             <th>Cat&eacute;gorie</th>
             <th>Statut</th>
             <th style="text-align:right;">Actions</th>
@@ -191,7 +216,7 @@ require basePath('src/views/layout.php');
 
         <!-- Entreprise -->
         <div class="mb-3">
-          <label class="form-label">Entreprise <span style="color:#dc3545;">*</span></label>
+          <label class="form-label"><?= e(term('entreprise')) ?> <span style="color:#dc3545;">*</span></label>
           <select class="form-select" x-model="form.entreprise_id">
             <option value="">— S&eacute;lectionner —</option>
             <template x-for="ent in entreprises" :key="ent.id">
@@ -450,6 +475,11 @@ require basePath('src/views/layout.php');
 </div>
 
 <script>
+const ADH_TERMS = <?= json_encode([
+    'selectEntreprise' => 'Veuillez sélectionner ' . term('une_entreprise'),
+    'introuvable'      => term('entreprise_introuvable'),
+], $jsonFlags) ?>;
+
 function adherentsPage() {
   return {
     loading: true,
@@ -458,6 +488,33 @@ function adherentsPage() {
     items: [],
     total: 0,
     entreprises: [],
+    entreprisesLoaded: false,
+    // Policyholder filter: id from ?entreprise_id= (digits only), '' = every member
+    entrepriseId: '',
+
+    init() {
+      const raw = new URLSearchParams(location.search).get('entreprise_id') || '';
+      if (/^[1-9][0-9]{0,9}$/.test(raw)) {
+        this.entrepriseId = raw;
+        this.loadEntreprises();
+      } else if (raw !== '') {
+        history.replaceState(null, '', location.pathname);
+      }
+      this.load();
+    },
+
+    entrepriseFilterLabel() {
+      if (!this.entrepriseId) return '';
+      const ent = this.entreprises.find(x => String(x.id) === String(this.entrepriseId));
+      if (ent) return ent.raison_sociale;
+      return this.entreprisesLoaded ? ADH_TERMS.introuvable + ' (n° ' + this.entrepriseId + ')' : '…';
+    },
+
+    clearEntrepriseFilter() {
+      this.entrepriseId = '';
+      history.replaceState(null, '', location.pathname);
+      this.load();
+    },
 
     // Modal state
     showModal: false,
@@ -497,6 +554,7 @@ function adherentsPage() {
         let url = '/api/adherents';
         const params = [];
         if (this.search) params.push('search=' + encodeURIComponent(this.search));
+        if (this.entrepriseId) params.push('entreprise_id=' + encodeURIComponent(this.entrepriseId));
         if (params.length) url += '?' + params.join('&');
 
         const res = await api(url);
@@ -515,6 +573,7 @@ function adherentsPage() {
       } catch(e) {
         // silently fail
       }
+      this.entreprisesLoaded = true;
     },
 
     resetForm() {
@@ -555,6 +614,12 @@ function adherentsPage() {
       this.editId = null;
       this.resetForm();
       await this.loadEntreprises();
+      // From a policyholder's members: the new member belongs to it (still editable). Set once the options of the
+      // select are rendered (x-for), otherwise x-model finds no option to select.
+      if (this.entrepriseId && this.entreprises.some(x => String(x.id) === String(this.entrepriseId))) {
+        await this.$nextTick();
+        this.form.entreprise_id = String(this.entrepriseId);
+      }
       this.showModal = true;
     },
 
@@ -586,7 +651,7 @@ function adherentsPage() {
         return;
       }
       if (!this.form.entreprise_id) {
-        toast('Veuillez sélectionner une entreprise', 'error');
+        toast(ADH_TERMS.selectEntreprise, 'error');
         return;
       }
 

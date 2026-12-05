@@ -745,20 +745,22 @@ class MockServer(
                 Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
             ),
         )
+        // Server (`autoApprove`): no medical review needed → accepted at submission, straight to payment.
+        if (engine.fixture.settings.autoApprove) reviewIfDue(record)
         return applicationJson(record)
     }
 
     /**
-     * Mock auto-approval (stands in for staff in the back-office): a submitted application is approved on the next
-     * read, unless the engine sends it to review or a beneficiary is ineligible. Approval creates the contract
-     * `pending_payment` with the final estimate as premium.
+     * Mock approval, as the server's `autoApprove`: an application whose decision is `standard` or `surcharge` (no
+     * review, nobody refused) is approved at submission; the others stay `submitted` for the insurer. Approval creates
+     * the contract `pending_payment` with the final estimate as premium.
      */
     private fun reviewIfDue(record: ApplicationRecord) {
         if (record.status != Application.Status.submitted || !record.reviewPending) return
         record.reviewPending = false
         val formula = engine.formula(record.productId) ?: return
         val estimate = engine.estimate(formula, record.members)
-        if (estimate.decision == SubscriptionEngine.Decision.review || estimate.decision == SubscriptionEngine.Decision.ineligible) return
+        if (estimate.decision != SubscriptionEngine.Decision.standard && estimate.decision != SubscriptionEngine.Decision.surcharge) return
         val final = engine.estimate(formula, record.members, final = true)
         val account = account(record.userId)
         val sequence = counter + 1

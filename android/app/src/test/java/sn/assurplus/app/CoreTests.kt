@@ -105,6 +105,16 @@ class APIClientTests {
         assertEquals("r2", tokens.load()?.refreshToken)
     }
 
+    @Test fun prescriptionsAndTeleconsultationsAreEmptyOnAServerWithoutThem() = runTest {
+        val stub = Stub { request ->
+            if (request.url.endsWith("prescriptions") || request.url.endsWith("teleconsultations")) json("""{"error":{"code":"not_found","message":"x"}}""", 404)
+            else json("""{"error":{"code":"server_error","message":"x"}}""", 500)
+        }
+        val api = sn.assurplus.app.core.network.AssurApi(APIClient("https://api.test/v1", stub, InMemoryTokenStore(AuthTokens("t", "r", 900))))
+        assertTrue(api.prescriptions().prescriptions.isEmpty())
+        assertTrue(api.teleconsultations().teleconsultations.isEmpty())
+    }
+
     @Test fun rejectedRefreshLogsOut() = runTest {
         val tokens = InMemoryTokenStore(AuthTokens("old", "r1", 900))
         var expired = false

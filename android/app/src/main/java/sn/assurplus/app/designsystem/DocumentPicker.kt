@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -120,9 +122,52 @@ object DocumentSource {
         val resolver = context.contentResolver
         val data = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return null
         if (resolver.getType(uri) == "application/pdf") return PickedDocument(UploadFile(data, "$baseName.pdf", "application/pdf"), null)
-        val image = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
+        val image = decode(data) ?: return null
         return fromImages(listOf(image), baseName)
     }
+
+    /**
+     * Decodes a photo already reduced near the upload size (a 50 MP photo decoded whole can exhaust the memory) and
+     * turned upright from its EXIF orientation (iOS applies it on its own; Android camera photos are often stored sideways).
+     */
+    internal fun decode(data: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ImageCompressor.MAX_LONG_EDGE) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val orientation = runCatching {
+            ExifInterface(data.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+}
+
+/**
+ * A system picker (photo, file, scanner) is open. On iOS these run inside the app; on Android they are other
+ * activities, so the app goes to the background meanwhile. The 60 s background lock must not fire on the way back:
+ * the lock screen would replace the flow and the chosen file would be dropped.
+ */
+object ExternalPicker {
+    @Volatile private var openedAt: Long? = null
+    /** Longest stay in a picker still treated as part of the app. */
+    private const val maxMillis = 15 * 60 * 1000L
+
+    fun opened() { openedAt = System.currentTimeMillis() }
+    fun closed() { openedAt = null }
+    val isOpen: Boolean get() = openedAt?.let { System.currentTimeMillis() - it < maxMillis } ?: false
 }
 
 /**
@@ -145,15 +190,18 @@ fun DocumentPicker(
     val env = LocalEnv.current
 
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        ExternalPicker.closed()
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val pages = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages.orEmpty()
         val bitmaps = pages.mapNotNull { page -> context.contentResolver.openInputStream(page.imageUri)?.use { BitmapFactory.decodeStream(it) } }
         DocumentSource.fromImages(bitmaps, baseName)?.let(onPick)
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        ExternalPicker.closed()
         uri?.let { DocumentSource.fromUri(context, it, baseName) }?.let(onPick)
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        ExternalPicker.closed()
         uri?.let { DocumentSource.fromUri(context, it, baseName) }?.let(onPick)
     }
 
@@ -166,12 +214,14 @@ fun DocumentPicker(
                 .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
                 .build()
             GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
-                .addOnSuccessListener { scanner.launch(IntentSenderRequest.Builder(it).build()) }
+                .addOnSuccessListener { ExternalPicker.opened(); scanner.launch(IntentSenderRequest.Builder(it).build()) }
         })
         add(SheetAction(t("Choisir une photo"), tag = "picker.photo") {
+            ExternalPicker.opened()
             photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         })
         add(SheetAction(t("Importer un fichier"), tag = "picker.file") {
+            ExternalPicker.opened()
             files.launch(if (allowsPDF) arrayOf("image/*", "application/pdf") else arrayOf("image/*"))
         })
         if (env.isMock) {

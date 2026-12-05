@@ -71,6 +71,10 @@ data class MockSubscriptionFixture(
         val ageRules: AgeRules,
         val memberNumberPrefix: String = "ASP",
         val maxSurchargedFamilies: Int = 2,
+        /** Medical questionnaire case 3: one flat surcharge (%) (server setting `medicalSurchargeRate`). */
+        val medicalSurchargeRate: Int = 25,
+        /** An application that needs no medical review is approved at submission (server setting `autoApprove`). */
+        val autoApprove: Boolean = true,
     )
 
     @Serializable
@@ -97,7 +101,7 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
 
     data class MemberAssessment(val estimate: Estimate.Member, val needsReview: Boolean)
 
-    /** Lifestyle and history are not pathology families: their rates add up outside the "2 families" limit. */
+    /** Lifestyle and history are not pathology families: they do not count in the "2 families" limit. */
     private val nonPathologyFamilies = setOf("lifestyle", "history")
 
     /** Short labels of the lifestyle / history items for the estimate lines. */
@@ -150,23 +154,28 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
 
         val answers = member.answers.associateBy { it.questionId }
         val applicable = SubscriptionRules.applicableSections(questionnaire, member.gender, age).flatMap { it.questions }
-        val surcharges = mutableListOf<Estimate.Surcharge>()
         val exclusions = mutableListOf<String>()
         var medicalReview = false
-        // family → (level, highest level-3 rate)
+        // Levels of the items declared "oui" (null = to assess); pathology family → (level ≤ 3, highest level-3 rate).
+        val levels = mutableListOf(1)
         val families = linkedMapOf<String, Pair<Int, Int>>()
 
-        fun score(item: MockSubscriptionFixture.Matrix.Item, label: String) {
+        fun score(item: MockSubscriptionFixture.Matrix.Item?, label: String) {
+            val level = when {
+                item == null || item.toDefine -> null
+                item.exclusion -> 4
+                item.level2Allowed -> 2
+                item.level3Rate != null -> 3
+                else -> null
+            }
+            if (level == null) medicalReview = true else levels += level
+            if (level == 4) exclusions += label
+            if (item == null || item.family in nonPathologyFamilies) return
             val current = families[item.family] ?: (1 to 0)
-            when {
-                item.exclusion -> {
-                    exclusions += label
-                    families[item.family] = current
-                }
-                item.toDefine -> medicalReview = true
-                item.level2Allowed -> families[item.family] = maxOf(current.first, 2) to current.second
-                item.level3Rate != null -> families[item.family] = 3 to maxOf(current.second, item.level3Rate)
-                else -> medicalReview = true
+            families[item.family] = when (level) {
+                2 -> maxOf(current.first, 2) to current.second
+                3 -> 3 to maxOf(current.second, item.level3Rate ?: 0)
+                else -> current
             }
         }
 
@@ -176,33 +185,27 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
             when (question.kind) {
                 QuestionKind.boolean -> {
                     val item = matrix.items[question.id] ?: continue
-                    if (item.family in nonPathologyFamilies) {
-                        when {
-                            item.toDefine || item.level3Rate == null -> medicalReview = true
-                            else -> surcharges += Estimate.Surcharge(item.label ?: itemLabels[question.id] ?: question.label, item.level3Rate)
-                        }
-                    } else {
-                        score(item, item.label ?: question.label)
-                    }
+                    score(item, item.label ?: itemLabels[question.id] ?: question.label)
                 }
                 QuestionKind.pathologies -> for (itemId in answer.items.orEmpty()) {
                     val item = matrix.items[itemId]
-                    val label = question.items.firstOrNull { it.id == itemId }?.label ?: itemId
-                    if (item == null) medicalReview = true else score(item, item.label ?: label)
+                    score(item, item?.label ?: question.items.firstOrNull { it.id == itemId }?.label ?: itemId)
                 }
                 else -> Unit
             }
         }
 
-        // At most N pathology families carry a surcharge; more than N at level 3 → medical adviser.
+        // More than N pathology families at level 3 → medical adviser (the surcharge itself is one flat rate).
         val maxFamilies = matrix.rules.maxSurchargedFamilies
-        val surcharged = families.filter { it.value.first == 3 }.entries.sortedByDescending { it.value.second }
-        if (surcharged.size > maxFamilies) {
-            review = true
-            messages += Message(Message.Level.info, "Plus de $maxFamilies familles de pathologies : étude par le médecin-conseil.")
-        }
-        for ((family, value) in surcharged.take(maxFamilies)) {
-            surcharges += Estimate.Surcharge(matrix.families[family] ?: family, value.second)
+        if (families.count { it.value.first == 3 } > maxFamilies) review = true
+
+        // Insurer rule (server Engine.php): the medical case is the highest level declared. Cases 1 and 2 keep the
+        // premium, case 3 adds one flat surcharge, case 4 refuses the beneficiary.
+        val case = levels.max()
+        if (case == 4 && eligible) {
+            eligible = false
+            val listed = exclusions.distinct().takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { " : $it" }.orEmpty()
+            messages += Message(Message.Level.error, "Souscription refusée (questionnaire médical, cas 4)$listed.")
         }
 
         // Biometrics (adults, informative flags; alert levels go to review).
@@ -221,13 +224,20 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         val declaredSickleCell = answers.values.any { it.items.orEmpty().contains("drepanocytose") }
         if (answers["electrophoresis"]?.value == "SS" && !declaredSickleCell) medicalReview = true
 
-        if (medicalReview) {
-            review = true
-            messages += Message(Message.Level.info, "Certaines réponses seront étudiées par le médecin-conseil de l'assureur.")
-        }
+        if (medicalReview) review = true
 
+        val surcharges = mutableListOf<Estimate.Surcharge>()
+        if (3 in levels) surcharges += Estimate.Surcharge("Questionnaire médical (cas 3)", fixture.settings.medicalSurchargeRate)
         if (age in rules.surchargeFromAge..rules.surchargeToAge) {
-            surcharges += Estimate.Surcharge("Majoration d'âge (${rules.surchargeFromAge}–${rules.surchargeToAge} ans)", rules.surchargeRate)
+            surcharges += Estimate.Surcharge("Âge (${rules.surchargeFromAge}–${rules.surchargeToAge} ans)", rules.surchargeRate)
+        }
+        // A refused beneficiary is not priced (server: premium 0, no surcharge, no exclusion). The applicant only sees
+        // that the insurer will study the file (no item, no matrix value: those are staff checks on the server).
+        if (!eligible) {
+            surcharges.clear()
+            messages.removeAll { it.text.startsWith("Tarif manquant") }
+        } else if (review) {
+            messages += Message(Message.Level.info, "Étude complémentaire par l'assureur.")
         }
         val rate = surcharges.sumOf { it.rate }
         val surchargeAmount = (basePremium * rate / 100.0).roundToLong()
@@ -235,7 +245,8 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
             Estimate.Member(
                 ref = member.ref, fullName = member.fullName, relationLabel = relationLabel(member.relation), age = age,
                 eligible = eligible, basePremium = basePremium, surchargeRate = rate, surchargeAmount = surchargeAmount,
-                premium = basePremium + surchargeAmount, surcharges = surcharges, exclusions = exclusions, messages = messages,
+                premium = if (eligible) basePremium + surchargeAmount else 0, surcharges = surcharges,
+                exclusions = if (eligible) exclusions.distinct() else emptyList(), messages = messages,
             ),
             needsReview = review,
         )
@@ -262,10 +273,10 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
             messages += Message(Message.Level.success, "Prime validée par l'assureur.")
         } else {
             messages += Message(Message.Level.info, "Estimation sous réserve de validation par l'assureur.")
-            if (formula.provisional) messages += Message(Message.Level.info, "Tarif provisoire : le barème définitif de l'assureur est en attente.")
+            if (formula.provisional) messages += Message(Message.Level.info, "Tarif provisoire : barème en attente de l'assureur.")
             when (decision) {
-                Decision.review -> messages += Message(Message.Level.info, "Votre dossier sera étudié par le médecin-conseil de l'assureur.")
-                Decision.ineligible -> messages += Message(Message.Level.error, "Un bénéficiaire ne remplit pas les conditions de souscription.")
+                Decision.review -> messages += Message(Message.Level.info, "Votre dossier sera étudié par l'assureur avant validation du tarif.")
+                Decision.ineligible -> messages += Message(Message.Level.error, "Un ou plusieurs bénéficiaires ne peuvent pas être couverts.")
             }
         }
         return Estimate(

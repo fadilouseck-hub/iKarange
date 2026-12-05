@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import sn.assurplus.app.designsystem.ExternalPicker
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -57,7 +58,10 @@ class MainActivity : FragmentActivity() {
             when (event) {
                 Lifecycle.Event.ON_STOP -> backgroundedAt = Instant.now()
                 Lifecycle.Event.ON_START -> {
-                    backgroundedAt?.let { if (Instant.now().epochSecond - it.epochSecond > 60) env.session.lock() }
+                    // Back from a photo / file / scanner picker: still inside the app (as on iOS), no lock.
+                    if (!ExternalPicker.isOpen) {
+                        backgroundedAt?.let { if (Instant.now().epochSecond - it.epochSecond > 60) env.session.lock() }
+                    }
                     backgroundedAt = null
                 }
                 else -> Unit

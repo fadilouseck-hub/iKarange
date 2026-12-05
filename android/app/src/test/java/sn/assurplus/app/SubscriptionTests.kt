@@ -193,18 +193,18 @@ class SubscriptionEngineTests {
         assertEquals("Lunetterie : 6 mois", product.waitingPeriods.first())
     }
 
-    @Test fun lifestyleAndPathologyRatesAddUp() {
-        // Sample matrix (not the insurer's rates): Tabac 8 % + Cœur 15 % on a 180 000 premium.
+    @Test fun caseThreeIsOneFlatSurcharge() {
+        // Insurer rule: Tabac and Cœur (both case 3) give one flat 25 % line, not item rates added up.
         val awa = member("m1", MemberRelation.principal, 36, Gender.female, yes("tabac"), yes("coeur", "hypertension"))
         val estimate = engine.estimate(serenite, listOf(awa))
         val line = estimate.members.single()
         assertEquals(180_000L, line.basePremium)
-        assertEquals(23, line.surchargeRate)
-        assertEquals(41_400L, line.surchargeAmount)
-        assertEquals(221_400L, line.premium)
-        assertEquals(listOf("Tabac" to 8, "Cœur" to 15), line.surcharges.map { it.label to it.rate })
+        assertEquals(25, line.surchargeRate)
+        assertEquals(45_000L, line.surchargeAmount)
+        assertEquals(225_000L, line.premium)
+        assertEquals(listOf("Questionnaire médical (cas 3)" to 25), line.surcharges.map { it.label to it.rate })
         assertEquals(SubscriptionEngine.Decision.surcharge, estimate.decision)
-        assertEquals(221_400L, estimate.totalPremium)
+        assertEquals(225_000L, estimate.totalPremium)
         assertFalse(estimate.isFinal)
         assertTrue(estimate.provisionalPricing)
         assertTrue(estimate.messages.any { it.text.contains("sous réserve de validation") })
@@ -215,6 +215,11 @@ class SubscriptionEngineTests {
         val senior = engine.estimate(serenite, listOf(member("m1", MemberRelation.principal, 58, Gender.male)))
         assertEquals(25, senior.members.single().surchargeRate)
         assertEquals(225_000L, senior.members.single().premium)
+        assertEquals(listOf("Âge (56–70 ans)"), senior.members.single().surcharges.map { it.label })
+        // Case 3 and age: two lines.
+        val seniorCase3 = engine.estimate(serenite, listOf(member("m1", MemberRelation.principal, 58, Gender.male, yes("tabac"))))
+        assertEquals(listOf("Questionnaire médical (cas 3)", "Âge (56–70 ans)"), seniorCase3.members.single().surcharges.map { it.label })
+        assertEquals(50, seniorCase3.members.single().surchargeRate)
 
         val tooOld = engine.estimate(serenite, listOf(member("m1", MemberRelation.principal, 61, Gender.male)))
         assertEquals(SubscriptionEngine.Decision.ineligible, tooOld.decision)
@@ -229,16 +234,20 @@ class SubscriptionEngineTests {
         )
         val estimate = engine.estimate(serenite, listOf(awa))
         val line = estimate.members.single()
-        assertEquals(2, line.surcharges.size)
-        assertEquals(30, line.surchargeRate)
+        assertEquals(1, line.surcharges.size)
+        assertEquals(25, line.surchargeRate)
         assertEquals(SubscriptionEngine.Decision.review, estimate.decision)
     }
 
     @Test fun exclusionsLevelTwoAndItemsToDefine() {
+        // Case 4 refuses the beneficiary.
         val excluded = engine.estimate(serenite, listOf(member("m1", MemberRelation.principal, 30, Gender.male, yes("sang", "drepanocytose"))))
-        assertEquals(listOf("Drépanocytose"), excluded.members.single().exclusions)
-        assertEquals(0, excluded.members.single().surchargeRate)
-        assertEquals(SubscriptionEngine.Decision.surcharge, excluded.decision)
+        val refused = excluded.members.single()
+        assertFalse(refused.eligible)
+        assertEquals(0, refused.surchargeRate)
+        assertEquals(0L, refused.premium)
+        assertTrue(refused.messages.any { it.text.startsWith("Souscription refusée (questionnaire médical, cas 4)") && it.text.contains("Drépanocytose") })
+        assertEquals(SubscriptionEngine.Decision.ineligible, excluded.decision)
 
         val levelTwo = engine.estimate(serenite, listOf(member("m1", MemberRelation.principal, 30, Gender.male, yes("yeux", "myopie"))))
         assertEquals(0, levelTwo.members.single().surchargeRate)
@@ -434,8 +443,9 @@ class SubscriptionFlowTests {
         assertEquals(Step.estimate, model.step)
 
         val estimate = model.application!!.estimate!!
-        assertEquals(listOf(15, 0, 0), estimate.members.map { it.surchargeRate })
-        assertEquals(95_000L + 14_250L + 76_000L + 33_500L, estimate.totalPremium)
+        assertEquals(listOf(25, 0, 0), estimate.members.map { it.surchargeRate })
+        assertEquals(listOf("Questionnaire médical (cas 3)"), estimate.members[0].surcharges.map { it.label })
+        assertEquals(95_000L + 23_750L + 76_000L + 33_500L, estimate.totalPremium)
         assertEquals(SubscriptionEngine.Decision.surcharge, estimate.decision)
         assertTrue(model.application!!.canSubmit)
         model.next()
@@ -443,10 +453,12 @@ class SubscriptionFlowTests {
         assertFalse(model.canContinue)
         model.acceptedDeclaration = true
         model.next()
-        assertEquals(Step.submitted, model.step)
-        assertEquals(Application.Status.submitted, model.application?.status?.code)
+        // No medical review needed: approved at submission (server `autoApprove`) → straight to payment.
+        assertEquals(Step.payment, model.step)
+        assertEquals(Application.Status.approved, model.application?.status?.code)
+        assertNotNull(model.payment)
 
-        // Mock auto-approval: the next read approves; reopening the flow resumes at the payment step.
+        // Reopening the flow resumes at the payment step.
         val resumed = SubscriptionViewModel(env, backgroundScope)
         resumed.load()
         assertEquals(Step.payment, resumed.step)
@@ -516,6 +528,8 @@ class SubscriptionFlowTests {
         model.acceptedDeclaration = true
         model.next()
         assertEquals(Application.Status.submitted, model.application?.status?.code)
+        assertEquals(Step.submitted, model.step) // "Demande envoyée"
+        assertNull(model.application?.policy)
 
         val resumed = SubscriptionViewModel(env, backgroundScope)
         resumed.load()
@@ -595,7 +609,7 @@ class SubscriptionFlowTests {
         model.back() // documents
         assertFalse(model.saveDraft())
         assertEquals(409, (model.error as APIError.Server).status)
-        assertEquals(Step.payment, model.step) // the reload approved it (mock auto-approval) → pay
+        assertEquals(Step.payment, model.step) // approved at submission (autoApprove) → pay
         assertEquals(Application.Status.approved, model.application?.status?.code)
     }
 

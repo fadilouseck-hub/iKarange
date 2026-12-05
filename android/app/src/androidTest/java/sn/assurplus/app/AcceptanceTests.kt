@@ -1,6 +1,14 @@
 package sn.assurplus.app
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import org.hamcrest.Matchers.anyOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performSemanticsAction
@@ -48,6 +56,7 @@ class AcceptanceTests {
 
     private fun launch(signedInAs: String? = null, vararg extra: Pair<String, String>) {
         AppEnvironment.resetForTests()
+        stubSystemPickers()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, MainActivity::class.java)
             .putExtra("ResetState", true)
@@ -58,7 +67,24 @@ class AcceptanceTests {
         scenario = ActivityScenario.launch(intent)
     }
 
+    /**
+     * The system photo picker and Files answer with a real JPEG (not the mock sample): the result must come back to
+     * the picker's launcher after its sheet has closed (the defect testers hit on Android).
+     */
+    private fun stubSystemPickers() {
+        Intents.init()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = java.io.File(context.cacheDir, "picked.jpg")
+        val bitmap = android.graphics.Bitmap.createBitmap(1200, 900, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.rgb(30, 120, 200))
+        file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+        val result = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+        intending(anyOf(hasAction(MediaStore.ACTION_PICK_IMAGES), hasAction(Intent.ACTION_OPEN_DOCUMENT), hasAction(Intent.ACTION_GET_CONTENT)))
+            .respondWith(result)
+    }
+
     @After fun tearDown() {
+        runCatching { Intents.release() }
         scenario?.close()
         AppEnvironment.resetForTests()
     }
@@ -97,38 +123,46 @@ class AcceptanceTests {
 
         // Medical questionnaire per beneficiary ("Non" everywhere, one "Oui" with an affection), then general questions.
         answerQuestionnairePage("m1", mapOf("profession" to "Commerçante", "heightCm" to "168", "weightKg" to "64"), yes = "coeur" to "hypertension")
+        // Vaccination booklet attached from the photo library (a real pick, answered by a stubbed system picker).
+        compose.tag("question.m1.vaccins.attach").performScrollTo().performClick()
+        compose.tag("picker.photo").performClick()
+        compose.waitFor(hasText("vaccination-m1.jpg"), 10_000)
         compose.tag("subscription.next").performClick()
         answerQuestionnairePage("m2", mapOf("heightCm" to "110", "weightKg" to "19"))
         compose.tag("subscription.next").performClick()
         answerQuestionnairePage("general", emptyMap())
         compose.tag("subscription.next").performClick()
 
-        // Documents per beneficiary (the mock flavor offers a sample document).
-        for ((ref, kind) in listOf("m1" to "photo", "m1" to "identity", "m2" to "photo", "m2" to "birth_certificate")) {
+        // Documents per beneficiary: the principal's photo from the photo library and ID from Files (real picks, as on
+        // a phone: the picker stays composed after its sheet closes), the child's with the mock sample.
+        assertEquals("vaccination-m1.jpg", compose.tag("subscription.document.m1.vaccination.status", 10_000).performScrollTo().text())
+        for ((ref, kind, source) in listOf(
+            Triple("m1", "photo", "picker.photo"), Triple("m1", "identity", "picker.file"),
+            Triple("m2", "photo", "picker.sample"), Triple("m2", "birth_certificate", "picker.sample"),
+        )) {
             compose.tag("subscription.document.$ref.$kind", 10_000).performScrollTo().performClick()
-            compose.tag("picker.sample").performClick()
-            compose.tag("subscription.document.$ref.$kind.status", 10_000)
+            compose.tag(source).performClick()
+            val status = compose.tag("subscription.document.$ref.$kind.status", 10_000).text()
+            assertEquals("$kind-$ref.jpg", status)
         }
         compose.tag("subscription.next").performClick()
 
-        // Server estimate: surcharge on the principal, subject to the insurer's validation.
+        // Server estimate: one flat case-3 surcharge on the principal, subject to the insurer's validation.
         val total = compose.tag("subscription.estimate.total", 10_000).text()
         assertTrue(total, total.contains("FCFA"))
         compose.tag("subscription.estimate.disclaimer")
         compose.tag("subscription.estimate.member.m2")
-        compose.onNode(hasText("Cœur").and(hasAnyAncestor(hasTestTag("subscription.estimate.member.m1"))), useUnmergedTree = true).assertExists()
+        compose.onNode(hasText("Questionnaire médical (cas 3)", substring = true).and(hasAnyAncestor(hasTestTag("subscription.estimate.member.m1"))), useUnmergedTree = true).assertExists()
+        assertTrue(compose.onAllNodes(hasText("Cœur", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         compose.tag("subscription.next").performClick()
 
         // Declaration and submission.
         compose.tag("subscription.acceptDeclaration", 10_000).performScrollTo().performClick()
         compose.tag("subscription.next").performClick()
-        val number = compose.tag("subscription.applicationNumber", 10_000).text()
-        assertTrue(number, number.contains("DEM-"))
-        compose.tag("subscription.done").performScrollTo().performClick()
 
-        // Home: approved by the insurer (mock auto-approval) → pay the premium.
-        compose.tag("home.application.pay", 15_000).performScrollTo().performClick()
-        compose.tag("payment.method.wave", 10_000).performScrollTo().performClick()
+        // No medical review needed: accepted at submission (server `autoApprove`) → straight to payment.
+        compose.tag("payment.method.wave", 15_000).performScrollTo().performClick()
+        assertTrue(compose.onAllNodesWithTag("subscription.applicationNumber").fetchSemanticsNodes().isEmpty())
         compose.tag("payment.pay").performScrollTo().performClick()
         try {
             compose.tag("payment.continue", 20_000).performScrollTo().performClick()

@@ -315,7 +315,7 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
     }
 
     fun relationLabel(relation: MemberRelation): String = when (relation) {
-        MemberRelation.principal -> "Assuré(e) principal(e)"
+        MemberRelation.principal -> "Assuré principal"
         MemberRelation.spouse -> "Conjoint(e)"
         MemberRelation.child -> "Enfant"
         MemberRelation.unknown -> "Bénéficiaire"

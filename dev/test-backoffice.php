@@ -582,7 +582,7 @@ try {
         && $rowA['email'] === $emailA && $rowA['formula'] === $product['name'] && is_int($rowA['totalPremium']) && $rowA['totalPremium'] > 0
         && in_array($rowA['decision'], ['standard', 'surcharge', 'review', 'ineligible'], true) && $rowA['submittedAt'] !== null,
         'row: number, applicant, e-mail, 3 beneficiaries, formula, estimate, decision, status, dates');
-    ok(($r['json']['counts']['submitted'] ?? 0) >= 3 && count($r['json']['counts']) === 7, 'counts per status (every status present)');
+    ok(($r['json']['counts']['submitted'] ?? 0) >= 3 && count($r['json']['counts']) === 8 && array_key_exists('refund', $r['json']['counts']), 'counts per status (every status present, plus refund)');
     ok(array_key_exists('loaded', $r['json']['matrix'] ?? []) && is_bool($r['json']['provisionalPricing'] ?? null), 'matrix and provisional flags');
     $positions = array_flip(array_map(fn($row) => (int)$row['id'], $rows));
     ok(isset($positions[$appA], $positions[$appB], $positions[$appC], $positions[$appD]) && $positions[$appA] < $positions[$appB]

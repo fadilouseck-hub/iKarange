@@ -54,7 +54,8 @@ function paymentLinkPage(string $token, bool $isReturn, string $method): never
         paymentLinkRender('Méthode non autorisée', '<div class="card"><p>Méthode non autorisée.</p></div>', 405);
     }
 
-    $amount = SubSupport::money((int)$policy['total_premium']);
+    // Amount due: the premium, less a payment held before the decision (then this link is for the balance).
+    $amount = SubSupport::money($service->amountDue($policy));
     $summary = paymentLinkSummary($service, $found);
     switch ($found['state']) {
         case 'paid':
@@ -79,7 +80,7 @@ function paymentLinkPage(string $token, bool $isReturn, string $method): never
     }
     $expires = SubSupport::frDate(substr((string)$found['link']['expires_at'], 0, 10));
     $body = '<div class="banner">MODE TEST — aucun débit réel : la page de paiement est simulée tant que les comptes Wave, Orange Money et carte ne sont pas ouverts.</div>'
-        . '<div class="card"><div class="muted">Cotisation annuelle à régler</div><div class="amount">' . e($amount) . '</div>' . paymentLinkRows($service, $found)
+        . '<div class="card"><div class="muted">' . ($service->paidAmount((int)$policy['id']) > 0 ? 'Complément de cotisation à régler' : 'Cotisation annuelle à régler') . '</div><div class="amount">' . e($amount) . '</div>' . paymentLinkRows($service, $found)
         . '<div class="muted small">Lien valable jusqu\'au ' . e($expires) . '.</div></div>'
         . ($error !== null ? '<div class="card err" role="alert">' . e($error) . '</div>' : '')
         . '<form method="post" class="card" action="' . e($selfUrl) . '"><h2>Moyen de paiement</h2>' . $radios

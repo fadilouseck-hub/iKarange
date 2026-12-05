@@ -2,7 +2,7 @@
 
 /**
  * Online-subscription settings of an organization (sub_settings), with defaults from
- * config/subscription/defaults.php: ageRules, medicalCases (medicalSurchargeRate: former case-3 rate), autoApprove,
+ * config/subscription/defaults.php: ageRules, medicalCases (medicalSurchargeRate: former case-3 rate), autoApprove, payBeforeReview,
  * maxSpouses, adultAge, biometrics, documentRules, waitingPeriods (label in French, optional labelEn), spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix (DESIGN §3).
  *
@@ -185,6 +185,7 @@ final class SubscriptionSettings
             case 'medicalSurchargeRate':
                 return $int($value, 'Surprime du cas 3 (questionnaire médical)', 0, 500);
             case 'autoApprove':
+            case 'payBeforeReview':
                 return filter_var($value, FILTER_VALIDATE_BOOLEAN);
             case 'medicalCases':
                 if (!is_array($value)) throw new InvalidArgumentException('Cas du questionnaire médical invalides.');

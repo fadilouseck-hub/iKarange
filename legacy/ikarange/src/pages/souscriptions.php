@@ -123,7 +123,10 @@ require basePath('src/views/layout.php');
                 </template>
                 <template x-if="!r.decision"><span class="row-sub">—</span></template>
               </td>
-              <td><span class="badge-status" :class="'badge-st-' + r.status" x-text="r.statusLabel"></span></td>
+              <td><span class="badge-status" :class="'badge-st-' + r.status" x-text="r.statusLabel"></span>
+                <template x-if="r.heldAmount > 0"><div><span class="badge-status" style="background:#e3f2fd;color:#1565c0;" x-text="'Paiement en attente : ' + fmtMoney(r.heldAmount)"></span></div></template>
+                <template x-if="r.refundDue > 0"><div><span class="badge-status" style="background:#fce4ec;color:#c62828;" x-text="'Remboursement à effectuer : ' + fmtMoney(r.refundDue)"></span></div></template>
+              </td>
               <td class="row-sub" style="white-space:nowrap;">
                 <div x-show="r.submittedAt" :title="fmtDateTime(r.submittedAt)" x-text="'Envoyée ' + fmtDay(r.submittedAt)"></div>
                 <div x-show="r.decidedAt" :title="fmtDateTime(r.decidedAt)" x-text="'Décidée ' + fmtDay(r.decidedAt)"></div>
@@ -149,7 +152,7 @@ function subscriptionsQueue() {
     status: '',
     statusLabels: {
       submitted: "En cours d'étude", info_requested: 'Informations demandées', approved: 'Acceptée — en attente de paiement',
-      active: 'Contrat actif', rejected: 'Refusée', cancelled: 'Annulée', draft: 'Brouillon',
+      active: 'Contrat actif', rejected: 'Refusée', cancelled: 'Annulée', draft: 'Brouillon', refund: 'Remboursement à effectuer',
     },
     decisionLabels: { standard: 'Standard', surcharge: 'Majoration / exclusion', review: 'Étude', ineligible: 'Inéligible' },
     cards: [
@@ -159,6 +162,7 @@ function subscriptionsQueue() {
       { status: 'active',         label: 'Contrats actifs',        icon: 'bx bx-check-shield',  bg: '#e6f9f1', fg: '#15803d' },
       { status: 'rejected',       label: 'Refusées',               icon: 'bx bx-x-circle',      bg: '#fce4ec', fg: '#c62828' },
       { status: 'cancelled',      label: 'Annulées',               icon: 'bx bx-minus-circle',  bg: '#eceff1', fg: '#78909c' },
+      { status: 'refund',         label: 'Remboursements à effectuer', icon: 'bx bx-undo',      bg: '#fce4ec', fg: '#ad1457', alert: true },
     ],
 
     init() {

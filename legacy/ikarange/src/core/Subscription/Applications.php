@@ -108,6 +108,19 @@ final class SubscriptionApplications
     }
 
     /** The application that created a contract, or null (legacy test contracts have none). */
+    /**
+     * The member's latest cancelled application while a refund of a payment made before the decision is still owed, so the
+     * app can show it (payment.refund) until staff mark it refunded. Null once a newer application exists.
+     */
+    public function cancelledAwaitingRefund(int $adherentId): ?array
+    {
+        $stmt = $this->pdo->prepare("SELECT * FROM sub_applications WHERE adherent_id = ? AND org_id = ? ORDER BY id DESC LIMIT 1");
+        $stmt->execute([$adherentId, $this->orgId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row || $row['status'] !== 'cancelled' || (int)($row['refund_amount'] ?? 0) <= 0 || $row['refunded_at'] !== null) return null;
+        return $this->decodeRow($row);
+    }
+
     public function forPolicy(int $policyId): ?array
     {
         $stmt = $this->pdo->prepare('SELECT * FROM sub_applications WHERE policy_id = ? AND org_id = ? ORDER BY id DESC LIMIT 1');
@@ -126,6 +139,8 @@ final class SubscriptionApplications
         $params = [$this->orgId];
         if ($status === 'open') {
             $where[] = "s.status IN ('submitted', 'info_requested', 'approved')";
+        } elseif ($status === 'refund') {
+            $where[] = 's.refund_amount > 0 AND s.refunded_at IS NULL';
         } elseif ($status !== null && $status !== '' && in_array($status, SubSupport::STATUSES, true)) {
             $where[] = 's.status = ?';
             $params[] = $status;
@@ -139,7 +154,10 @@ final class SubscriptionApplications
         }
         $stmt = $this->pdo->prepare('SELECT s.id, s.number, s.status, s.total_premium, s.submitted_at, s.decided_at, s.created_at, s.updated_at,
                 JSON_LENGTH(s.data, \'$.members\') AS members, JSON_UNQUOTE(JSON_EXTRACT(s.assessment, \'$.decision\')) AS decision,
-                JSON_EXTRACT(s.assessment, \'$.needsReview\') AS needs_review, f.name AS formula, a.prenom, a.nom, c.email
+                JSON_EXTRACT(s.assessment, \'$.needsReview\') AS needs_review, f.name AS formula, a.prenom, a.nom, c.email,
+                IF(s.refund_amount > 0 AND s.refunded_at IS NULL, s.refund_amount, 0) AS refund_due,
+                (SELECT COALESCE(SUM(mp.amount), 0) FROM mobile_payments mp JOIN mobile_policies pol ON pol.id = mp.policy_id
+                    WHERE mp.policy_id = s.policy_id AND mp.status = \'succeeded\' AND pol.status = \'pending_review\') AS held
             FROM sub_applications s
             JOIN adherents a ON a.id = s.adherent_id
             LEFT JOIN adherent_contacts c ON c.adherent_id = s.adherent_id
@@ -151,6 +169,7 @@ final class SubscriptionApplications
             'applicant' => trim($r['prenom'] . ' ' . $r['nom']), 'email' => $r['email'], 'formula' => $r['formula'],
             'members' => (int)$r['members'], 'totalPremium' => $r['total_premium'] !== null ? (int)$r['total_premium'] : null,
             'decision' => $r['decision'], 'needsReview' => $r['needs_review'] === 'true',
+            'refundDue' => (int)$r['refund_due'], 'heldAmount' => (int)$r['held'],
             'submittedAt' => $r['submitted_at'], 'decidedAt' => $r['decided_at'], 'createdAt' => $r['created_at'], 'updatedAt' => $r['updated_at'],
         ], $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
@@ -162,6 +181,10 @@ final class SubscriptionApplications
         $stmt = $this->pdo->prepare('SELECT status, COUNT(*) AS n FROM sub_applications WHERE org_id = ? GROUP BY status');
         $stmt->execute([$this->orgId]);
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) $counts[$r['status']] = (int)$r['n'];
+        // Not a status: refunds owed to applicants (payment before the decision), shown as a separate filter.
+        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM sub_applications WHERE org_id = ? AND refund_amount > 0 AND refunded_at IS NULL');
+        $stmt->execute([$this->orgId]);
+        $counts['refund'] = (int)$stmt->fetchColumn();
         return $counts;
     }
 
@@ -363,6 +386,11 @@ final class SubscriptionApplications
             }
         }
 
+        // Payment before the insurer's decision (setting payBeforeReview): a provisional contract `pending_review` at the
+        // estimated total; a payment on it is held until the decision (see approve(), reject(), cancel()).
+        $this->openProvisionalContract($app);
+        $app = $this->find((int)$app['id']);
+
         $vars = $this->mailVars($app) + ['total' => $result['assessment']['totalPremium']];
         $this->notifier->send('application_submitted', array_filter([$this->notifier->memberEmail($adherentId)]), $vars, (int)$app['id'], $adherentId, $this->memberLang($adherentId));
         $this->notifier->send('application_submitted_staff', $this->notifier->insurerRecipients($this->settings->all()), $vars + [
@@ -386,6 +414,7 @@ final class SubscriptionApplications
         }
         $this->transaction(function () use ($app): void {
             // Conditional update: an approval committed meanwhile (staff) wins and the applicant gets 409.
+            $this->lockProvisional($app);
             $stmt = $this->pdo->prepare("UPDATE sub_applications SET status = 'cancelled', cancelled_at = UTC_TIMESTAMP()
                 WHERE id = ? AND org_id = ? AND status IN ('draft', 'submitted', 'info_requested')");
             $stmt->execute([$app['id'], $this->orgId]);
@@ -393,6 +422,7 @@ final class SubscriptionApplications
                 throw new SubscriptionException(409, 'not_cancellable', $this->t('Cette demande ne peut plus être annulée.', 'This application can no longer be cancelled.'));
             }
             $this->logEvent((int)$app['id'], 'applicant', 'cancelled');
+            $this->closeProvisional($app, null);
         });
         return $this->find((int)$app['id']);
     }
@@ -489,7 +519,10 @@ final class SubscriptionApplications
     public function approve(int $id, array $decision, ?string $note, ?int $userId, bool $automatic = false): array
     {
         $note = trim((string)$note) !== '' ? mb_substr(trim((string)$note), 0, 2000) : null;
-        [$number, $link] = $this->transaction(function () use ($id, $decision, $note, $userId, $automatic): array {
+        $before = $this->mustFind($id);
+        [$number, $link, $activation] = $this->transaction(function () use ($id, $decision, $note, $userId, $automatic, $before): array {
+            // Lock order shared with the payment paths: contract, then application.
+            $provisional = $this->lockProvisional($before);
             $app = $this->lockApplication($id);
             if (!$app) throw new SubscriptionException(404, 'not_found', 'Demande introuvable.');
             $this->assertStatus($app, ['submitted']);
@@ -520,18 +553,31 @@ final class SubscriptionApplications
             $estimateEn = $this->evaluate($app, $decision, true, 'en')['estimate'];
             $snapshot = $this->buildSnapshot($app, $formula, $result, $estimateEn, $note, $userId);
 
-            $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE adherent_id = ? AND status = 'pending'
+            $keep = $provisional ? (int)$provisional['id'] : 0;
+            $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE adherent_id = ? AND status = 'pending' AND policy_id <> ?
                 AND policy_id IN (SELECT id FROM (SELECT id FROM mobile_policies WHERE adherent_id = ? AND status = 'pending_payment') AS p)")
-                ->execute([$app['adherent_id'], $app['adherent_id']]);
-            $this->pdo->prepare("UPDATE mobile_policies SET status = 'cancelled' WHERE adherent_id = ? AND status = 'pending_payment'")->execute([$app['adherent_id']]);
-            $this->pdo->prepare("INSERT INTO mobile_policies (adherent_id, quote_id, number, product_id, coverage_rate, total_premium, snapshot, status)
-                    VALUES (?, 0, '', ?, ?, ?, ?, 'pending_payment')")
-                ->execute([$app['adherent_id'], $formula['publicId'], $formula['coverageRate'], $assessment['totalPremium'], SubSupport::json($snapshot)]);
-            $policyId = (int)$this->pdo->lastInsertId();
-            $number = sprintf('%s-%s-%06d', $settings['memberNumberPrefix'], date('Y'), $policyId);
-            $this->pdo->prepare('UPDATE mobile_policies SET number = ? WHERE id = ?')->execute([$number, $policyId]);
+                ->execute([$app['adherent_id'], $keep, $app['adherent_id']]);
+            $this->pdo->prepare("UPDATE mobile_policies SET status = 'cancelled' WHERE adherent_id = ? AND status = 'pending_payment' AND id <> ?")->execute([$app['adherent_id'], $keep]);
+            if ($provisional) {
+                // The provisional contract of the payment before the decision becomes the contract (same number).
+                $policyId = $keep;
+                $number = $provisional['number'];
+                $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policyId]);
+                $this->pdo->prepare("UPDATE mobile_policies SET product_id = ?, coverage_rate = ?, total_premium = ?, snapshot = ?, status = 'pending_payment' WHERE id = ?")
+                    ->execute([$formula['publicId'], $formula['coverageRate'], $assessment['totalPremium'], SubSupport::json($snapshot), $policyId]);
+            } else {
+                $this->pdo->prepare("INSERT INTO mobile_policies (adherent_id, quote_id, number, product_id, coverage_rate, total_premium, snapshot, status)
+                        VALUES (?, 0, '', ?, ?, ?, ?, 'pending_payment')")
+                    ->execute([$app['adherent_id'], $formula['publicId'], $formula['coverageRate'], $assessment['totalPremium'], SubSupport::json($snapshot)]);
+                $policyId = (int)$this->pdo->lastInsertId();
+                $number = sprintf('%s-%s-%06d', $settings['memberNumberPrefix'], date('Y'), $policyId);
+                $this->pdo->prepare('UPDATE mobile_policies SET number = ? WHERE id = ?')->execute([$number, $policyId]);
+            }
+            $held = $this->paidAmount($policyId);
+            $total = (int)$assessment['totalPremium'];
             $email = $this->notifier->memberEmail((int)$app['adherent_id']);
-            $link = $this->newPaymentLink((int)$app['id'], $policyId, $email);
+            // Held payment: covers the premium → activated now; short → link for the difference; nothing held → link.
+            $link = $held < $total ? $this->newPaymentLink((int)$app['id'], $policyId, $email) : null;
             // Staff's note when there is one; otherwise toPublic() shows the default text of the current status.
             $message = $note !== null ? ['level' => 'success', 'text' => $note] : null;
             $update = $this->pdo->prepare("UPDATE sub_applications SET status = 'approved', decision = ?, estimate = ?, assessment = ?, total_premium = ?, policy_id = ?,
@@ -542,9 +588,25 @@ final class SubscriptionApplications
             // Accepted at submission (autoApprove setting): its own event, by the system, so staff can tell it apart.
             if ($automatic) $this->logEvent($id, 'system', 'auto_approved');
             else $this->logEvent($id, 'staff', 'approved', $note, $userId);
-            return [$number, $link];
+            $activation = null;
+            if ($held > 0 && $held < $total) {
+                $this->logEvent($id, 'system', 'top_up_due', sprintf('Paiement en attente %s, prime acceptée %s : complément de %s', SubSupport::money($held),
+                    SubSupport::money($total), SubSupport::money($total - $held)));
+            } elseif ($held > 0) {
+                if ($held > $total) $this->owesRefund($id, $held - $total, sprintf('Paiement en attente %s, prime acceptée %s', SubSupport::money($held), SubSupport::money($total)));
+                // Contract start = the approval date (the money was already received).
+                $stmt = $this->pdo->prepare("SELECT * FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1");
+                $stmt->execute([$policyId]);
+                $payment = ['completed_at' => date('Y-m-d H:i:s')] + $stmt->fetch(PDO::FETCH_ASSOC);
+                $activation = $this->activateLocked($payment, $this->find($id), $this->lockPolicy($policyId, (int)$app['adherent_id']), $userId);
+            }
+            return [$number, $link, $activation];
         });
         // E-mail and notification only once the contract is committed.
+        if ($activation !== null) {
+            $this->afterActivation($activation);
+            return $this->find($id);
+        }
         $app = $this->find($id);
         $this->sendApproval($app, $number, $link);
         return $app;
@@ -581,12 +643,14 @@ final class SubscriptionApplications
         $reason = trim($reason);
         if ($reason === '') throw new SubscriptionException(422, 'invalid_request', 'Motif requis.', ['reason' => 'Motif requis.']);
         $reason = mb_substr($reason, 0, 2000);
-        $this->transaction(function () use ($id, $reason, $userId): void {
+        $this->transaction(function () use ($id, $reason, $userId, $app): void {
+            $this->lockProvisional($app);
             $update = $this->pdo->prepare("UPDATE sub_applications SET status = 'rejected', message = ?, decided_at = UTC_TIMESTAMP(), decided_by = ?
                 WHERE id = ? AND org_id = ? AND status IN ('submitted', 'info_requested')");
             $update->execute([SubSupport::json(['level' => 'error', 'text' => $reason]), $userId, $id, $this->orgId]);
             if ($update->rowCount() !== 1) throw $this->statusChanged();
             $this->logEvent($id, 'staff', 'rejected', $reason, $userId);
+            $this->closeProvisional($app, $userId);
         });
         $app = $this->find($id);
         $adherentId = (int)$app['adherent_id'];
@@ -637,17 +701,14 @@ final class SubscriptionApplications
             if (!$day || $day->format('Y-m-d') > date('Y-m-d') || ($min !== null && $day->format('Y-m-d') < $min)) {
                 $fields['date'] = 'Date de paiement invalide : entre la date d\'acceptation' . ($min !== null ? ' (' . SubSupport::frDate($min) . ')' : '') . " et aujourd'hui.";
             }
-            if ($amount !== (int)$policy['total_premium']) $fields['amount'] = 'Le montant doit être égal à la prime due (' . SubSupport::money((int)$policy['total_premium']) . ').';
+            // Due = the premium less what was already received (payment held before the decision).
+            $due = (int)$policy['total_premium'] - $this->paidAmount((int)$policy['id']);
+            if ($due <= 0) throw new SubscriptionException(409, 'already_paid', 'Ce contrat est déjà payé.');
+            if ($amount !== $due) $fields['amount'] = 'Le montant doit être égal au montant dû (' . SubSupport::money($due) . ').';
             if ($fields) throw new SubscriptionException(422, 'invalid_request', reset($fields), $fields);
 
-            // Pending checkouts stop here; a payment that already succeeded (online, or another recording) wins.
+            // Pending checkouts stop here; a payment that succeeded meanwhile (online, or another recording) was counted above.
             $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policy['id']]);
-            $paid = $this->pdo->prepare("SELECT reference FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded' ORDER BY id LIMIT 1 FOR UPDATE");
-            $paid->execute([$policy['id']]);
-            $paidReference = $paid->fetchColumn();
-            if ($paidReference !== false) {
-                throw new SubscriptionException(409, 'already_paid', 'Un paiement est déjà enregistré pour ce contrat (référence ' . $paidReference . ').');
-            }
             $this->pdo->prepare("INSERT INTO mobile_payments (adherent_id, policy_id, reference, amount, method, phone, return_url, token_hash, status, completed_at)
                     VALUES (?, ?, ?, ?, ?, NULL, '', ?, 'succeeded', ?)")
                 ->execute([$app['adherent_id'], $policy['id'], $reference, $amount, $method, hash('sha256', random_bytes(32)), $day->format('Y-m-d') . ' 12:00:00']);
@@ -680,9 +741,25 @@ final class SubscriptionApplications
         if (!$app) return null;
         $activation = $this->transaction(function () use ($payment, $app, $userId): ?array {
             $policy = $this->lockPolicy((int)$payment['policy_id'], (int)$app['adherent_id']);
+            if ($policy && $policy['status'] === 'pending_review') {
+                // Paid before the insurer's decision: held, the decision activates (or refunds) it.
+                $this->logEvent((int)$app['id'], 'applicant', 'payment_held', ($payment['method'] ?? '') . ' ' . $payment['reference'] . ' — ' . SubSupport::money((int)$payment['amount']));
+                return ['held' => (int)$payment['amount']];
+            }
             if (!$policy || $policy['status'] !== 'pending_payment') return null;
+            // Top-up after a held payment: active once everything is received.
+            if ($this->paidAmount((int)$policy['id']) < (int)$policy['total_premium']) return null;
             return $this->activateLocked($payment, $app, $policy, $userId);
         });
+        if (isset($activation['held'])) {
+            $adherentId = (int)$app['adherent_id'];
+            $lang = $this->memberLang($adherentId);
+            $this->notifier->notify($adherentId, 'subscription', SubSupport::t($lang, 'Paiement reçu', 'Payment received'),
+                sprintf(SubSupport::t($lang, "Paiement de %s reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.",
+                    "Payment of %s received and held: your contract will be activated as soon as the insurer decides."), SubSupport::money($activation['held'])),
+                'subscription', 'app_' . $app['id']);
+            return null;
+        }
         return $activation !== null ? $this->afterActivation($activation) : null;
     }
 
@@ -838,7 +915,7 @@ final class SubscriptionApplications
         $returnUrl = SubSupport::appUrl() . '/assurplus/paiement/' . $token . '/retour';
         $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policy['id']]);
         $this->pdo->prepare("INSERT INTO mobile_payments (adherent_id, policy_id, reference, amount, method, phone, return_url, token_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')")
-            ->execute([$policy['adherent_id'], $policy['id'], 'TEST-' . strtoupper(bin2hex(random_bytes(4))), $policy['total_premium'], $method,
+            ->execute([$policy['adherent_id'], $policy['id'], 'TEST-' . strtoupper(bin2hex(random_bytes(4))), $this->amountDue($policy), $method,
                 $needsPhone ? $phone : null, $returnUrl, hash('sha256', $checkoutToken)]);
         $paymentId = (int)$this->pdo->lastInsertId();
         $stmt = $this->pdo->prepare('SELECT * FROM mobile_payments WHERE id = ?');
@@ -853,6 +930,153 @@ final class SubscriptionApplications
         $stmt = $this->pdo->prepare('SELECT p.* FROM mobile_payments p JOIN adherents a ON a.id = p.adherent_id WHERE p.policy_id = ? AND a.org_id = ? ORDER BY p.id DESC LIMIT 1');
         $stmt->execute([$policyId, $this->orgId]);
         return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    // ── Payment before the decision, refunds ─────────────
+
+    /** Sum of the succeeded payments of a contract (payment held before the decision + top-up). */
+    public function paidAmount(int $policyId): int
+    {
+        $stmt = $this->pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded'");
+        $stmt->execute([$policyId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /** What a new payment of this contract charges: the premium less what was received (0 when nothing is due). */
+    public function amountDue(array $policy): int
+    {
+        if ($policy['status'] === 'pending_review') return $this->paidAmount((int)$policy['id']) > 0 ? 0 : (int)$policy['total_premium'];
+        if ($policy['status'] !== 'pending_payment') return 0;
+        return max(0, (int)$policy['total_premium'] - $this->paidAmount((int)$policy['id']));
+    }
+
+    /**
+     * Can the applicant pay this provisional contract now (before the decision)? Only one payment is held, while the
+     * application is under review (submitted or information requested).
+     */
+    public function canPayBeforeDecision(array $app, ?array $policy): bool
+    {
+        return $policy !== null && $policy['status'] === 'pending_review' && in_array($app['status'], ['submitted', 'info_requested'], true)
+            && (bool)$this->settings->get('payBeforeReview') && $this->paidAmount((int)$policy['id']) === 0;
+    }
+
+    /**
+     * At submission (not accepted automatically), with payBeforeReview: the provisional contract `pending_review` at the
+     * estimated total, created once and re-priced on a resubmission while nothing is paid. Nothing for an ineligible
+     * application or a zero estimate.
+     */
+    private function openProvisionalContract(array $app): void
+    {
+        if ($app['status'] !== 'submitted' || !$this->settings->get('payBeforeReview')) return;
+        $total = (int)($app['assessment']['totalPremium'] ?? 0);
+        $formula = $app['formula_id'] ? $this->catalog->formula((int)$app['formula_id']) : null;
+        if ($total <= 0 || !$formula || ($app['assessment']['decision'] ?? '') === 'ineligible') return;
+        $this->transaction(function () use ($app, $total, $formula): void {
+            $policy = $app['policy_id'] ? $this->lockPolicy((int)$app['policy_id'], (int)$app['adherent_id']) : null;
+            if ($policy && $policy['status'] === 'pending_review') {
+                if ($this->paidAmount((int)$policy['id']) === 0) {
+                    $this->pdo->prepare('UPDATE mobile_policies SET product_id = ?, coverage_rate = ?, total_premium = ? WHERE id = ?')
+                        ->execute([$formula['publicId'], $formula['coverageRate'], $total, $policy['id']]);
+                }
+                return;
+            }
+            $this->pdo->prepare("INSERT INTO mobile_policies (adherent_id, quote_id, number, product_id, coverage_rate, total_premium, snapshot, status)
+                    VALUES (?, 0, '', ?, ?, ?, ?, 'pending_review')")
+                ->execute([$app['adherent_id'], $formula['publicId'], $formula['coverageRate'], $total, SubSupport::json(['version' => 2, 'provisional' => true])]);
+            $policyId = (int)$this->pdo->lastInsertId();
+            $number = sprintf('%s-%s-%06d', $this->settings->get('memberNumberPrefix'), date('Y'), $policyId);
+            $this->pdo->prepare('UPDATE mobile_policies SET number = ? WHERE id = ?')->execute([$number, $policyId]);
+            $this->pdo->prepare("UPDATE sub_applications SET policy_id = ? WHERE id = ? AND org_id = ? AND status = 'submitted'")->execute([$policyId, $app['id'], $this->orgId]);
+        });
+    }
+
+    /** Locks the provisional contract of an application (before the application row), or null when it has none. */
+    private function lockProvisional(array $app): ?array
+    {
+        if (empty($app['policy_id'])) return null;
+        $policy = $this->lockPolicy((int)$app['policy_id'], (int)$app['adherent_id']);
+        return $policy && $policy['status'] === 'pending_review' ? $policy : null;
+    }
+
+    /** Refused or cancelled: the provisional contract is cancelled and a held payment is owed back in full. */
+    private function closeProvisional(array $app, ?int $userId): void
+    {
+        if (empty($app['policy_id'])) return;
+        $policyId = (int)$app['policy_id'];
+        $this->pdo->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policyId]);
+        $stmt = $this->pdo->prepare("UPDATE mobile_policies SET status = 'cancelled' WHERE id = ? AND status = 'pending_review'");
+        $stmt->execute([$policyId]);
+        if ($stmt->rowCount() !== 1) return;
+        $held = $this->paidAmount($policyId);
+        if ($held > 0) $this->owesRefund((int)$app['id'], $held, 'Paiement reçu avant la décision');
+    }
+
+    /** Records a refund owed to the applicant (manual refund, see markRefunded()). */
+    private function owesRefund(int $applicationId, int $amount, string $why): void
+    {
+        $this->pdo->prepare('UPDATE sub_applications SET refund_amount = ?, refund_due_at = UTC_TIMESTAMP(), refunded_at = NULL, refunded_by = NULL, refund_reference = NULL
+                             WHERE id = ? AND org_id = ?')->execute([$amount, $applicationId, $this->orgId]);
+        $this->logEvent($applicationId, 'system', 'refund_due', $why . ' — remboursement à effectuer : ' . SubSupport::money($amount));
+    }
+
+    /**
+     * Staff: the refund owed was paid back outside the platform (Wave, transfer, cash…). No money moves here.
+     * @throws SubscriptionException 404, 409 no_refund_due, 422 invalid_request
+     */
+    public function markRefunded(int $id, string $reference, ?int $userId): array
+    {
+        $reference = trim($reference);
+        if ($reference === '' || mb_strlen($reference) > 60) {
+            throw new SubscriptionException(422, 'invalid_request', 'Référence du remboursement requise (60 caractères maximum).', ['reference' => 'Référence requise.']);
+        }
+        $this->transaction(function () use ($id, $reference, $userId): void {
+            $app = $this->lockApplication($id);
+            if (!$app) throw new SubscriptionException(404, 'not_found', 'Demande introuvable.');
+            if ((int)($app['refund_amount'] ?? 0) <= 0 || $app['refunded_at'] !== null) throw new SubscriptionException(409, 'no_refund_due', 'Aucun remboursement à effectuer.');
+            $this->pdo->prepare('UPDATE sub_applications SET refunded_at = UTC_TIMESTAMP(), refunded_by = ?, refund_reference = ? WHERE id = ? AND org_id = ?')
+                ->execute([$userId, $reference, $id, $this->orgId]);
+            $this->logEvent($id, 'staff', 'refunded', SubSupport::money((int)$app['refund_amount']) . ' — ' . $reference, $userId);
+        });
+        $app = $this->find($id);
+        $adherentId = (int)$app['adherent_id'];
+        $lang = $this->memberLang($adherentId);
+        $this->notifier->notify($adherentId, 'subscription', SubSupport::t($lang, 'Remboursement effectué', 'Refund made'),
+            sprintf(SubSupport::t($lang, 'Votre remboursement de %s a été effectué.', 'Your refund of %s was made.'), SubSupport::money((int)$app['refund_amount'])),
+            'subscription', 'app_' . $id);
+        return $app;
+    }
+
+    /**
+     * Application.payment of the mobile API (additive): pay before the decision, held payment, top-up, refund.
+     * @return array{canPayNow:bool, policyId:?string, amountDue:int, held:?array, topUpDue:int, refund:?array}
+     */
+    private function paymentState(array $app, ?array $policy): array
+    {
+        $paid = $policy ? $this->paidAmount((int)$policy['id']) : 0;
+        $due = $policy ? $this->amountDue($policy) : 0;
+        $canPay = $policy !== null && (($policy['status'] === 'pending_payment' && $app['status'] === 'approved' && $due > 0) || $this->canPayBeforeDecision($app, $policy));
+        $held = null;
+        if ($policy && $paid > 0 && in_array($policy['status'], ['pending_review', 'pending_payment'], true)) {
+            $stmt = $this->pdo->prepare("SELECT MIN(completed_at) FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded'");
+            $stmt->execute([$policy['id']]);
+            $at = $stmt->fetchColumn();
+            $held = ['amount' => $paid, 'paidAt' => $at ? date('c', strtotime($at)) : null];
+        }
+        $refund = null;
+        if ((int)($app['refund_amount'] ?? 0) > 0) {
+            $done = $app['refunded_at'] !== null;
+            $refund = ['amount' => (int)$app['refund_amount'],
+                'status' => $done ? ['code' => 'refunded', 'label' => $this->t('Remboursé', 'Refunded')] : ['code' => 'due', 'label' => $this->t('Remboursement à venir', 'Refund pending')],
+                'refundedAt' => $done ? gmdate('Y-m-d\TH:i:s\Z', strtotime($app['refunded_at'] . ' UTC')) : null];
+        }
+        return [
+            'canPayNow' => $canPay,
+            'policyId' => $policy && in_array($policy['status'], ['pending_review', 'pending_payment'], true) ? 'pol_' . $policy['id'] : null,
+            'amountDue' => $canPay ? $due : 0,
+            'held' => $held,
+            'topUpDue' => $policy && $policy['status'] === 'pending_payment' && $paid > 0 ? $due : 0,
+            'refund' => $refund,
+        ];
     }
 
     // ── Views ───────────────────────────────────────────
@@ -872,13 +1096,14 @@ final class SubscriptionApplications
             $estimate = $this->evaluate($app)['estimate'];
         }
         $policyJson = null;
-        if ($policy) {
+        // The provisional contract of a payment before the decision is not a contract yet: only in `payment`.
+        if ($policy && $policy['status'] !== 'pending_review' && in_array($app['status'], ['approved', 'active'], true)) {
             $stmt = $this->pdo->prepare('SELECT sent_to FROM sub_payment_links WHERE policy_id = ? AND org_id = ? ORDER BY id DESC LIMIT 1');
             $stmt->execute([$policy['id'], $this->orgId]);
             $policyJson = [
                 'id' => 'pol_' . $policy['id'],
                 'number' => $policy['number'],
-                'amountDue' => $policy['status'] === 'pending_payment' ? (int)$policy['total_premium'] : 0,
+                'amountDue' => $this->amountDue($policy),
                 'status' => $policy['status'] === 'active'
                     ? ['code' => 'active', 'label' => $this->t('Actif', 'Active')]
                     : ['code' => 'pending_payment', 'label' => $this->t('En attente de paiement', 'Awaiting payment')],
@@ -905,6 +1130,7 @@ final class SubscriptionApplications
             'submittedAt' => $app['submitted_at'] ? gmdate('Y-m-d\TH:i:s\Z', strtotime($app['submitted_at'] . ' UTC')) : null,
             'decidedAt' => $app['decided_at'] ? gmdate('Y-m-d\TH:i:s\Z', strtotime($app['decided_at'] . ' UTC')) : null,
             'policy' => $policyJson,
+            'payment' => $this->paymentState($app, $policy),
         ];
     }
 
@@ -943,7 +1169,8 @@ final class SubscriptionApplications
             $stmt->execute([$policy['id'], $this->orgId]);
             $link = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
             $policy = ['id' => (int)$policy['id'], 'number' => $policy['number'], 'status' => $policy['status'], 'totalPremium' => (int)$policy['total_premium'],
-                'startDate' => $policy['start_date'], 'endDate' => $policy['end_date'], 'snapshot' => SubSupport::decode($policy['snapshot'])];
+                'startDate' => $policy['start_date'], 'endDate' => $policy['end_date'], 'snapshot' => SubSupport::decode($policy['snapshot']),
+                'paid' => $this->paidAmount((int)$policy['id']), 'amountDue' => $this->amountDue($policy)];
         }
         $matrix = $this->matrix->active();
         return [
@@ -958,7 +1185,12 @@ final class SubscriptionApplications
             'canApprove' => $app['status'] === 'submitted',
             'canReject' => in_array($app['status'], ['submitted', 'info_requested'], true),
             'canRequestInfo' => $app['status'] === 'submitted',
-            'canRecordPayment' => $app['status'] === 'approved' && $policy && $policy['status'] === 'pending_payment',
+            'canRecordPayment' => $app['status'] === 'approved' && $policy && $policy['status'] === 'pending_payment' && $policy['amountDue'] > 0,
+            // Payment before the decision (held) and refund owed to the applicant (manual refund).
+            'heldAmount' => $policy && $policy['status'] === 'pending_review' ? $policy['paid'] : 0,
+            'refund' => (int)($app['refund_amount'] ?? 0) > 0 ? ['amount' => (int)$app['refund_amount'], 'dueAt' => $app['refund_due_at'], 'refundedAt' => $app['refunded_at'],
+                'reference' => $app['refund_reference'], 'refundedBy' => $this->userName($app['refunded_by'] !== null ? (int)$app['refunded_by'] : null)] : null,
+            'canMarkRefunded' => (int)($app['refund_amount'] ?? 0) > 0 && $app['refunded_at'] === null,
             // Manual payment date: from the approval (contract start) to today.
             'paymentDateMin' => $this->approvalDate($app),
             'applicant' => [
@@ -1159,13 +1391,28 @@ final class SubscriptionApplications
         $message = $app['message'] ?: null;
         if (($message['text'] ?? null) === self::LEGACY_APPROVAL_MESSAGE) $message = null;
         if ($message !== null) return $message;
+        $paid = $policy ? $this->paidAmount((int)$policy['id']) : 0;
         return match (true) {
+            in_array($app['status'], ['submitted', 'info_requested'], true) && $paid > 0 && $policy['status'] === 'pending_review' => ['level' => 'info',
+                'text' => sprintf($this->t("Paiement de %s reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.",
+                    'Payment of %s received and held: your contract will be activated as soon as the insurer decides.'), SubSupport::money($paid))],
+            $app['status'] === 'approved' && $paid > 0 && $policy !== null => ['level' => 'success', 'text' => sprintf($this->t(
+                'Votre demande est acceptée. Réglez le complément de %s pour activer votre contrat.', 'Your application is approved. Pay the balance of %s to activate your contract.'),
+                SubSupport::money($this->amountDue($policy)))],
             $app['status'] === 'approved' => ['level' => 'success', 'text' => $this->t('Votre demande est acceptée. Réglez votre cotisation pour activer votre contrat.',
                 'Your application is approved. Pay your premium to activate your contract.')],
             $app['status'] === 'active' && $policy !== null => ['level' => 'success', 'text' => sprintf($this->t('Paiement reçu : votre contrat %s est actif.',
                 'Payment received: your contract %s is active.'), $policy['number'])],
             default => null,
         };
+    }
+
+    private function userName(?int $userId): ?string
+    {
+        if ($userId === null) return null;
+        $stmt = $this->pdo->prepare('SELECT full_name FROM users WHERE id = ?');
+        $stmt->execute([$userId]);
+        return $stmt->fetchColumn() ?: null;
     }
 
     private function adherent(int $id): ?array
@@ -1358,14 +1605,16 @@ final class SubscriptionApplications
     {
         $adherentId = (int)$app['adherent_id'];
         $lang = $this->memberLang($adherentId);
+        $policy = $app['policy_id'] ? $this->policy((int)$app['policy_id']) : null;
+        $due = $policy ? $this->amountDue($policy) : (int)$app['total_premium'];
         $this->notifier->send('application_approved', array_filter([$this->notifier->memberEmail($adherentId)]), $this->mailVars($app) + [
-            'total' => (int)$app['total_premium'], 'policyNumber' => $policyNumber, 'link' => $link['url'],
+            'total' => $due, 'policyNumber' => $policyNumber, 'link' => $link['url'],
             'expiresAt' => SubSupport::frDate(substr($link['expiresAt'], 0, 10)), 'note' => $app['decision']['note'] ?? null,
         ], (int)$app['id'], $adherentId, $lang);
         if ($notify) {
             $this->notifier->notify($adherentId, 'subscription', SubSupport::t($lang, 'Demande acceptée', 'Application approved'),
                 sprintf(SubSupport::t($lang, 'Votre demande est acceptée. Réglez %s pour activer votre contrat %s.', 'Your application is approved. Pay %s to activate your contract %s.'),
-                    SubSupport::money((int)$app['total_premium']), $policyNumber), 'subscription', 'app_' . $app['id']);
+                    SubSupport::money($due), $policyNumber), 'subscription', 'app_' . $app['id']);
         }
     }
 

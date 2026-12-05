@@ -1739,6 +1739,50 @@ components:
         policy:
           oneOf: [{ $ref: '#/components/schemas/ApplicationPolicy' }, { type: 'null' }]
           description: the contract, after approval
+        payment:
+          $ref: '#/components/schemas/ApplicationPayment'
+
+    ApplicationPayment:
+      type: object
+      description: |
+        Payment state of the application (additive; older builds ignore it). With the insurer's setting
+        `payBeforeReview`, an application under review (`submitted` / `info_requested`) can be paid at once: the
+        payment is **held** until the decision and the application stays "En cours d'étude".
+        - Pay now: `canPayNow` true → `POST /payments` with `policyId` = `payment.policyId` (amount charged =
+          `amountDue`, computed by the server). Before the decision `policyId` names a provisional contract that is
+          not listed in `GET /policies` and `Application.policy` stays null.
+        - Approved: held = premium → contract active at once (start = approval date); held < premium → status
+          `approved`, `topUpDue` > 0 and `canPayNow` for the balance (same `POST /payments`, `policy.amountDue` = the
+          balance); held > premium → active and `refund` owed for the difference.
+        - Rejected / cancelled after a held payment → `refund` owed in full. Refunds are made by staff outside the
+          platform; `refund.status.code` goes from `due` to `refunded`.
+      required: [canPayNow, policyId, amountDue, held, topUpDue, refund]
+      properties:
+        canPayNow: { type: boolean, description: 'show the pay button (before the decision, or the premium / balance after approval)' }
+        policyId: { type: [string, 'null'], description: '`policyId` for `POST /payments` while something can or could be paid', examples: [pol_7] }
+        amountDue: { type: integer, description: 'XOF charged by `POST /payments` now (0 when `canPayNow` is false)', examples: [245000] }
+        held:
+          description: 'payment received and held before the decision (also kept after approval while a balance is due)'
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [amount, paidAt]
+              properties:
+                amount: { type: integer, examples: [245000] }
+                paidAt: { type: [string, 'null'], format: date-time }
+        topUpDue: { type: integer, description: 'XOF still to pay after approval when the accepted premium exceeds the held payment, else 0', examples: [0, 30000] }
+        refund:
+          description: refund owed to the applicant (refusal, cancellation, or accepted premium lower than the held payment)
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [amount, status, refundedAt]
+              properties:
+                amount: { type: integer, examples: [245000] }
+                status:
+                  allOf: [{ $ref: '#/components/schemas/ServerStatus' }]
+                  description: 'code ∈ due ("Remboursement à venir"), refunded ("Remboursé")'
+                refundedAt: { type: [string, 'null'], format: date-time }
 
     ApplicationDocument:
       type: object
@@ -1826,7 +1870,7 @@ components:
       properties:
         id: { type: string, examples: [pol_7] }
         number: { type: string, examples: [ASP-2026-000007] }
-        amountDue: { type: integer, examples: [245000] }
+        amountDue: { type: integer, description: 'premium less any payment held before the decision (the balance)', examples: [245000] }
         status:
           allOf: [{ $ref: '#/components/schemas/ServerStatus' }]
           description: 'code ∈ pending_payment (label "En attente de paiement"), active'

@@ -7,6 +7,7 @@
  *   POST /api/souscriptions/{id}/reject        {reason}
  *   POST /api/souscriptions/{id}/resend-link   {}
  *   POST /api/souscriptions/{id}/payment       {method: cash|transfer|cheque, reference, date: Y-m-d, amount}
+ *   POST /api/souscriptions/{id}/refunded      {reference}  (refund owed, paid back outside the platform)
  * → {ok: true, data: staffView}. Business errors: {error, code, fields} (409 invalid status, 422 validation…).
  * E-mails and in-app notifications are sent by the service.
  */
@@ -41,6 +42,9 @@ subTry(function () use ($userId) {
             }
             $service->recordManualPayment($id, (string)($input['method'] ?? ''), (string)($input['reference'] ?? ''),
                 (string)($input['date'] ?? ''), (int)$amount, $userId);
+            break;
+        case 'refunded':
+            $service->markRefunded($id, (string)($input['reference'] ?? ''), $userId);
             break;
         default:
             jsonResponse(['error' => 'Action inconnue'], 404);

@@ -103,6 +103,11 @@ final class AccountDeletion
                     foreach (['sub_application_documents', 'sub_application_events', 'sub_payment_links'] as $table) {
                         $this->pdo->prepare("DELETE FROM `$table` WHERE application_id IN ($in)")->execute($apps);
                     }
+                    // Their unpaid provisional contracts (payment before the decision) go with them.
+                    $this->pdo->prepare("DELETE FROM mobile_payments WHERE policy_id IN (SELECT policy_id FROM sub_applications WHERE id IN ($in) AND policy_id IS NOT NULL)
+                        AND status <> 'succeeded'")->execute($apps);
+                    $this->pdo->prepare("DELETE FROM mobile_policies WHERE status = 'cancelled' AND id IN (SELECT policy_id FROM sub_applications WHERE id IN ($in) AND policy_id IS NOT NULL)")
+                        ->execute($apps);
                     $this->pdo->prepare("DELETE FROM sub_applications WHERE id IN ($in)")->execute($apps);
                 }
                 $this->pdo->prepare('DELETE FROM sub_notifications WHERE adherent_id = ?')->execute([$memberId]);
@@ -156,6 +161,12 @@ final class AccountDeletion
     }
 
     /**
+     * A contract the insurer must retain: anything but a provisional contract (payment before the decision) cancelled
+     * without any payment received. SQL condition on mobile_policies aliased `p`.
+     */
+    private const KEPT_POLICY = "(p.status <> 'cancelled' OR EXISTS (SELECT 1 FROM mobile_payments mp WHERE mp.policy_id = p.id AND mp.status = 'succeeded'))";
+
+    /**
      * True for an online applicant with nothing the insurer must retain once the deletable applications are gone:
      * no contract, no other application (under review, approved, active), no claim, no direct-billing approval.
      */
@@ -163,7 +174,7 @@ final class AccountDeletion
     {
         $checks = [
             'SELECT COUNT(*) FROM mobile_online_subscribers WHERE adherent_id = ?' => true,
-            'SELECT COUNT(*) FROM mobile_policies WHERE adherent_id = ?' => false,
+            'SELECT COUNT(*) FROM mobile_policies p WHERE p.adherent_id = ? AND ' . self::KEPT_POLICY => false,
             'SELECT COUNT(*) FROM adherent_links WHERE dependent_id = ? OR principal_id = ?' => false,
             'SELECT COUNT(*) FROM remboursements WHERE adherent_id = ?' => false,
             'SELECT COUNT(*) FROM prises_en_charge WHERE adherent_id = ?' => false,
@@ -174,7 +185,8 @@ final class AccountDeletion
             if (((int)$stmt->fetchColumn() > 0) !== $expected) return false;
         }
         $statuses = self::DELETABLE_APPLICATION_STATUSES;
-        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM sub_applications WHERE adherent_id = ? AND (policy_id IS NOT NULL OR status NOT IN ('
+        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM sub_applications WHERE adherent_id = ? AND (policy_id IN (SELECT p.id FROM mobile_policies p WHERE '
+            . self::KEPT_POLICY . ') OR status NOT IN ('
             . implode(',', array_fill(0, count($statuses), '?')) . '))');
         $stmt->execute([$memberId, ...$statuses]);
         return (int)$stmt->fetchColumn() === 0;
@@ -184,7 +196,8 @@ final class AccountDeletion
     private function deletableApplications(int $memberId): array
     {
         $statuses = self::DELETABLE_APPLICATION_STATUSES;
-        $stmt = $this->pdo->prepare('SELECT id FROM sub_applications WHERE adherent_id = ? AND policy_id IS NULL AND status IN ('
+        $stmt = $this->pdo->prepare('SELECT id FROM sub_applications WHERE adherent_id = ? AND (policy_id IS NULL OR policy_id NOT IN (SELECT p.id FROM mobile_policies p WHERE '
+            . self::KEPT_POLICY . ')) AND status IN ('
             . implode(',', array_fill(0, count($statuses), '?')) . ')');
         $stmt->execute([$memberId, ...$statuses]);
         return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));

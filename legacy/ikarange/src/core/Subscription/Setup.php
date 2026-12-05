@@ -34,6 +34,14 @@ final class SubscriptionSetup
             'ceiling' => "int DEFAULT NULL COMMENT 'XOF, NULL = frais réels (no ceiling)' AFTER `rate`",
             'ceiling_period' => "varchar(20) DEFAULT NULL COMMENT 'par_evenement | par_an | par_2_ans, NULL when ceiling is NULL' AFTER `ceiling`",
         ],
+        // Payment before the insurer's decision: refund owed after a refusal, a cancellation or a lower accepted premium.
+        'sub_applications' => [
+            'refund_amount' => "int DEFAULT NULL COMMENT 'XOF owed back to the applicant (manual refund)' AFTER `policy_id`",
+            'refund_due_at' => "datetime DEFAULT NULL AFTER `refund_amount`",
+            'refunded_at' => "datetime DEFAULT NULL AFTER `refund_due_at`",
+            'refunded_by' => "int DEFAULT NULL AFTER `refunded_at`",
+            'refund_reference' => "varchar(60) DEFAULT NULL AFTER `refunded_by`",
+        ],
     ];
 
     private static array $ensured = [];

@@ -2,7 +2,7 @@
 
 /**
  * GET /api/souscriptions?status=&search=
- * Underwriting queue (DESIGN §7). status: one application status, "open" (submitted + info_requested + approved)
+ * Underwriting queue (DESIGN §7). status: one application status, "refund" (refund owed), "open" (submitted + info_requested + approved)
  * or empty (every status except drafts). Sorted for the underwriters: files to review first (submitted, then
  * information requested, then awaiting payment, then closed), oldest first inside each group.
  * → {data: [row], counts: {status: n}, matrix: {loaded, version}, provisionalPricing: bool}

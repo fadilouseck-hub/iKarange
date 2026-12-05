@@ -341,7 +341,7 @@ function mobileAppsPage() {
     },
     platformLabel(p) { return { ios: 'iOS', android: 'Android' }[p] || p || ''; },
     methodLabel(m) { return { wave: 'Wave', orange_money: 'Orange Money', card: 'Carte', cash: 'Espèces', transfer: 'Virement', cheque: 'Chèque' }[m] || m; },
-    policyLabel(s) { return { pending_payment: 'Paiement attendu', active: 'Actif', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
+    policyLabel(s) { return { pending_review: 'Provisoire (décision attendue)', pending_payment: 'Paiement attendu', active: 'Actif', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
     policyBadge(s) { return { active: 'badge-active', cancelled: 'badge-rejetee', expired: 'badge-inactif' }[s] || 'badge-en_attente'; },
     paymentLabel(s) { return { pending: 'En attente', succeeded: 'Payé', failed: 'Échoué', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
     paymentBadge(s) { return { succeeded: 'badge-payee', failed: 'badge-rejetee', cancelled: 'badge-rejetee', expired: 'badge-inactif' }[s] || 'badge-en_attente'; },

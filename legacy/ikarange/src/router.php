@@ -209,6 +209,7 @@ function route(string $uri, string $method): void
         'POST /api/souscriptions/{id}/reject'            => 'api/souscriptions/decision.php',
         'POST /api/souscriptions/{id}/resend-link'       => 'api/souscriptions/decision.php',
         'POST /api/souscriptions/{id}/payment'           => 'api/souscriptions/decision.php',
+        'POST /api/souscriptions/{id}/refunded'          => 'api/souscriptions/decision.php',
         'GET /api/souscriptions/{id}/documents/{doc}'    => 'api/souscriptions/document.php',
         'GET /api/souscriptions/{id}/contrat'            => 'api/souscriptions/pdf.php',
         'GET /api/souscriptions/{id}/facture'            => 'api/souscriptions/pdf.php',

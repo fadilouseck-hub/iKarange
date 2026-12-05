@@ -408,8 +408,32 @@ require basePath('src/views/layout.php');
             </template>
           </div>
 
+          <!-- Payment before the decision (held) and refund owed -->
+          <template x-if="app.heldAmount > 0 || app.refund">
+            <div class="ik-card mb-3">
+              <div class="sub-section-title" style="margin-top:0;">Paiement avant d&eacute;cision</div>
+              <template x-if="app.heldAmount > 0">
+                <div class="row-sub" x-text="'Paiement de ' + fmtMoney(app.heldAmount) + ' reçu et mis en attente. Accepter la demande active le contrat (à la date d\'acceptation) ; un complément est demandé si la prime acceptée est plus élevée, un remboursement est dû si elle est plus basse ou si la demande est refusée.'"></div>
+              </template>
+              <template x-if="app.refund">
+                <div style="margin-top:0.4rem;">
+                  <template x-if="!app.refund.refundedAt">
+                    <div>
+                      <span class="badge-status" style="background:#fce4ec;color:#c62828;" x-text="'Remboursement à effectuer : ' + fmtMoney(app.refund.amount)"></span>
+                      <div class="row-sub" x-text="'Dû depuis le ' + fmtDateTime(app.refund.dueAt)"></div>
+                      <button class="btn btn-sm btn-outline-danger mt-2" x-show="app.canMarkRefunded" @click="openModal('refund')" :disabled="busy"><i class="bx bx-undo"></i> Marquer rembours&eacute;</button>
+                    </div>
+                  </template>
+                  <template x-if="app.refund.refundedAt">
+                    <div class="row-sub" x-text="'Remboursé : ' + fmtMoney(app.refund.amount) + ' le ' + fmtDateTime(app.refund.refundedAt) + (app.refund.refundedBy ? ' par ' + app.refund.refundedBy : '') + ' — réf. ' + (app.refund.reference || '')"></div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+
           <!-- Contract (after approval) -->
-          <template x-if="app.policy">
+          <template x-if="app.policy && app.policy.status !== 'pending_review'">
             <div class="ik-card mb-3">
               <div class="sub-section-title" style="margin-top:0;">Contrat</div>
               <dl class="sub-kv">
@@ -561,7 +585,7 @@ require basePath('src/views/layout.php');
     <div class="ik-modal-overlay" @click.self="modal = null">
       <div class="ik-modal" style="max-width:560px;">
         <div class="ik-modal-header">
-          <h3 x-text="{ approve: 'Accepter la demande', info: 'Demander des informations', reject: 'Refuser la demande', payment: 'Enregistrer un paiement reçu' }[modal]"></h3>
+          <h3 x-text="{ approve: 'Accepter la demande', info: 'Demander des informations', reject: 'Refuser la demande', payment: 'Enregistrer un paiement reçu', refund: 'Remboursement effectué' }[modal]"></h3>
           <button class="close-btn" @click="modal = null">&times;</button>
         </div>
         <div class="ik-modal-body" style="font-size:0.85rem;">
@@ -623,9 +647,17 @@ require basePath('src/views/layout.php');
                 <div class="col-6">
                   <label class="form-label">Montant (F CFA)</label>
                   <input type="number" class="form-control" x-model.number="form.amount" min="0" step="1">
-                  <div class="row-sub" x-text="'Montant dû : ' + fmtMoney(app.policy ? app.policy.totalPremium : 0)"></div>
+                  <div class="row-sub" x-text="'Montant dû : ' + fmtMoney(app.policy ? app.policy.amountDue : 0) + (app.policy && app.policy.paid ? ' (déjà reçu : ' + fmtMoney(app.policy.paid) + ')' : '')"></div>
                 </div>
               </div>
+            </div>
+          </template>
+          <template x-if="modal === 'refund'">
+            <div>
+              <p>Remboursement de <strong x-text="fmtMoney(app.refund ? app.refund.amount : 0)"></strong> effectu&eacute; hors plateforme (Wave, Orange Money,
+                virement, esp&egrave;ces). Aucun mouvement d'argent n'est fait ici : la demande est seulement marqu&eacute;e rembours&eacute;e.</p>
+              <label class="form-label">R&eacute;f&eacute;rence du remboursement</label>
+              <input type="text" class="form-control" maxlength="60" x-model="form.reference" placeholder="N° de transaction, de virement, de reçu…">
             </div>
           </template>
           <template x-if="formError"><div style="margin-top:0.6rem;color:#c62828;" x-text="formError"></div></template>
@@ -634,7 +666,7 @@ require basePath('src/views/layout.php');
           <button class="btn btn-light" @click="modal = null">Annuler</button>
           <button class="btn" :class="modal === 'reject' ? 'btn-danger' : 'btn-primary'" @click="submitModal()" :disabled="busy">
             <span x-show="busy" class="spinner-border spinner-border-sm me-1"></span>
-            <span x-text="{ approve: 'Accepter', info: 'Envoyer la demande', reject: 'Refuser', payment: 'Enregistrer et activer' }[modal]"></span>
+            <span x-text="{ approve: 'Accepter', info: 'Envoyer la demande', reject: 'Refuser', payment: 'Enregistrer et activer', refund: 'Marquer remboursé' }[modal]"></span>
           </button>
         </div>
       </div>
@@ -863,8 +895,8 @@ function subscriptionDetail(id) {
       this.modal = kind;
       this.formError = '';
       this.form = kind === 'payment'
-        ? { method: Object.keys(this.app.manualMethods)[0], date: this.app.today, reference: '', amount: this.app.policy ? this.app.policy.totalPremium : 0 }
-        : { note: '', message: '', reason: '' };
+        ? { method: Object.keys(this.app.manualMethods)[0], date: this.app.today, reference: '', amount: this.app.policy ? this.app.policy.amountDue : 0 }
+        : { note: '', message: '', reason: '', reference: '' };
     },
 
     async submitModal() {
@@ -889,6 +921,11 @@ function subscriptionDetail(id) {
         path = 'payment'; body = { method: this.form.method, reference: this.form.reference, date: this.form.date, amount: this.form.amount };
         question = 'Enregistrer ce paiement de ' + fmtMoney(this.form.amount) + ' et activer le contrat ?';
         done = 'Paiement enregistré : contrat activé';
+      } else if (kind === 'refund') {
+        if (!this.form.reference.trim()) { this.formError = 'La référence est obligatoire.'; return; }
+        path = 'refunded'; body = { reference: this.form.reference };
+        question = 'Confirmer le remboursement de ' + fmtMoney(this.app.refund.amount) + ' au demandeur ?';
+        done = 'Remboursement enregistré';
       }
       if (!confirm(question)) return;
       this.busy = true;
@@ -936,7 +973,7 @@ function subscriptionDetail(id) {
       const date = new Date(d.replace(' ', 'T') + (local || /[zZ]|[+-]\d\d:?\d\d$/.test(d) ? '' : 'Z'));
       return isNaN(date) ? d : date.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
     },
-    policyLabel(s) { return { pending_payment: 'En attente de paiement', active: 'Actif', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
+    policyLabel(s) { return { pending_review: 'Provisoire (décision attendue)', pending_payment: 'En attente de paiement', active: 'Actif', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
     methodLabel(m) { return { ...(this.app.onlineMethods || {}), ...(this.app.manualMethods || {}) }[m] || m || ''; },
     paymentLabel(s) { return { pending: 'En attente', succeeded: 'Payé', failed: 'Échoué', cancelled: 'Annulé', expired: 'Expiré' }[s] || s; },
     paymentBadge(s) { return { succeeded: 'badge-payee', failed: 'badge-rejetee', cancelled: 'badge-inactif', expired: 'badge-inactif' }[s] || 'badge-en_attente'; },
@@ -944,7 +981,8 @@ function subscriptionDetail(id) {
       return {
         created: 'Demande créée', submitted: 'Demande envoyée', resubmitted: 'Demande renvoyée avec les compléments', cancelled: 'Annulée par le demandeur',
         info_requested: 'Informations demandées', approved: 'Demande acceptée', auto_approved: 'Demande acceptée automatiquement (aucun examen médical nécessaire)', rejected: 'Demande refusée', payment_link_sent: 'Lien de paiement renvoyé',
-        manual_payment: 'Paiement enregistré', activated: 'Contrat activé',
+        manual_payment: 'Paiement enregistré', activated: 'Contrat activé', payment_held: 'Paiement reçu et mis en attente (avant décision)',
+        top_up_due: 'Complément de paiement demandé', refund_due: 'Remboursement à effectuer', refunded: 'Remboursement effectué',
       }[e] || e;
     },
     actorLabel(ev) {

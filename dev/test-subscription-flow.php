@@ -420,7 +420,7 @@ try {
     $setAutoApprove(false);
     // Beneficiary rules changed by a check below (restored in finally).
     $savedRules = [];
-    foreach (['maxSpouses', 'adultAge', 'medicalCases', 'medicalSurchargeRate', 'biometrics', 'documentRules'] as $key) {
+    foreach (['maxSpouses', 'adultAge', 'medicalCases', 'medicalSurchargeRate', 'biometrics', 'documentRules', 'payBeforeReview'] as $key) {
         $stmt = $pdo->prepare('SELECT value FROM sub_settings WHERE org_id = ? AND setting = ?');
         $stmt->execute([$orgId, $key]);
         $savedRules[$key] = $stmt->fetchColumn();
@@ -1262,6 +1262,106 @@ try {
         }
     } finally {
         $setAutoApprove(false);
+        $restoreRules();
+    }
+
+    step('Payment before the insurer\'s decision (held), then approve / top-up / refund');
+    try {
+        $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('reg:127.0.0.1', 'reg:::1')")->execute();
+        $settingsNow()->set('payBeforeReview', true);
+        $getApp = fn(string $token) => http('GET', '/api/mobile/v1/subscription/application', null, $token)['json']['application'];
+        $pay = function (string $token, string $policyId) {
+            $r = http('POST', '/api/mobile/v1/payments', ['policyId' => $policyId, 'method' => 'wave', 'phone' => '+221770000001', 'purpose' => 'subscription',
+                'returnURL' => 'assurplus://payments/return'], $token);
+            if ($r['status'] !== 201) return $r;
+            parse_str((string)parse_url($r['json']['checkoutURL'], PHP_URL_QUERY), $query);
+            http('POST', (string)strtok($r['json']['checkoutURL'], '?'), ['__form' => true, 'token' => $query['token'], 'outcome' => 'succeeded']);
+            return $r;
+        };
+        $applicant = function (string $tag, string $first) use (&$created, $stamp, $product): array {
+            $auth = register("souscription.$tag.$stamp@example.test", $first, 'Testeur', 36, 'M');
+            $created['adherents'][] = (int)substr($auth['user']['id'], 4);
+            $app = simpleApplication($auth['tokens']['accessToken'], $product['id'], $first, 36, 'M');
+            $created['applications'][] = (int)substr($app['id'], 4);
+            return [$auth['tokens']['accessToken'], $app, (int)substr($app['id'], 4)];
+        };
+
+        // 1. Same amount: held, then active at the approval date.
+        [$tokenH, $appH, $idH] = $applicant('attente', 'Lamine');
+        $payH = $appH['payment'] ?? [];
+        ok($appH['status']['code'] === 'submitted' && $appH['policy'] === null && ($payH['canPayNow'] ?? false) === true
+            && str_starts_with((string)($payH['policyId'] ?? ''), 'pol_') && ($payH['amountDue'] ?? 0) > 0 && $payH['held'] === null && $payH['topUpDue'] === 0 && $payH['refund'] === null,
+            'under review: payment possible now (payment.canPayNow, policyId, amountDue), no contract yet', short($payH));
+        $r = $pay($tokenH, $payH['policyId']);
+        ok($r['status'] === 201 && $r['json']['amount'] === $payH['amountDue'], 'POST payments charges payment.amountDue', short($r['json']));
+        $appH = $getApp($tokenH);
+        ok($appH['status']['code'] === 'submitted' && ($appH['payment']['held']['amount'] ?? 0) === $payH['amountDue'] && $appH['payment']['canPayNow'] === false
+            && str_contains($appH['message']['text'] ?? '', 'mis en attente'), 'paid: held, still under review, message "mis en attente"', short([$appH['status'], $appH['payment'], $appH['message']]));
+        $polH = (int)substr($payH['policyId'], 4);
+        ok($pdo->query("SELECT status FROM mobile_policies WHERE id = $polH")->fetchColumn() === 'pending_review', 'no active contract before the decision');
+        $r = http('POST', '/api/mobile/v1/payments', ['policyId' => $payH['policyId'], 'method' => 'card', 'purpose' => 'subscription', 'returnURL' => 'assurplus://payments/return'], $tokenH);
+        ok($r['status'] === 409, 'a second payment while one is held → 409');
+        $list = http('GET', '/api/mobile/v1/payments', null, $tokenH)['json'];
+        ok(($list[0]['purposeLabel'] ?? '') === 'Souscription — paiement mis en attente', 'payments list: "paiement mis en attente"', short($list[0] ?? null));
+        ok(in_array('payment_held', array_column($service->events($idH), 'event'), true) && $service->staffView($idH)['heldAmount'] === $payH['amountDue'], 'back office: held amount and event');
+        $service->approve($idH, [], null, null);
+        $appH = $getApp($tokenH);
+        ok($appH['status']['code'] === 'active' && ($appH['policy']['status']['code'] ?? '') === 'active' && $appH['payment']['held'] === null && $appH['payment']['canPayNow'] === false,
+            'approved at the same amount: contract active at once', short([$appH['status'], $appH['payment']]));
+        ok($pdo->query("SELECT start_date FROM mobile_policies WHERE id = $polH")->fetchColumn() === date('Y-m-d'), 'contract start = approval date');
+
+        // 2. Higher premium: top-up link, active after paying the balance.
+        [$tokenT, $appT, $idT] = $applicant('complement', 'Modou');
+        $held = $appT['payment']['amountDue'];
+        $pay($tokenT, $appT['payment']['policyId']);
+        $approved = $service->approve($idT, ['members' => ['m1' => ['extraRate' => 10]]], null, null);
+        $appT = $getApp($tokenT);
+        $topUp = (int)$approved['total_premium'] - $held;
+        ok($topUp > 0 && $appT['status']['code'] === 'approved' && $appT['payment']['topUpDue'] === $topUp && $appT['payment']['canPayNow'] === true
+            && $appT['payment']['amountDue'] === $topUp && ($appT['policy']['amountDue'] ?? 0) === $topUp && ($appT['payment']['held']['amount'] ?? 0) === $held,
+            "approved higher: top-up of the difference due ($topUp)", short($appT['payment']));
+        ok(paymentLinkFromMail($pdo, $idT) !== null, 'approval e-mail with a payment link for the balance');
+        $r = $pay($tokenT, $appT['payment']['policyId']);
+        ok($r['status'] === 201 && $r['json']['amount'] === $topUp, 'top-up payment charges the balance only');
+        $appT = $getApp($tokenT);
+        ok($appT['status']['code'] === 'active' && $appT['payment']['topUpDue'] === 0, 'active after the top-up', short($appT['status']));
+
+        // 3. Refused after paying: full refund owed, marked refunded by staff.
+        [$tokenR, $appR, $idR] = $applicant('rembourse', 'Ousmane');
+        $heldR = $appR['payment']['amountDue'];
+        $pay($tokenR, $appR['payment']['policyId']);
+        $service->reject($idR, 'Refus (test).', null);
+        $appR = $getApp($tokenR);
+        ok($appR['status']['code'] === 'rejected' && ($appR['payment']['refund']['amount'] ?? 0) === $heldR && ($appR['payment']['refund']['status']['code'] ?? '') === 'due'
+            && $appR['payment']['canPayNow'] === false, 'refused: refund of the full payment owed', short($appR['payment']));
+        ok(in_array($idR, array_column($service->queue('refund'), 'id'), true) && $service->counts()['refund'] >= 1, 'back office: listed under "Remboursements à effectuer"');
+        try { $service->markRefunded($idR, '', null); ok(false, 'refund reference required'); } catch (SubscriptionException $e) { ok($e->status === 422, 'refund reference required'); }
+        $service->markRefunded($idR, 'WAVE-REMB-TEST', null);
+        $appR = $getApp($tokenR);
+        $view = $service->staffView($idR);
+        ok(($appR['payment']['refund']['status']['code'] ?? '') === 'refunded' && $appR['payment']['refund']['refundedAt'] !== null && $view['canMarkRefunded'] === false
+            && in_array('refunded', array_column($view['events'], 'event'), true) && !in_array($idR, array_column($service->queue('refund'), 'id'), true),
+            'marked refunded (event, out of the refund list)', short($appR['payment']['refund']));
+        try { $service->markRefunded($idR, 'X', null); ok(false, 'no second refund'); } catch (SubscriptionException $e) { ok($e->status === 409, 'no second refund (409)'); }
+
+        // 4. Cancelled by the applicant after paying: refund owed.
+        [$tokenC, $appC, $idC] = $applicant('annulepaye', 'Cheikh');
+        $heldC = $appC['payment']['amountDue'];
+        $pay($tokenC, $appC['payment']['policyId']);
+        http('POST', '/api/mobile/v1/subscription/application/cancel', [], $tokenC);
+        $appC = $getApp($tokenC);
+        ok($appC['status']['code'] === 'cancelled' && ($appC['payment']['refund']['amount'] ?? 0) === $heldC && ($appC['payment']['refund']['status']['code'] ?? '') === 'due',
+            'cancelled after paying: refund owed', short($appC['payment'] ?? null));
+
+        // 5. payBeforeReview off: today's behaviour.
+        $settingsNow()->set('payBeforeReview', false);
+        [$tokenO, $appO, $idO] = $applicant('sansavance', 'Babacar');
+        ok($appO['status']['code'] === 'submitted' && $appO['payment']['canPayNow'] === false && $appO['payment']['policyId'] === null, 'payBeforeReview off: no payment before the decision', short($appO['payment']));
+        $service->approve($idO, [], null, null);
+        $appO = $getApp($tokenO);
+        ok($appO['status']['code'] === 'approved' && $appO['payment']['canPayNow'] === true && $appO['payment']['amountDue'] === ($appO['policy']['amountDue'] ?? -1)
+            && $appO['payment']['topUpDue'] === 0, 'payBeforeReview off: approved, then pay the premium as before', short($appO['payment']));
+    } finally {
         $restoreRules();
     }
     $spouse = $member(['alcool']);

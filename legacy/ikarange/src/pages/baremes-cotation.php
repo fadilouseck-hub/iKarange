@@ -156,6 +156,13 @@ require basePath('src/views/layout.php');
               <input class="form-check-input" type="checkbox" id="setting-auto-approve" x-model="settings.autoApprove">
               <label class="form-check-label" for="setting-auto-approve">Accepter automatiquement les demandes sans examen m&eacute;dical</label>
             </div>
+            <div class="form-check mt-2">
+              <input class="form-check-input" type="checkbox" id="setting-pay-before-review" x-model="settings.payBeforeReview">
+              <label class="form-check-label" for="setting-pay-before-review">Paiement possible avant la d&eacute;cision de l'assureur (paiement mis en attente)</label>
+            </div>
+            <div class="row-sub mt-1">Le demandeur peut payer le montant estim&eacute; d&egrave;s l'envoi. Accept&eacute;e : le contrat est activ&eacute;
+              (compl&eacute;ment demand&eacute; ou remboursement d&ucirc; si la prime change). Refus&eacute;e ou annul&eacute;e : remboursement &agrave; effectuer
+              (Souscriptions &rsaquo; Remboursements &agrave; effectuer).</div>
             <div class="row-sub mt-1">La demande est accept&eacute;e d&egrave;s son envoi et le lien de paiement part aussit&ocirc;t, si aucun
               b&eacute;n&eacute;ficiaire ne rel&egrave;ve d'un examen m&eacute;dical et si la matrice est charg&eacute;e. Sinon, elle attend votre d&eacute;cision.</div>
           </div>
@@ -716,6 +723,7 @@ function baremesCotationPage() {
         ageRules: s.ageRules,
         medicalCases: Object.fromEntries(Object.entries(s.medicalCases).map(([n, c]) => [n, c.action === 'surcharge' ? { action: c.action, rate: c.rate } : { action: c.action }])),
         autoApprove: !!s.autoApprove,
+        payBeforeReview: !!s.payBeforeReview,
         biometrics: s.biometrics,
         documentRules: Object.fromEntries(this.documentOptions.map(d => [d.key, { required: !!s.documentRules[d.key].required }])),
         maxSpouses: s.maxSpouses,

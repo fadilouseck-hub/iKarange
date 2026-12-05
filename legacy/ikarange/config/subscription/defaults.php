@@ -28,6 +28,9 @@ return [
     'medicalSurchargeRate' => 25,
     // An application that needs no medical review is accepted at submission and goes straight to payment.
     'autoApprove' => true,
+    // An application waiting for the insurer can be paid at once: the payment is held until the decision (approved:
+    // activated, a top-up or a refund for the difference; refused or cancelled: refunded in full, by staff).
+    'payBeforeReview' => true,
     // Beneficiaries: most spouses on one application (polygamous households; the formula's maxDependents still caps
     // spouses + children), and the age of majority, which picks the adult or minor documents and the adult biometric
     // checks (falls back to questionnaire.json adultAge, then 18, when absent).

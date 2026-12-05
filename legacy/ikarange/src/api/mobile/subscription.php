@@ -327,7 +327,8 @@ function subQuestionnaire(): array
 function subApplicationGet(array $a): array
 {
     $service = subServiceFor($a);
-    $app = $service->currentFor((int)$a['id']);
+    // A cancelled application stays visible while the refund of a payment made before the decision is owed.
+    $app = $service->currentFor((int)$a['id']) ?? $service->cancelledAwaitingRefund((int)$a['id']);
     return ['application' => $app ? $service->toPublic($app) : null];
 }
 
@@ -681,7 +682,9 @@ function subPaymentJson(array $p, ?string $token = null): array
         'status' => $status,
         'createdAt' => mIso($p['created_at']),
         'policyNumber' => $p['policy_number'] ?? null,
-        'purposeLabel' => t('Souscription', 'Subscription'),
+        // Paid before the insurer's decision: held until the decision.
+        'purposeLabel' => ($p['policy_status'] ?? '') === 'pending_review' && $p['status'] === 'succeeded'
+            ? t('Souscription — paiement mis en attente', 'Subscription — payment held') : t('Souscription', 'Subscription'),
         // The page opens in the system browser, whose language may differ from the app's: carry the app language.
         'checkoutURL' => $token !== null ? subBaseUrl() . '/payments/pay_' . $p['id'] . '/checkout?lang=' . mLang() . '&token=' . $token : null,
         'appURL' => null,
@@ -698,8 +701,15 @@ function subReturnUrlAllowed(string $url): bool
 
 function subCreatePayment(array $a, array $in): array
 {
-    $policy = subPolicyFor($a, (string)($in['policyId'] ?? ''));
-    if ($policy['status'] !== 'pending_payment') mError(409, 'already_paid', t('Ce contrat est déjà payé.', 'This contract is already paid.'));
+    $policy = subPayablePolicy($a, (string)($in['policyId'] ?? ''));
+    // Amount due: the premium, less a payment already received (held before the decision); 0 = nothing to pay now.
+    $amount = 0;
+    if (subInstalled() && ($service = subServiceFor($a)) && ($app = $service->forPolicy((int)$policy['id']))) {
+        $amount = $policy['status'] === 'pending_review' ? ($service->canPayBeforeDecision($app, $policy) ? $service->amountDue($policy) : 0) : $service->amountDue($policy);
+    } elseif ($policy['status'] === 'pending_payment') {
+        $amount = (int)$policy['total_premium'];
+    }
+    if ($amount <= 0) mError(409, 'already_paid', t('Ce contrat est déjà payé.', 'This contract is already paid.'));
     $method = (string)($in['method'] ?? '');
     $methods = array_column(subPaymentMethods(), null, 'code');
     if (!isset($methods[$method])) mError(422, 'invalid_method', t('Moyen de paiement inconnu.', 'Unknown payment method.'), ['method' => t('Moyen de paiement inconnu.', 'Unknown payment method.')]);
@@ -715,15 +725,25 @@ function subCreatePayment(array $a, array $in): array
     db()->prepare("UPDATE mobile_payments SET status = 'cancelled' WHERE policy_id = ? AND status = 'pending'")->execute([$policy['id']]);
     db()->prepare("INSERT INTO mobile_payments (adherent_id, policy_id, reference, amount, method, phone, return_url, token_hash, status)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')")
-        ->execute([$a['id'], $policy['id'], generateNumero('TEST'), $policy['total_premium'], $method, $methods[$method]['requiresPhone'] ? $phone : null, $returnUrl, hash('sha256', $token)]);
+        ->execute([$a['id'], $policy['id'], generateNumero('TEST'), $amount, $method, $methods[$method]['requiresPhone'] ? $phone : null, $returnUrl, hash('sha256', $token)]);
     return subPaymentJson(subPayment((int)db()->lastInsertId(), (int)$a['id']), $token);
+}
+
+/** The applicant's contract for POST payments: awaiting payment, or provisional (payment before the decision). */
+function subPayablePolicy(array $a, string $publicId): array
+{
+    $stmt = db()->prepare("SELECT * FROM mobile_policies WHERE id = ? AND adherent_id = ? AND status IN ('pending_payment', 'pending_review', 'active')");
+    $stmt->execute([str_starts_with($publicId, 'pol_') ? (int)substr($publicId, 4) : 0, $a['id']]);
+    $policy = $stmt->fetch();
+    if (!$policy) mError(404, 'not_found', t('Élément introuvable.', 'Not found.'));
+    return $policy;
 }
 
 /** One payment with its contract number; pending payments expire after SUB_PAYMENT_TTL. */
 function subPayment(int $id, ?int $adherentId = null): ?array
 {
     db()->prepare("UPDATE mobile_payments SET status = 'expired' WHERE id = ? AND status = 'pending' AND created_at < (NOW() - INTERVAL " . SUB_PAYMENT_TTL . ' SECOND)')->execute([$id]);
-    $stmt = db()->prepare('SELECT p.*, pol.number AS policy_number FROM mobile_payments p JOIN mobile_policies pol ON pol.id = p.policy_id
+    $stmt = db()->prepare('SELECT p.*, pol.number AS policy_number, pol.status AS policy_status FROM mobile_payments p JOIN mobile_policies pol ON pol.id = p.policy_id
                            WHERE p.id = ?' . ($adherentId !== null ? ' AND p.adherent_id = ?' : ''));
     $stmt->execute($adherentId !== null ? [$id, $adherentId] : [$id]);
     return $stmt->fetch() ?: null;
@@ -731,7 +751,7 @@ function subPayment(int $id, ?int $adherentId = null): ?array
 
 function subPayments(array $a): array
 {
-    $stmt = db()->prepare("SELECT p.*, pol.number AS policy_number FROM mobile_payments p JOIN mobile_policies pol ON pol.id = p.policy_id
+    $stmt = db()->prepare("SELECT p.*, pol.number AS policy_number, pol.status AS policy_status FROM mobile_payments p JOIN mobile_policies pol ON pol.id = p.policy_id
                            WHERE p.adherent_id = ? AND p.status IN ('succeeded', 'failed') ORDER BY p.id DESC LIMIT 50");
     $stmt->execute([$a['id']]);
     return array_map(fn($p) => subPaymentJson($p), $stmt->fetchAll());
@@ -834,9 +854,20 @@ function subCheckoutSubmit(string $publicId): never
             $lock->execute([$payment['policy_id']]);
             $policyStatus = $lock->fetchColumn();
             if ($outcome === 'succeeded') {
-                $paid = $pdo->prepare("SELECT COUNT(*) FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded' AND id <> ?");
+                // Counted only while something is still due: one held payment before the decision, otherwise up to the
+                // premium (a top-up after a held payment); a payment that is no longer needed is cancelled.
+                $paid = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM mobile_payments WHERE policy_id = ? AND status = 'succeeded' AND id <> ?");
                 $paid->execute([$payment['policy_id'], $payment['id']]);
-                if ($policyStatus !== 'pending_payment' || (int)$paid->fetchColumn() > 0) $outcome = 'cancelled';
+                $already = (int)$paid->fetchColumn();
+                $total = $pdo->prepare('SELECT total_premium FROM mobile_policies WHERE id = ?');
+                $total->execute([$payment['policy_id']]);
+                $premium = (int)$total->fetchColumn();
+                $needed = match ($policyStatus) {
+                    'pending_review' => $already === 0,
+                    'pending_payment' => $already < $premium,
+                    default => false,
+                };
+                if (!$needed) $outcome = 'cancelled';
             }
             $update = $pdo->prepare("UPDATE mobile_payments SET status = ?, completed_at = NOW() WHERE id = ? AND status = 'pending'");
             $update->execute([$outcome, $payment['id']]);

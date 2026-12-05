@@ -182,6 +182,27 @@ final class SubscriptionQuestionnaire
         return array_values($out);
     }
 
+    /**
+     * The questionnaire with the documentRules setting applied: documents[].required (by kind) and the `required` of the
+     * questions of kind "document" (by question id). A kind absent from the rules keeps the questionnaire's value.
+     */
+    public static function withDocumentRules(array $questionnaire, array $settings): array
+    {
+        $rules = is_array($settings['documentRules'] ?? null) ? $settings['documentRules'] : [];
+        foreach ($questionnaire['documents'] ?? [] as $i => $doc) {
+            $rule = $rules[$doc['kind'] ?? ''] ?? null;
+            if (is_array($rule) && array_key_exists('required', $rule)) $questionnaire['documents'][$i]['required'] = (bool)$rule['required'];
+        }
+        foreach ($questionnaire['sections'] ?? [] as $s => $section) {
+            foreach ($section['questions'] ?? [] as $k => $q) {
+                if (($q['kind'] ?? '') !== 'document') continue;
+                $rule = $rules[$q['id'] ?? ''] ?? null;
+                if (is_array($rule) && array_key_exists('required', $rule)) $questionnaire['sections'][$s]['questions'][$k]['required'] = (bool)$rule['required'];
+            }
+        }
+        return $questionnaire;
+    }
+
     /** Age of majority: the adultAge setting, else questionnaire.json adultAge, else 18. */
     public static function adultAge(array $questionnaire, array $settings = []): int
     {

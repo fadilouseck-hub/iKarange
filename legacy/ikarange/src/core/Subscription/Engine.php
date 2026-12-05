@@ -255,7 +255,7 @@ final class UnderwritingEngine
         }
 
         // Medical case = highest level declared (matrix items, lifestyle included, and staff family levels).
-        // Insurer rule: cases 1 and 2 keep the premium, case 3 carries one flat surcharge, case 4 refuses the beneficiary.
+        // The action of each case comes from the medicalCases setting: none, surcharge (one flat rate), review or refuse.
         // A family level set by staff replaces the levels proposed for that family's items.
         $overridden = array_column(array_filter($finalFamilies, fn($f) => $f['overridden']), 'finalLevel', 'family');
         $levels = [1];
@@ -264,20 +264,35 @@ final class UnderwritingEngine
         }
         foreach ($overridden as $level) $levels[] = (int)$level;
         $case = max($levels);
-        $level4 = array_values(array_unique(array_merge($exclusions, array_column(array_filter($finalFamilies, fn($f) => $f['finalLevel'] === 4), 'label'))));
-        if ($case === 4 && $eligible) {
+        $caseRules = SubscriptionSettings::medicalCases($this->settings);
+        $caseAction = $caseRules[$case]['action'];
+        if ($caseAction === 'refuse' && $eligible) {
+            $caseLabels = array_column(array_filter($finalFamilies, fn($f) => $f['finalLevel'] === $case), 'label');
+            if ($case === 4) $caseLabels = array_merge($exclusions, $caseLabels);
+            $caseLabels = array_values(array_unique($caseLabels));
             $eligible = false;
-            $ineligibleReason = $this->t('Souscription refusée (questionnaire médical, cas 4)', 'Application refused (medical questionnaire, case 4)')
-                . ($level4 ? ' : ' . implode(', ', $level4) : '') . '.';
+            $ineligibleReason = sprintf($this->t('Souscription refusée (questionnaire médical, cas %d)', 'Application refused (medical questionnaire, case %d)'), $case)
+                . ($caseLabels ? ' : ' . implode(', ', $caseLabels) : '') . '.';
+        } elseif ($caseAction === 'review') {
+            $reviewReasons[] = sprintf($this->t('Questionnaire médical (cas %d)', 'Medical questionnaire (case %d)'), $case);
+        }
+        // Surcharge of the case; when the case is refused or reviewed, that of the highest lower case declared that
+        // carries one (charged if staff accept the beneficiary).
+        $chargedCase = null;
+        if ($caseAction === 'surcharge') {
+            $chargedCase = $case;
+        } elseif (in_array($caseAction, ['refuse', 'review'], true)) {
+            foreach (array_unique($levels) as $level) {
+                if ($level < $case && $caseRules[$level]['action'] === 'surcharge' && ($chargedCase === null || $level > $chargedCase)) $chargedCase = $level;
+            }
         }
 
         // Rates.
         $ageRate = ($age !== null && $age >= (int)$rules['surchargeFromAge'] && $age <= (int)$rules['surchargeToAge']) ? (int)$rules['surchargeRate'] : 0;
         $extraRate = isset($override['extraRate']) && is_numeric($override['extraRate']) ? (int)$override['extraRate'] : 0;
-        // Also charged when staff accept a case-4 beneficiary who has case-3 conditions too.
-        $medicalRate = in_array(3, $levels, true) ? (int)($this->settings['medicalSurchargeRate'] ?? 25) : 0;
+        $medicalRate = $chargedCase !== null ? (int)$caseRules[$chargedCase]['rate'] : 0;
         $surcharges = [];
-        if ($medicalRate > 0) $surcharges[] = ['label' => $this->t('Questionnaire médical (cas 3)', 'Medical questionnaire (case 3)'), 'rate' => $medicalRate, 'kind' => 'medical'];
+        if ($medicalRate > 0) $surcharges[] = ['label' => sprintf($this->t('Questionnaire médical (cas %d)', 'Medical questionnaire (case %d)'), $chargedCase), 'rate' => $medicalRate, 'kind' => 'medical'];
         if ($ageRate > 0) $surcharges[] = ['label' => sprintf($this->t('Âge (%d–%d ans)', 'Age (%d–%d)'), (int)$rules['surchargeFromAge'], (int)$rules['surchargeToAge']), 'rate' => $ageRate, 'kind' => 'age'];
         if ($extraRate !== 0) $surcharges[] = ['label' => $this->t('Majoration complémentaire', 'Additional loading'), 'rate' => $extraRate, 'kind' => 'extra'];
         $rate = max(0, array_sum(array_column($surcharges, 'rate')));
@@ -438,14 +453,17 @@ final class UnderwritingEngine
         };
         $height = $number('heightCm');
         $weight = $number('weightKg');
+        // Thresholds: biometrics setting (Barèmes de cotation › Paramètres).
+        $thresholds = SubscriptionSettings::biometrics($this->settings);
         if ($height && $weight) {
             $bmi = round($weight / (($height / 100) ** 2), 1);
             if ($adult) {
+                $b = $thresholds['bmi'];
                 [$level, $label] = match (true) {
-                    $bmi < 18.5 => ['warning', $this->t('Maigreur', 'Underweight')],
-                    $bmi < 25 => ['info', $this->t('Corpulence normale', 'Normal weight')],
-                    $bmi < 30 => ['warning', $this->t('Surpoids', 'Overweight')],
-                    $bmi < 40 => ['warning', $this->t('Obésité', 'Obesity')],
+                    $bmi < (float)$b['underweight'] => ['warning', $this->t('Maigreur', 'Underweight')],
+                    $bmi < (float)$b['overweight'] => ['info', $this->t('Corpulence normale', 'Normal weight')],
+                    $bmi < (float)$b['obese'] => ['warning', $this->t('Surpoids', 'Overweight')],
+                    $bmi < (float)$b['review'] => ['warning', $this->t('Obésité', 'Obesity')],
                     default => ['alert', $this->t('Obésité sévère', 'Severe obesity')],
                 };
                 $flags[] = ['code' => 'bmi', 'level' => $level, 'label' => 'IMC ' . number_format($bmi, 1, ',', '') . ' : ' . $label, 'value' => $bmi];
@@ -458,10 +476,12 @@ final class UnderwritingEngine
             $bp = SubscriptionQuestionnaire::parseBloodPressure($answers['bloodPressure']['value']);
             if ($bp) {
                 [$sys, $dia] = $bp;
+                $p = $thresholds['bloodPressure'];
+                $reaches = fn(array $pair) => $sys >= (int)$pair[0] || $dia >= (int)$pair[1];
                 [$level, $label] = match (true) {
-                    $sys >= 180 || $dia >= 110 => ['alert', $this->t('alerte médicale', 'medical alert')],
-                    $sys >= 160 || $dia >= 100 => ['warning', $this->t('très élevée', 'very high')],
-                    $sys >= 140 || $dia >= 90 => ['warning', $this->t('élevée', 'high')],
+                    $reaches($p['review']) => ['alert', $this->t('alerte médicale', 'medical alert')],
+                    $reaches($p['veryHigh']) => ['warning', $this->t('très élevée', 'very high')],
+                    $reaches($p['high']) => ['warning', $this->t('élevée', 'high')],
                     default => ['info', $this->t('normale', 'normal')],
                 };
                 $text = $this->t('Tension ', 'Blood pressure ') . "$sys/$dia : $label";

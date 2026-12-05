@@ -2,7 +2,8 @@
 
 /**
  * Online-subscription settings of an organization (sub_settings), with defaults from
- * config/subscription/defaults.php: ageRules, medicalSurchargeRate (case 3), autoApprove, maxSpouses, adultAge, waitingPeriods (label in French, optional labelEn), spAdjustment,
+ * config/subscription/defaults.php: ageRules, medicalCases (medicalSurchargeRate: former case-3 rate), autoApprove,
+ * maxSpouses, adultAge, biometrics, documentRules, waitingPeriods (label in French, optional labelEn), spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix (DESIGN §3).
  *
  *   $settings = new SubscriptionSettings($pdo, $orgId);
@@ -30,8 +31,10 @@ final class SubscriptionSettings
         $values = self::defaults();
         $stmt = $this->pdo->prepare('SELECT setting, value FROM sub_settings WHERE org_id = ?');
         $stmt->execute([$this->orgId]);
+        $stored = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             if (!array_key_exists($row['setting'], $values)) continue;
+            $stored[$row['setting']] = true;
             $decoded = json_decode((string)$row['value'], true);
             if ($decoded !== null || $row['value'] === 'null') {
                 $values[$row['setting']] = is_array($values[$row['setting']]) && is_array($decoded) && !array_is_list($values[$row['setting']])
@@ -39,7 +42,47 @@ final class SubscriptionSettings
                     : $decoded;
             }
         }
+        // Stored before medicalCases existed: the case-3 rate comes from medicalSurchargeRate.
+        if (empty($stored['medicalCases']) && !empty($stored['medicalSurchargeRate'])) {
+            $values['medicalCases'] = self::medicalCases(['medicalSurchargeRate' => $values['medicalSurchargeRate']]);
+        }
         return $this->cache = $values;
+    }
+
+    /**
+     * Action per medical case {1..4: {action, rate?}} of a settings array; built from medicalSurchargeRate (or the
+     * defaults) when medicalCases is absent.
+     */
+    public static function medicalCases(array $settings): array
+    {
+        $cases = $settings['medicalCases'] ?? null;
+        if (!is_array($cases)) {
+            $cases = self::defaults()['medicalCases'];
+            $cases['3'] = ['action' => 'surcharge', 'rate' => (int)($settings['medicalSurchargeRate'] ?? $cases['3']['rate'] ?? 25)];
+        }
+        $out = [];
+        foreach ([1, 2, 3, 4] as $n) {
+            $c = $cases[$n] ?? $cases[(string)$n] ?? ['action' => 'none'];
+            $out[$n] = ['action' => (string)($c['action'] ?? 'none')] + (($c['action'] ?? '') === 'surcharge' ? ['rate' => (int)($c['rate'] ?? 0)] : []);
+        }
+        return $out;
+    }
+
+    /** Biometric thresholds of a settings array (defaults when absent). */
+    public static function biometrics(array $settings): array
+    {
+        return is_array($settings['biometrics'] ?? null) ? $settings['biometrics'] : self::defaults()['biometrics'];
+    }
+
+    /** Keys accepted in documentRules: documents[].kind and the ids of the questions of kind "document". */
+    public static function documentKeys(?array $questionnaire = null): array
+    {
+        $questionnaire ??= SubscriptionQuestionnaire::load();
+        $keys = array_column($questionnaire['documents'] ?? [], 'kind');
+        foreach ($questionnaire['sections'] ?? [] as $section) {
+            foreach ($section['questions'] ?? [] as $q) if (($q['kind'] ?? '') === 'document') $keys[] = (string)$q['id'];
+        }
+        return array_values(array_unique($keys));
     }
 
     public function get(string $key): mixed
@@ -51,9 +94,20 @@ final class SubscriptionSettings
     public function set(string $key, mixed $value, ?int $userId = null): void
     {
         $value = self::validate($key, $value);
-        $this->pdo->prepare('INSERT INTO sub_settings (org_id, setting, value, updated_by) VALUES (?, ?, ?, ?)
-                             ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by)')
-            ->execute([$this->orgId, $key, SubSupport::json($value), $userId]);
+        $put = $this->pdo->prepare('INSERT INTO sub_settings (org_id, setting, value, updated_by) VALUES (?, ?, ?, ?)
+                             ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by)');
+        $put->execute([$this->orgId, $key, SubSupport::json($value), $userId]);
+        // medicalSurchargeRate follows case 3 (and the other way round), so both keys always agree.
+        if ($key === 'medicalCases' && ($value[3]['action'] ?? '') === 'surcharge') {
+            $put->execute([$this->orgId, 'medicalSurchargeRate', SubSupport::json($value[3]['rate']), $userId]);
+        } elseif ($key === 'medicalSurchargeRate') {
+            $cases = $this->all()['medicalCases'];
+            $cases = self::medicalCases(['medicalCases' => $cases]);
+            if ($cases[3]['action'] === 'surcharge') {
+                $cases[3]['rate'] = $value;
+                $put->execute([$this->orgId, 'medicalCases', SubSupport::json($cases), $userId]);
+            }
+        }
         $this->cache = null;
     }
 
@@ -132,6 +186,55 @@ final class SubscriptionSettings
                 return $int($value, 'Surprime du cas 3 (questionnaire médical)', 0, 500);
             case 'autoApprove':
                 return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+            case 'medicalCases':
+                if (!is_array($value)) throw new InvalidArgumentException('Cas du questionnaire médical invalides.');
+                $cases = [];
+                foreach ([1, 2, 3, 4] as $n) {
+                    $c = $value[$n] ?? $value[(string)$n] ?? null;
+                    $action = is_array($c) ? (string)($c['action'] ?? '') : '';
+                    if (!in_array($action, ['none', 'surcharge', 'review', 'refuse'], true)) {
+                        throw new InvalidArgumentException("Cas $n du questionnaire médical : action attendue (aucune, surprime, examen ou refus).");
+                    }
+                    $cases[$n] = ['action' => $action] + ($action === 'surcharge' ? ['rate' => $int($c['rate'] ?? null, "Surprime du cas $n", 1, 500)] : []);
+                }
+                return $cases;
+            case 'biometrics':
+                if (!is_array($value) || !is_array($value['bmi'] ?? null) || !is_array($value['bloodPressure'] ?? null)) {
+                    throw new InvalidArgumentException('Contrôles biométriques invalides.');
+                }
+                $number = function (mixed $v, string $label, float $min, float $max): float {
+                    if (!is_numeric($v) || (float)$v < $min || (float)$v > $max) throw new InvalidArgumentException("$label : nombre entre $min et $max attendu.");
+                    return round((float)$v, 1);
+                };
+                $bmi = [];
+                foreach (['underweight' => 'IMC maigreur', 'overweight' => 'IMC surpoids', 'obese' => 'IMC obésité', 'review' => 'IMC examen médical'] as $k => $label) {
+                    $bmi[$k] = $number($value['bmi'][$k] ?? null, $label, 10, 80);
+                }
+                if (!($bmi['underweight'] < $bmi['overweight'] && $bmi['overweight'] < $bmi['obese'] && $bmi['obese'] < $bmi['review'])) {
+                    throw new InvalidArgumentException('Seuils IMC : valeurs croissantes attendues (maigreur < surpoids < obésité < examen médical).');
+                }
+                $bp = [];
+                foreach (['high' => 'Tension élevée', 'veryHigh' => 'Tension très élevée', 'review' => 'Tension examen médical'] as $k => $label) {
+                    $pair = $value['bloodPressure'][$k] ?? null;
+                    if (!is_array($pair) || count($pair) !== 2) throw new InvalidArgumentException("$label : systolique et diastolique attendues.");
+                    $pair = array_values($pair);
+                    $bp[$k] = [$int($pair[0], "$label (systolique)", 60, 300), $int($pair[1], "$label (diastolique)", 30, 200)];
+                }
+                foreach ([0, 1] as $i) {
+                    if (!($bp['high'][$i] < $bp['veryHigh'][$i] && $bp['veryHigh'][$i] < $bp['review'][$i])) {
+                        throw new InvalidArgumentException('Seuils de tension : valeurs croissantes attendues (élevée < très élevée < examen médical).');
+                    }
+                }
+                return ['bmi' => $bmi, 'bloodPressure' => $bp];
+            case 'documentRules':
+                if (!is_array($value)) throw new InvalidArgumentException('Documents demandés invalides.');
+                $known = self::documentKeys();
+                $rules = [];
+                foreach ($value as $kind => $rule) {
+                    if (!in_array((string)$kind, $known, true)) throw new InvalidArgumentException("Document inconnu : $kind");
+                    $rules[(string)$kind] = ['required' => filter_var(is_array($rule) ? ($rule['required'] ?? false) : $rule, FILTER_VALIDATE_BOOLEAN)];
+                }
+                return $rules;
             case 'maxSpouses':
                 return $int($value, 'Nombre maximal de conjoint(e)s', 1, 10);
             case 'adultAge':

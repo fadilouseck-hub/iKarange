@@ -420,7 +420,7 @@ try {
     $setAutoApprove(false);
     // Beneficiary rules changed by a check below (restored in finally).
     $savedRules = [];
-    foreach (['maxSpouses', 'adultAge'] as $key) {
+    foreach (['maxSpouses', 'adultAge', 'medicalCases', 'medicalSurchargeRate', 'biometrics', 'documentRules'] as $key) {
         $stmt = $pdo->prepare('SELECT value FROM sub_settings WHERE org_id = ? AND setting = ?');
         $stmt->execute([$orgId, $key]);
         $savedRules[$key] = $stmt->fetchColumn();
@@ -1164,6 +1164,106 @@ try {
     ok($case3['medicalCase'] === 3 && $case3['surchargeRate'] === 25 && count($case3['surcharges']) === 1, 'case 3: one flat 25 % surcharge, whatever the item rates');
     $case4 = $engine->assessMember($member(['alcool']), null, ['families' => ['lifestyle' => ['level' => 4]]]);
     ok($case4['medicalCase'] === 4 && $case4['eligible'] === false, 'case 4: beneficiary refused');
+    // Action per case from the medicalCases setting (Barèmes de cotation › Paramètres).
+    $engineWith = fn(array $cases) => new UnderwritingEngine(['sections' => [['id' => 's', 'questions' => [
+            ['id' => 'alcool', 'label' => 'Alcool', 'kind' => 'boolean', 'required' => true],
+            ['id' => 'operation', 'label' => 'Opération', 'kind' => 'boolean', 'required' => true],
+        ]]], 'general' => [], 'documents' => []],
+        ['version' => 'T', 'rules' => [], 'items' => ['alcool' => ['family' => 'lifestyle', 'level3Rate' => 15], 'operation' => ['family' => 'history', 'level2Allowed' => true]]],
+        ['ageRules' => ['maxSubscriptionAge' => 60, 'maxRenewalAge' => 70, 'surchargeFromAge' => 56, 'surchargeToAge' => 70, 'surchargeRate' => 25],
+            'waitingPeriods' => [], 'medicalCases' => $cases], 'fr', date('Y-m-d'));
+    $insurer = SubscriptionSettings::defaults()['medicalCases'];
+    $m = $engineWith(array_replace($insurer, ['3' => ['action' => 'review']]))->assessMember($member(['alcool', 'operation']), null);
+    ok($m['medicalCase'] === 3 && $m['needsReview'] && in_array('Questionnaire médical (cas 3)', $m['reviewReasons'], true) && $m['surchargeRate'] === 0 && $m['eligible'],
+        'case 3 set to review: sent to the insurer, no surcharge', short($m['reviewReasons']));
+    $r = $engineWith(array_replace($insurer, ['3' => ['action' => 'review']]))->assess(['members' => [$member(['alcool', 'operation'])]], null);
+    ok($r['assessment']['decision'] === 'review', 'case 3 set to review: decision review (no automatic acceptance)');
+    $m = $engineWith(array_replace($insurer, ['2' => ['action' => 'surcharge', 'rate' => 10]]))->assessMember($member(['operation']), null);
+    ok($m['medicalCase'] === 2 && $m['surchargeRate'] === 10 && ($m['surcharges'][0]['label'] ?? '') === 'Questionnaire médical (cas 2)', 'case 2 set to surcharge 10: 10 %', short($m['surcharges']));
+    $m = $engineWith(array_replace($insurer, ['4' => ['action' => 'review']]))->assessMember($member(['alcool']), null, ['families' => ['lifestyle' => ['level' => 4]]]);
+    ok($m['medicalCase'] === 4 && $m['eligible'] === true && $m['needsReview'], 'case 4 set to review: not ineligible, sent to the insurer');
+    $m = $engineWith($insurer)->assessMember($member(['alcool', 'operation']), null, ['accepted' => true, 'families' => ['lifestyle' => ['level' => 4]]]);
+    ok($m['medicalCase'] === 4 && $m['accepted'] && $m['surchargeRate'] === 0, 'case 4 accepted by staff, no lower case-3 declared: no surcharge');
+    $m = $engineWith($insurer)->assessMember($member(['alcool', 'operation']), null, ['accepted' => true, 'families' => ['history' => ['level' => 4]]]);
+    ok($m['medicalCase'] === 4 && $m['accepted'] && $m['surchargeRate'] === 25 && ($m['surcharges'][0]['label'] ?? '') === 'Questionnaire médical (cas 3)',
+        'case 4 accepted by staff with case-3 conditions: the case-3 surcharge applies', short($m['surcharges']));
+
+    step('Business rules edited in Paramètres reach the apps');
+    $restoreRules = function () use ($pdo, $orgId, $savedRules): void {
+        foreach ($savedRules as $key => $value) {
+            if ($value === false) $pdo->prepare('DELETE FROM sub_settings WHERE org_id = ? AND setting = ?')->execute([$orgId, $key]);
+            else $pdo->prepare('UPDATE sub_settings SET value = ? WHERE org_id = ? AND setting = ?')->execute([$value, $orgId, $key]);
+        }
+    };
+    $settingsNow = fn() => new SubscriptionSettings($pdo, $orgId);
+    try {
+        $pdo->prepare("DELETE FROM login_attempts WHERE ip_address IN ('reg:127.0.0.1', 'reg:::1')")->execute();
+        // Minimum policyholder age = adultAge.
+        $minor = fn(string $email) => http('POST', '/api/mobile/v1/auth/register', ['firstName' => 'Ibou', 'lastName' => 'Testeur', 'birthDate' => birthDate(17), 'gender' => 'M',
+            'email' => $email, 'phone' => '77 000 00 05', 'password' => 'Test-password-123', 'cguVersion' => 'CGU-TEST']);
+        $setRule('adultAge', 18);
+        $r = $minor("souscription.mineur.$stamp@example.test");
+        ok($r['status'] === 422 && str_contains((string)($r['json']['error']['fields']['birthDate'] ?? ''), 'au moins 18 ans'), 'adultAge 18: a 17-year-old cannot register', short($r['json']['error'] ?? null));
+        $setRule('adultAge', 16);
+        $r = $minor("souscription.mineur.$stamp@example.test");
+        if ($r['status'] === 201) $created['adherents'][] = (int)substr($r['json']['user']['id'], 4);
+        ok($r['status'] === 201, 'adultAge 16: a 17-year-old can register', short($r['json']['error'] ?? null));
+        $setRule('adultAge', 18);
+
+        // Required photo.
+        $settingsNow()->set('documentRules', ['photo' => ['required' => true]]);
+        $q = http('GET', '/api/mobile/v1/subscription/questionnaire')['json'];
+        $docRequired = array_column($q['documents'] ?? [], 'required', 'kind');
+        ok(($docRequired['photo'] ?? null) === true && ($docRequired['identity'] ?? null) === false, 'questionnaire: photo required, identity still optional', short($docRequired));
+        $authP = register("souscription.photo.$stamp@example.test", 'Moussa', 'Testeur', 35, 'M');
+        $tokenP = $authP['tokens']['accessToken'];
+        $created['adherents'][] = (int)substr($authP['user']['id'], 4);
+        $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => [
+            ['ref' => 'm1', 'relation' => 'principal', 'firstName' => 'Moussa', 'lastName' => 'Testeur', 'birthDate' => birthDate(35), 'gender' => 'M', 'answers' => answers('M', 35)]],
+            'general' => generalAnswers()], $tokenP);
+        $created['applications'][] = (int)substr($r['json']['id'], 4);
+        ok($r['status'] === 200 && (bool)array_filter($r['json']['missing'] ?? [], fn($x) => str_starts_with($x, 'Documents de') && str_ends_with($x, ': Photo'))
+            && (array_column(array_filter($r['json']['requiredDocuments'], fn($d) => $d['memberRef'] === 'm1'), 'required', 'kind')['photo'] ?? null) === true,
+            'application: missing photo listed, document marked required', short($r['json']['missing'] ?? null));
+        $submit = fn() => http('POST', '/api/mobile/v1/subscription/application/submit', ['declarationVersion' => $q['declaration']['version'], 'acceptedDeclaration' => true], $tokenP);
+        $r = $submit();
+        ok($r['status'] === 422 && ($r['json']['error']['code'] ?? '') === 'incomplete' && str_contains((string)($r['json']['error']['fields']['missing'] ?? ''), 'Photo'),
+            'required photo missing → submission refused', short($r['json']['error'] ?? null));
+        attach($tokenP, 'm1', 'photo', 'photo.jpg', 'image/jpeg', tinyJpeg());
+        $r = $submit();
+        ok($r['status'] === 200 && in_array($r['json']['status']['code'] ?? '', ['submitted', 'approved'], true), 'photo attached → submitted', short($r['json']['status'] ?? $r['json']));
+        $settingsNow()->set('documentRules', ['photo' => ['required' => false]]);
+
+        // Review actions block the automatic acceptance in the live flow.
+        $setAutoApprove(true);
+        $settingsNow()->set('medicalCases', array_replace($insurer, ['1' => ['action' => 'review']]));
+        $authR = register("souscription.examen.$stamp@example.test", 'Aliou', 'Testeur', 33, 'M');
+        $created['adherents'][] = (int)substr($authR['user']['id'], 4);
+        $appR = simpleApplication($authR['tokens']['accessToken'], $product['id'], 'Aliou', 33, 'M');
+        $created['applications'][] = (int)substr($appR['id'], 4);
+        ok($appR['status']['code'] === 'submitted', 'case 1 set to review: submitted, not accepted automatically', short($appR['status']));
+        $settingsNow()->set('medicalCases', $insurer);
+        // BMI review threshold 35: an adult with BMI 37 goes to review.
+        $settingsNow()->set('biometrics', ['bmi' => ['underweight' => 18.5, 'overweight' => 25, 'obese' => 30, 'review' => 35],
+            'bloodPressure' => ['high' => [140, 90], 'veryHigh' => [160, 100], 'review' => [180, 110]]]);
+        $authB = register("souscription.imc.$stamp@example.test", 'Pape', 'Testeur', 34, 'M');
+        $tokenB = $authB['tokens']['accessToken'];
+        $created['adherents'][] = (int)substr($authB['user']['id'], 4);
+        $r = http('PUT', '/api/mobile/v1/subscription/application', ['productId' => $product['id'], 'members' => [
+            ['ref' => 'm1', 'relation' => 'principal', 'firstName' => 'Pape', 'lastName' => 'Testeur', 'birthDate' => birthDate(34), 'gender' => 'M',
+                'answers' => answers('M', 34, [['questionId' => 'weightKg', 'value' => '110']])]], 'general' => generalAnswers()], $tokenB);
+        $created['applications'][] = (int)substr($r['json']['id'], 4);
+        $r = http('POST', '/api/mobile/v1/subscription/application/submit', ['declarationVersion' => $q['declaration']['version'], 'acceptedDeclaration' => true], $tokenB);
+        ok($r['status'] === 200 && $r['json']['status']['code'] === 'submitted' && ($r['json']['estimate']['decision'] ?? '') === 'review',
+            'BMI review threshold 35: an adult with BMI 37 goes to review', short([$r['json']['status'] ?? null, $r['json']['estimate']['decision'] ?? null]));
+        foreach ([['biometrics', ['bmi' => ['underweight' => 25, 'overweight' => 20, 'obese' => 30, 'review' => 40], 'bloodPressure' => ['high' => [140, 90], 'veryHigh' => [160, 100], 'review' => [180, 110]]]],
+                ['medicalCases', array_replace($insurer, ['3' => ['action' => 'exclude']])], ['documentRules', ['passport' => ['required' => true]]]] as [$key, $bad]) {
+            try { $settingsNow()->set($key, $bad); ok(false, "invalid $key refused"); } catch (InvalidArgumentException $e) { ok(true, "invalid $key refused: " . $e->getMessage()); }
+        }
+    } finally {
+        $setAutoApprove(false);
+        $restoreRules();
+    }
     $spouse = $member(['alcool']);
     $spouse['ref'] = 'm2'; $spouse['relation'] = 'spouse';
     $banner = fn(array $r) => array_column(array_filter($r['estimate']['messages'], fn($msg) => $msg['level'] === 'error'), 'text');

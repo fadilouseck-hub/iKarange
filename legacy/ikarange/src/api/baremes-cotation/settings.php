@@ -1,10 +1,12 @@
 <?php
 
 /**
- * Online-subscription settings of the organization (DESIGN §3): ageRules, medicalSurchargeRate, autoApprove, waitingPeriods, spAdjustment,
+ * Online-subscription settings of the organization (DESIGN §3): ageRules, medicalCases, autoApprove, maxSpouses, adultAge,
+ * biometrics, documentRules, waitingPeriods, spAdjustment,
  * notifyEmails, paymentLinkDays, memberNumberPrefix.
  *
- * GET  /api/baremes-cotation/settings → {data: {key: value}, defaults: {key: value}}
+ * GET  /api/baremes-cotation/settings → {data: {key: value}, defaults: {key: value}, documents: [{key, label, appliesTo}]}
+ *      (documents: the rows of documentRules, labels from the questionnaire)
  * POST /api/baremes-cotation/settings {key: value, …} → every key is validated first, then all are stored
  *      (nothing is stored when one is invalid) → {ok, data}
  */
@@ -35,5 +37,10 @@ subTry(function () use ($userId) {
         jsonResponse(['ok' => true, 'data' => (new SubscriptionSettings($pdo, orgId()))->all()]);
     }
 
-    jsonResponse(['data' => $settings->all(), 'defaults' => SubscriptionSettings::defaults()]);
+    $questionnaire = SubscriptionQuestionnaire::load();
+    $documents = array_map(fn($d) => ['key' => (string)$d['kind'], 'label' => (string)$d['label'], 'appliesTo' => (string)($d['appliesTo'] ?? 'all')], $questionnaire['documents'] ?? []);
+    foreach (SubscriptionQuestionnaire::memberQuestions($questionnaire) as $q) {
+        if (($q['kind'] ?? '') === 'document') $documents[] = ['key' => (string)$q['id'], 'label' => $q['label'] . ' (question)', 'appliesTo' => 'all'];
+    }
+    jsonResponse(['data' => $settings->all(), 'defaults' => SubscriptionSettings::defaults(), 'documents' => $documents]);
 });

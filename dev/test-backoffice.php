@@ -1235,7 +1235,7 @@ try {
     step('Barèmes de cotation: settings');
     $r = $admin->get('/api/baremes-cotation/settings');
     $settings = $r['json']['data'] ?? [];
-    ok($r['status'] === 200 && !array_diff(['ageRules', 'medicalSurchargeRate', 'autoApprove', 'maxSpouses', 'adultAge', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'], array_keys($settings)), 'every setting', why($r));
+    ok($r['status'] === 200 && !array_diff(['ageRules', 'medicalCases', 'medicalSurchargeRate', 'autoApprove', 'maxSpouses', 'adultAge', 'biometrics', 'documentRules', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'], array_keys($settings)), 'every setting', why($r));
     $days = (int)$settings['paymentLinkDays'];
     $r = $admin->post('/api/baremes-cotation/settings', ['paymentLinkDays' => $days === 90 ? 89 : $days + 1]);
     ok($r['status'] === 200 && $r['json']['data']['paymentLinkDays'] === ($days === 90 ? 89 : $days + 1), 'update one setting', why($r));
@@ -1252,7 +1252,11 @@ try {
     $r = $admin->post('/api/baremes-cotation/settings', ['medicalSurchargeRate' => $rate === 500 ? 499 : $rate + 1, 'autoApprove' => !$settings['autoApprove']]);
     ok($r['status'] === 200 && $r['json']['data']['medicalSurchargeRate'] === ($rate === 500 ? 499 : $rate + 1) && $r['json']['data']['autoApprove'] === !$settings['autoApprove'],
         'case-3 surcharge and automatic acceptance updated', why($r));
-    $r = $admin->post('/api/baremes-cotation/settings', array_intersect_key($settings, array_flip(['ageRules', 'medicalSurchargeRate', 'autoApprove', 'maxSpouses', 'adultAge', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'])));
+    ok(($r['json']['data']['medicalCases'][3]['rate'] ?? null) === ($rate === 500 ? 499 : $rate + 1), 'medicalSurchargeRate kept in step with case 3 of medicalCases');
+    $r = $admin->get('/api/baremes-cotation/settings');
+    ok(in_array('photo', array_column($r['json']['documents'] ?? [], 'key'), true) && in_array('vaccins', array_column($r['json']['documents'] ?? [], 'key'), true),
+        'settings API: the documents of documentRules with their labels', why($r));
+    $r = $admin->post('/api/baremes-cotation/settings', array_intersect_key($settings, array_flip(['ageRules', 'medicalCases', 'medicalSurchargeRate', 'autoApprove', 'maxSpouses', 'adultAge', 'biometrics', 'documentRules', 'waitingPeriods', 'spAdjustment', 'notifyEmails', 'paymentLinkDays', 'memberNumberPrefix'])));
     ok($r['status'] === 200 && $r['json']['data'] == $settings, 'every setting saved back unchanged', why($r));
 
     step('Annual adjustment (S/P)');
@@ -1298,8 +1302,10 @@ try {
         'barèmes page: family limit and the claim columns of the guarantees (type of care, period)');
     ok(str_contains($r['body'], '<option value="maternite_suivi">') && str_contains($r['body'], 'Maternit&eacute; (sans sous-type)'),
         'barèmes page: "Suivi pré/post-natal" type of care, bare maternité labelled "sans sous-type"');
-    ok(str_contains($r['body'], 'x-model.number="settings.medicalSurchargeRate"') && str_contains($r['body'], 'x-model="settings.autoApprove"'),
-        'barèmes page › Paramètres: case-3 surcharge and automatic acceptance');
+    ok(str_contains($r['body'], 'x-model="settings.medicalCases[n].action"') && str_contains($r['body'], 'x-model="settings.autoApprove"'),
+        'barèmes page › Paramètres: action per medical case and automatic acceptance');
+    ok(str_contains($r['body'], 'settings.documentRules[d.key].required') && str_contains($r['body'], 'settings.biometrics.bmi.review')
+        && str_contains($r['body'], 'settings.biometrics.bloodPressure[t.k][0]'), 'barèmes page › Paramètres: documents demandés and biometric thresholds');
     ok(str_contains($r['body'], 'x-model.number="settings.maxSpouses"') && str_contains($r['body'], 'x-model.number="settings.adultAge"'),
         'barèmes page › Paramètres: most spouses and age of majority');
     $r = $admin->page("/souscriptions/$appA");

@@ -130,11 +130,28 @@ require basePath('src/views/layout.php');
 
           <div class="ik-card mb-3">
             <div class="sub-section-title" style="margin-top:0;">Questionnaire m&eacute;dical et acceptation</div>
-            <div class="row g-2">
-              <div class="col-6"><label class="form-label">Surprime du cas 3 (%)</label><input type="number" class="form-control form-control-sm" min="0" max="500" x-model.number="settings.medicalSurchargeRate"></div>
-            </div>
-            <div class="row-sub mt-1">Cas 1 et 2 : pas de surprime. Cas 3 : cette surprime forfaitaire, une seule fois par b&eacute;n&eacute;ficiaire.
-              Cas 4 : b&eacute;n&eacute;ficiaire refus&eacute;.</div>
+            <table class="ik-table sub-grid">
+              <thead><tr><th style="width:70px;">Cas</th><th>Action</th><th style="width:110px;">Surprime (%)</th></tr></thead>
+              <tbody>
+                <template x-for="n in ['1', '2', '3', '4']" :key="n">
+                  <tr>
+                    <td x-text="'Cas ' + n"></td>
+                    <td>
+                      <select class="form-select form-select-sm" x-model="settings.medicalCases[n].action">
+                        <option value="none">Aucune (prime normale)</option>
+                        <option value="surcharge">Surprime forfaitaire</option>
+                        <option value="review">Examen par l'assureur</option>
+                        <option value="refuse">Refus du b&eacute;n&eacute;ficiaire</option>
+                      </select>
+                    </td>
+                    <td><input type="number" class="form-control form-control-sm" min="1" max="500" x-show="settings.medicalCases[n].action === 'surcharge'" x-model.number="settings.medicalCases[n].rate"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div class="row-sub mt-1">Le cas d'un b&eacute;n&eacute;ficiaire est le niveau le plus &eacute;lev&eacute; d&eacute;clar&eacute; (matrice). La surprime est
+              forfaitaire, une seule fois par b&eacute;n&eacute;ficiaire. Si son cas est refus&eacute; ou examin&eacute; et que vous l'acceptez, la surprime
+              du cas inf&eacute;rieur d&eacute;clar&eacute; s'applique.</div>
             <div class="form-check mt-2">
               <input class="form-check-input" type="checkbox" id="setting-auto-approve" x-model="settings.autoApprove">
               <label class="form-check-label" for="setting-auto-approve">Accepter automatiquement les demandes sans examen m&eacute;dical</label>
@@ -147,11 +164,52 @@ require basePath('src/views/layout.php');
             <div class="sub-section-title" style="margin-top:0;">B&eacute;n&eacute;ficiaires</div>
             <div class="row g-2">
               <div class="col-6"><label class="form-label">Nombre maximal de conjoint(e)s</label><input type="number" class="form-control form-control-sm" min="1" max="10" x-model.number="settings.maxSpouses"></div>
-              <div class="col-6"><label class="form-label">&Acirc;ge de la majorit&eacute; (documents adulte / mineur)</label><input type="number" class="form-control form-control-sm" min="10" max="25" x-model.number="settings.adultAge"></div>
+              <div class="col-6"><label class="form-label">&Acirc;ge de la majorit&eacute; (souscripteur, documents adulte / mineur)</label><input type="number" class="form-control form-control-sm" min="10" max="25" x-model.number="settings.adultAge"></div>
             </div>
             <div class="row-sub mt-1">Le plafond d'ayants droit de chaque formule s'applique en plus (conjoint(e)s + enfants).
-              &Agrave; partir de l'&acirc;ge de la majorit&eacute; : pi&egrave;ce d'identit&eacute; et contr&ocirc;les adulte ; avant : extrait de naissance.
+              Le souscripteur doit avoir au moins l'&acirc;ge de la majorit&eacute;. &Agrave; partir de cet &acirc;ge : pi&egrave;ce d'identit&eacute; et
+              contr&ocirc;les adulte ; avant : extrait de naissance.
               Les applications appliquent ces valeurs sans mise &agrave; jour.</div>
+          </div>
+
+          <div class="ik-card mb-3">
+            <div class="sub-section-title" style="margin-top:0;">Documents demand&eacute;s</div>
+            <table class="ik-table sub-grid">
+              <thead><tr><th>Document</th><th style="width:110px;">Obligatoire</th></tr></thead>
+              <tbody>
+                <template x-for="d in documentOptions" :key="d.key">
+                  <tr>
+                    <td><span x-text="d.label"></span> <span class="row-sub" x-show="d.appliesTo === 'adult'">(adultes)</span><span class="row-sub" x-show="d.appliesTo === 'minor'">(mineurs)</span></td>
+                    <td><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" x-model="settings.documentRules[d.key].required"></div></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div class="row-sub mt-1">Un document obligatoire manquant bloque l'envoi de la demande ; les autres sont facultatifs.</div>
+          </div>
+
+          <div class="ik-card mb-3">
+            <div class="sub-section-title" style="margin-top:0;">Contr&ocirc;les biom&eacute;triques (adultes)</div>
+            <div class="row g-2">
+              <div class="col-3"><label class="form-label">IMC maigreur &lt;</label><input type="number" step="0.1" class="form-control form-control-sm" x-model.number="settings.biometrics.bmi.underweight"></div>
+              <div class="col-3"><label class="form-label">Surpoids d&egrave;s</label><input type="number" step="0.1" class="form-control form-control-sm" x-model.number="settings.biometrics.bmi.overweight"></div>
+              <div class="col-3"><label class="form-label">Ob&eacute;sit&eacute; d&egrave;s</label><input type="number" step="0.1" class="form-control form-control-sm" x-model.number="settings.biometrics.bmi.obese"></div>
+              <div class="col-3"><label class="form-label">Examen m&eacute;dical d&egrave;s</label><input type="number" step="0.1" class="form-control form-control-sm" x-model.number="settings.biometrics.bmi.review"></div>
+            </div>
+            <div class="row g-2 mt-1">
+              <template x-for="t in [{ k: 'high', l: 'Tension &eacute;lev&eacute;e d&egrave;s' }, { k: 'veryHigh', l: 'Tr&egrave;s &eacute;lev&eacute;e d&egrave;s' }, { k: 'review', l: 'Examen m&eacute;dical d&egrave;s' }]" :key="t.k">
+                <div class="col-4">
+                  <label class="form-label" x-html="t.l + ' (mmHg)'"></label>
+                  <div style="display:flex;gap:0.25rem;align-items:center;">
+                    <input type="number" class="form-control form-control-sm" min="60" max="300" x-model.number="settings.biometrics.bloodPressure[t.k][0]" title="Systolique">
+                    <span>/</span>
+                    <input type="number" class="form-control form-control-sm" min="30" max="200" x-model.number="settings.biometrics.bloodPressure[t.k][1]" title="Diastolique">
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="row-sub mt-1">Seuils croissants. Tension : systolique / diastolique, l'une ou l'autre atteinte suffit. Les seuils
+              &laquo; examen m&eacute;dical &raquo; envoient le b&eacute;n&eacute;ficiaire en examen par l'assureur.</div>
           </div>
 
           <div class="ik-card mb-3">
@@ -499,6 +557,7 @@ function baremesCotationPage() {
     formula: null,
     formulaError: '',
     settings: null,
+    documentOptions: [],
     notifyEmailsText: '',
     settingsError: '',
     matrix: { active: null, versions: [], items: [], warnings: [] },
@@ -641,6 +700,11 @@ function baremesCotationPage() {
         const s = res.data;
         s.spAdjustment = (s.spAdjustment || []).map(b => ({ min: b.min, max: b.max === null ? '' : b.max, rate: b.rate === null ? '' : b.rate, label: b.label || '' }));
         this.notifyEmailsText = (s.notifyEmails || []).join(', ');
+        // One row per document (labels from the questionnaire); a missing rule reads as "facultatif".
+        this.documentOptions = res.documents || [];
+        s.documentRules = s.documentRules || {};
+        for (const d of this.documentOptions) s.documentRules[d.key] = { required: !!(s.documentRules[d.key] && s.documentRules[d.key].required) };
+        for (const n of ['1', '2', '3', '4']) s.medicalCases[n] = { action: (s.medicalCases[n] || {}).action || 'none', rate: (s.medicalCases[n] || {}).rate || 25 };
         this.settings = s;
       } catch (e) {
         toast(e.error || 'Erreur de chargement', 'error');
@@ -650,8 +714,10 @@ function baremesCotationPage() {
       const s = this.settings;
       const body = {
         ageRules: s.ageRules,
-        medicalSurchargeRate: s.medicalSurchargeRate,
+        medicalCases: Object.fromEntries(Object.entries(s.medicalCases).map(([n, c]) => [n, c.action === 'surcharge' ? { action: c.action, rate: c.rate } : { action: c.action }])),
         autoApprove: !!s.autoApprove,
+        biometrics: s.biometrics,
+        documentRules: Object.fromEntries(this.documentOptions.map(d => [d.key, { required: !!s.documentRules[d.key].required }])),
         maxSpouses: s.maxSpouses,
         adultAge: s.adultAge,
         waitingPeriods: s.waitingPeriods,

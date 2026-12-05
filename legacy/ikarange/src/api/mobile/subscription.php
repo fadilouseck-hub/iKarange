@@ -113,6 +113,14 @@ function subAppUpdateRequired(): never
 
 // ── Applicant account ───────────────────────────────────
 
+/** Minimum age of the policyholder: the adultAge setting of the online-subscription organization (18 without one). */
+function subPolicyholderMinAge(): int
+{
+    $orgId = SubscriptionSetup::resolveOrgId(db());
+    if ($orgId <= 0) return 18;
+    return SubscriptionQuestionnaire::adultAge(SubscriptionQuestionnaire::load(), (new SubscriptionSettings(db(), $orgId))->all());
+}
+
 /**
  * POST auth/register: creates the applicant (adherents row in the organization's online company, login = e-mail in
  * lower case, adherent_contacts, mobile_online_subscribers) and returns the new adherent id.
@@ -138,7 +146,9 @@ function subRegister(array $in): int
     $birthDate = (string)($in['birthDate'] ?? '');
     $age = SubSupport::age($birthDate);
     if ($age === null) $fields['birthDate'] = t('Date de naissance invalide (AAAA-MM-JJ).', 'Invalid birth date (YYYY-MM-DD).');
-    elseif ($age < 18) $fields['birthDate'] = t('Le souscripteur doit être majeur.', 'The policyholder must be an adult.');
+    elseif ($age < ($minAge = subPolicyholderMinAge())) {
+        $fields['birthDate'] = sprintf(t('Le souscripteur doit avoir au moins %d ans.', 'The policyholder must be at least %d years old.'), $minAge);
+    }
     $gender = (string)($in['gender'] ?? '');
     if (!in_array($gender, ['F', 'M'], true)) $fields['gender'] = t('Sexe invalide (F ou M).', 'Invalid sex (F or M).');
     $email = strtolower(trim((string)($in['email'] ?? '')));

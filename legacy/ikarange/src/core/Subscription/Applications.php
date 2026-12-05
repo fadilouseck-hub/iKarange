@@ -81,10 +81,11 @@ final class SubscriptionApplications
         return new UnderwritingEngine($this->questionnaireIn($lang), $this->matrix->activeData(), $this->settings->all(), $lang, $today);
     }
 
-    /** The committed questionnaire with its labels in $lang ('fr' = the bulletin's wording). */
+    /** The committed questionnaire with its labels in $lang ('fr' = the bulletin's wording) and the documentRules setting applied. */
     private function questionnaireIn(string $lang): array
     {
-        return $this->questionnaires[$lang] ??= SubscriptionQuestionnaire::localize(SubscriptionQuestionnaire::load(), $lang);
+        return $this->questionnaires[$lang] ??= SubscriptionQuestionnaire::withDocumentRules(
+            SubscriptionQuestionnaire::localize(SubscriptionQuestionnaire::load(), $lang), $this->settings->all());
     }
 
     // ── Reading ─────────────────────────────────────────
@@ -433,8 +434,19 @@ final class SubscriptionApplications
             if ($fieldsMissing) $missing[] = sprintf($this->t('Informations de %s : %s', 'Details for %s: %s'), $short, implode(', ', $fieldsMissing));
 
             $answers = array_column($m['answers'] ?? [], null, 'questionId');
+            $expected = SubscriptionQuestionnaire::documentsFor($this->questionnaire, $age, SubscriptionQuestionnaire::adultAge($this->questionnaire, $this->settings->all()));
             foreach ($memberIndex as $q) {
                 if (empty($q['required']) || !SubscriptionQuestionnaire::applies($q, $gender, $age)) continue;
+                if (($q['kind'] ?? '') === 'document') {
+                    // Answered by attaching a document of its documentKind (reported once when that document is itself required).
+                    $kind = (string)($q['documentKind'] ?? $q['id']);
+                    $alsoRequired = (bool)array_filter($expected, fn($d) => $d['kind'] === $kind && $d['required']);
+                    $attached = (bool)array_filter($documents, fn($d) => $d['member_ref'] === ($m['ref'] ?? '') && $d['kind'] === $kind);
+                    if (!$attached && !$alsoRequired && !isset($answers[$q['id']])) {
+                        $missing[] = sprintf($this->t('Documents de %s : %s', 'Documents for %s: %s'), $short, $q['label']);
+                    }
+                    continue;
+                }
                 $answer = $answers[$q['id']] ?? null;
                 if ($answer === null) {
                     $missing[] = sprintf($this->t('Questionnaire de %s : %s', 'Questionnaire for %s: %s'), $short, $q['label']);
@@ -442,7 +454,7 @@ final class SubscriptionApplications
                     $missing[] = sprintf($this->t('Questionnaire de %s : %s (précisez les affections)', 'Questionnaire for %s: %s (select the conditions)'), $short, $q['label']);
                 }
             }
-            foreach (SubscriptionQuestionnaire::documentsFor($this->questionnaire, $age, SubscriptionQuestionnaire::adultAge($this->questionnaire, $this->settings->all())) as $doc) {
+            foreach ($expected as $doc) {
                 $provided = (bool)array_filter($documents, fn($d) => $d['member_ref'] === ($m['ref'] ?? '') && $d['kind'] === $doc['kind']);
                 $required[] = ['memberRef' => $m['ref'] ?? '', 'kind' => $doc['kind'], 'label' => $doc['label'] . ' — ' . SubSupport::memberName($m, $this->lang),
                     'required' => (bool)$doc['required'], 'provided' => $provided];

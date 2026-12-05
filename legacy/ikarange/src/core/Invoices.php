@@ -14,7 +14,7 @@
  * paid, only from 'en_attente' or 'validee', and final (the provider submits a corrected invoice); nothing is left to
  * pay on it. releasePecs() puts its prises en charge back to "to invoice".
  * Rows saved before these rules (statut 'payee' with paid 0) are read through effectivePaid() / paidSql(): every
- * display shows them as fully paid without a data fix.
+ * display shows them as fully paid; database/fix_paid_invoices.php stores the amount (unsettledPaidRows / settlePaidRows).
  *
  * No dependency on the rest of the site (no db(), no jsonResponse()): usable from the CLI and the tests.
  */
@@ -219,6 +219,51 @@ final class Invoices
     {
         if (in_array($row['statut'] ?? '', ['payee', 'rejetee'], true)) return 0;
         return max(0, (int)($row['montant_total'] ?? 0) - self::effectivePaid($row));
+    }
+
+    /** Invoice tables of both families (data fix below). */
+    public const TABLES = ['factures_prestataires', 'factures_entreprises'];
+
+    /**
+     * Rows saved before the payment rules: statut 'payee' with less than the total paid (database/fix_paid_invoices.php).
+     * @return list<array{table:string, id:int, org_id:int, numero:string, montant_total:int, montant_paye:int}>
+     */
+    public static function unsettledPaidRows(PDO $pdo, ?int $orgId = null): array
+    {
+        $rows = [];
+        foreach (self::TABLES as $table) {
+            $sql = "SELECT id, org_id, numero, montant_total, montant_paye FROM $table WHERE statut = 'payee' AND montant_paye < montant_total"
+                . ($orgId ? ' AND org_id = ' . (int)$orgId : '') . ' ORDER BY org_id, id';
+            foreach ($pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $rows[] = ['table' => $table, 'id' => (int)$r['id'], 'org_id' => (int)$r['org_id'], 'numero' => (string)$r['numero'],
+                    'montant_total' => (int)$r['montant_total'], 'montant_paye' => (int)$r['montant_paye']];
+            }
+        }
+        return $rows;
+    }
+
+    /**
+     * Sets montant_paye = montant_total on those rows, in one transaction. The payment date stays as stored (unknown
+     * for rows saved before it was recorded). Only rows still matching are changed: re-running changes nothing.
+     * @param list<array{table:string, id:int}> $rows from unsettledPaidRows() @return int rows changed
+     */
+    public static function settlePaidRows(PDO $pdo, array $rows): int
+    {
+        $changed = 0;
+        $pdo->beginTransaction();
+        try {
+            foreach ($rows as $r) {
+                if (!in_array($r['table'], self::TABLES, true)) throw new InvalidArgumentException('Invalid table');
+                $stmt = $pdo->prepare("UPDATE {$r['table']} SET montant_paye = montant_total WHERE id = ? AND statut = 'payee' AND montant_paye < montant_total");
+                $stmt->execute([(int)$r['id']]);
+                $changed += $stmt->rowCount();
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+        return $changed;
     }
 
     /** SQL expression of effectivePaid() for a table alias (e.g. "f"). */

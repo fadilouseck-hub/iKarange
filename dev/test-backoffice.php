@@ -2144,6 +2144,26 @@ function invoiceStep(PDO $pdo, Staff $admin, int $orgId, string $stamp, array $e
         $r = $provA->get('/api/tiers-payant/factures');
         ok($r['status'] === 401, 'portal account deactivated → 401 at the next request', why($r));
 
+        // Data fix database/fix_paid_invoices.php: old "Payée" rows with less than the total paid (both families)
+        $fixP = $invoice(['numero' => "FPRS-BOFIX-$stamp", 'prestataire_id' => $pa, 'montant_total' => 9000, 'statut' => 'payee', 'observations' => $marker]);
+        $fixE = $insert("INSERT INTO factures_entreprises (org_id, numero, entreprise_id, montant_total, montant_paye, date_facture, statut) VALUES (?, ?, ?, 8000, 0, ?, 'payee')",
+            [$orgId, "FENT-BOFIX-$stamp", $e1, $today]);
+        $mine = fn(array $rows) => array_values(array_filter($rows, fn($r) => in_array($r['numero'], ["FPRS-BOFIX-$stamp", "FENT-BOFIX-$stamp"], true)));
+        $found = $mine(Invoices::unsettledPaidRows($pdo, $orgId));
+        ok(count($found) === 2 && $found[0]['montant_paye'] === 0 && !array_filter(Invoices::unsettledPaidRows($pdo, $orgId), fn($r) => $r['id'] === $f1 && $r['table'] === 'factures_prestataires'),
+            'data fix: finds the "Payée" invoices of both families with less than the total paid, nothing else');
+        $cli = function (string $args) use ($repo): string {
+            exec('cd ' . escapeshellarg("$repo/legacy/ikarange") . ' && ' . escapeshellarg(PHP_BINARY) . " database/fix_paid_invoices.php $args 2>&1", $out, $code);
+            return "exit $code\n" . implode("\n", $out);
+        };
+        $dry = $cli("--org=$orgId");
+        ok(str_starts_with($dry, "exit 0\nDRY RUN") && str_contains($dry, "FPRS-BOFIX-$stamp") && str_contains($dry, "FENT-BOFIX-$stamp")
+            && $fp($fixP)[0] === 0 && $fe($fixE)[0] === 0, 'data fix: the dry run (default) lists the rows and changes nothing', $dry);
+        $run = $cli("--org=$orgId --apply");
+        ok(str_starts_with($run, "exit 0\nAPPLY") && preg_match('/Changed: [1-9]\d* row/', $run) && $fp($fixP) === [9000, 'payee', null] && $fe($fixE) === [8000, 'payee', null],
+            'data fix: --apply sets paid = total, payment date left unknown', $run);
+        ok(!$mine(Invoices::unsettledPaidRows($pdo, $orgId)) && str_contains($cli("--org=$orgId --apply"), 'Nothing to fix.'), 'data fix: idempotent');
+
         foreach (['/factures-prestataires', '/factures-entreprises'] as $page) {
             $r = $admin->page($page);
             ok($r['status'] === 200 && str_contains($r['body'], 'onStatutChange()') && str_contains($r['body'], 'form.date_paiement')

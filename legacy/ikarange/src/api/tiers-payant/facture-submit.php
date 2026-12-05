@@ -90,7 +90,7 @@ foreach ($pecs as $p) {
     if (!isset($grouped[$eid])) {
         $grouped[$eid] = [
             'entreprise_id' => $eid,
-            'entreprise_nom' => $p['entreprise_nom'] ?? 'Sans entreprise',
+            'entreprise_nom' => $p['entreprise_nom'] ?? 'Sans ' . term('entreprise_min'),
             'pec_ids' => [],
             'total_ipm' => 0,
         ];
@@ -105,7 +105,7 @@ if (!empty($selectedEnts)) {
 }
 
 if (empty($grouped)) {
-    jsonResponse(['error' => 'Aucune entreprise selectionnee'], 422);
+    jsonResponse(['error' => term('aucune_entreprise_selectionnee')], 422);
 }
 
 $pdo = db();

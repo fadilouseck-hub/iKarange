@@ -6,6 +6,8 @@
  * Params: ?prestataire_id=, ?statut=, ?date_debut=, ?date_fin=, ?format=csv
  */
 
+require_once basePath('src/core/Invoices.php');
+
 $user = requireAuth();
 $oid  = orgId();
 
@@ -31,10 +33,12 @@ if (!empty($_GET['date_fin'])) {
 
 $whereStr = implode(' AND ', $where);
 
+// A "Payée" invoice counts as fully paid even when it was saved with a paid amount of 0 (src/core/Invoices.php).
 $stmt = db()->prepare("
-    SELECT f.numero, f.date_facture, f.date_echeance, f.montant_total, f.montant_paye,
-           (f.montant_total - f.montant_paye) as reste_a_payer,
-           f.statut, f.observations,
+    SELECT f.numero, f.date_facture, f.date_echeance, f.montant_total,
+           " . Invoices::paidSql('f') . " as montant_paye,
+           " . Invoices::remainingSql('f') . " as reste_a_payer,
+           f.date_paiement, f.statut, f.observations,
            p.nom as prestataire_nom, p.type as prestataire_type
     FROM factures_prestataires f
     LEFT JOIN prestataires p ON p.id = f.prestataire_id

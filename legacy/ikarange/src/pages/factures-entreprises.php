@@ -1,7 +1,8 @@
 <?php
 $user = requireAuth();
-$pageTitle = 'Factures entreprises';
+$pageTitle = term('factures_entreprises');
 $activeTab = 'factures-ent';
+$jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
 require basePath('src/views/layout.php');
 ?>
 
@@ -11,7 +12,7 @@ require basePath('src/views/layout.php');
   <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4">
     <div class="ik-search" style="flex:1;max-width:380px;">
       <i class="bx bx-search"></i>
-      <input type="text" placeholder="Rechercher par n&deg; facture, entreprise..."
+      <input type="text" placeholder="<?= e('Rechercher par n° facture, ' . term('entreprise_min') . '...') ?>"
              x-model="search" @input.debounce.400ms="load()">
     </div>
     <div class="d-flex gap-2">
@@ -36,7 +37,7 @@ require basePath('src/views/layout.php');
     <template x-if="!loading && items.length === 0">
       <div class="empty-state">
         <i class="bx bx-spreadsheet"></i>
-        <p>Aucune facture entreprise</p>
+        <p><?= e('Aucune facture ' . term('entreprise_min')) ?></p>
       </div>
     </template>
 
@@ -46,7 +47,7 @@ require basePath('src/views/layout.php');
           <thead>
             <tr>
               <th>N&deg; Facture</th>
-              <th>Entreprise</th>
+              <th><?= e(term('entreprise')) ?></th>
               <th>Date</th>
               <th>Montant</th>
               <th>Statut</th>
@@ -65,14 +66,20 @@ require basePath('src/views/layout.php');
                 <td x-text="fmtDate(item.date_facture)"></td>
                 <td>
                   <div style="font-weight:600;" x-text="fmtMoney(item.montant_total)"></div>
-                  <template x-if="item.montant_paye > 0">
-                    <div class="row-sub" x-text="'Pay&eacute;: ' + fmtMoney(item.montant_paye)"></div>
+                  <template x-if="paidOf(item) > 0">
+                    <div class="row-sub" x-text="'Pay&eacute;: ' + fmtMoney(paidOf(item))"></div>
+                  </template>
+                  <template x-if="item.statut !== 'payee' && paidOf(item) > 0 && restOf(item) > 0">
+                    <div class="row-sub" x-text="'Reste: ' + fmtMoney(restOf(item))"></div>
                   </template>
                 </td>
                 <td>
                   <span class="badge-status"
                         :class="'badge-' + item.statut"
                         x-text="formatStatut(item.statut)"></span>
+                  <template x-if="item.statut === 'payee' && item.date_paiement">
+                    <div class="row-sub" x-text="'R&eacute;gl&eacute;e le ' + fmtDate(item.date_paiement)"></div>
+                  </template>
                 </td>
                 <td>
                   <button class="action-btn download" title="T&eacute;l&eacute;charger" @click="openEtat(item)">
@@ -98,7 +105,7 @@ require basePath('src/views/layout.php');
     <div class="ik-modal-overlay" @click.self="confirmCloseModal('showModal', $data)">
       <div class="ik-modal" style="max-width:600px;">
         <div class="ik-modal-header">
-          <h3 x-text="editing ? 'Modifier facture entreprise' : 'Nouvelle facture entreprise'"></h3>
+          <h3 x-text="editing ? <?= e(json_encode('Modifier facture ' . term('entreprise_min'), $jsonFlags)) ?> : <?= e(json_encode('Nouvelle facture ' . term('entreprise_min'), $jsonFlags)) ?>"></h3>
           <button class="close-btn" @click="showModal = false"><i class="bx bx-x"></i></button>
         </div>
         <form @submit.prevent="save()">
@@ -115,7 +122,7 @@ require basePath('src/views/layout.php');
 
             <!-- Entreprise -->
             <div class="mb-3">
-              <label class="form-label">Entreprise <span style="color:#dc3545;">*</span></label>
+              <label class="form-label"><?= e(term('entreprise')) ?> <span style="color:#dc3545;">*</span></label>
               <select class="form-select" x-model="form.entreprise_id" required>
                 <option value="">-- S&eacute;lectionner --</option>
                 <template x-for="e in entreprises" :key="e.id">
@@ -128,11 +135,13 @@ require basePath('src/views/layout.php');
             <div class="row g-3 mb-3">
               <div class="col-md-6">
                 <label class="form-label">Montant total F CFA <span style="color:#dc3545;">*</span></label>
-                <input type="number" class="form-control" x-model.number="form.montant_total" min="0" required>
+                <input type="number" class="form-control" x-model.number="form.montant_total" min="0" required
+                       @change="onTotalChange()">
               </div>
               <div class="col-md-6">
                 <label class="form-label">Montant pay&eacute;</label>
-                <input type="number" class="form-control" x-model.number="form.montant_paye" min="0">
+                <input type="number" class="form-control" x-model.number="form.montant_paye" min="0"
+                       :max="form.montant_total || null" @change="onPaidChange()">
               </div>
             </div>
 
@@ -151,12 +160,24 @@ require basePath('src/views/layout.php');
             <!-- Statut -->
             <div class="mb-3">
               <label class="form-label">Statut</label>
-              <select class="form-select" x-model="form.statut">
+              <select class="form-select" x-model="form.statut" @change="onStatutChange()">
                 <option value="en_attente">En attente</option>
                 <option value="validee">Valid&eacute;e</option>
                 <option value="partiel">Partiel</option>
                 <option value="payee">Pay&eacute;e</option>
               </select>
+              <div class="form-text" x-show="form.statut === 'payee'">
+                Facture pay&eacute;e : le montant pay&eacute; est &eacute;gal au montant total.
+              </div>
+              <div class="form-text" x-show="form.statut === 'partiel' && !(form.montant_paye > 0)" style="color:#e65100;">
+                Indiquez le montant d&eacute;j&agrave; pay&eacute;.
+              </div>
+            </div>
+
+            <!-- Date de paiement (facture payée) -->
+            <div class="mb-3" x-show="form.statut === 'payee'">
+              <label class="form-label">Date de paiement</label>
+              <input type="date" class="form-control" x-model="form.date_paiement" :max="today()">
             </div>
 
             <!-- Observations -->
@@ -183,7 +204,7 @@ require basePath('src/views/layout.php');
     <div class="ik-modal-overlay" @click.self="showGenerateModal = false">
       <div class="ik-modal" style="max-width:520px;">
         <div class="ik-modal-header">
-          <h3>G&eacute;n&eacute;rer les factures entreprises</h3>
+          <h3><?= e('Générer les factures ' . term('entreprises_min')) ?></h3>
           <button class="close-btn" @click="showGenerateModal = false"><i class="bx bx-x"></i></button>
         </div>
         <form @submit.prevent="generate()">
@@ -203,9 +224,9 @@ require basePath('src/views/layout.php');
 
             <!-- Entreprise (optionnel) -->
             <div class="mb-3">
-              <label class="form-label">Entreprise (optionnel)</label>
+              <label class="form-label"><?= e(term('entreprise')) ?> (optionnel)</label>
               <select class="form-select" x-model="genForm.entreprise_id">
-                <option value="">Toutes les entreprises</option>
+                <option value=""><?= e(term('toutes_les_entreprises')) ?></option>
                 <template x-for="e in entreprises" :key="e.id">
                   <option :value="e.id" x-text="e.raison_sociale"></option>
                 </template>
@@ -215,7 +236,7 @@ require basePath('src/views/layout.php');
             <!-- Info box -->
             <div style="background:#e3f2fd;border-radius:8px;padding:0.85rem 1rem;font-size:0.82rem;color:#1565c0;">
               <i class="bx bx-info-circle" style="margin-right:0.25rem;"></i>
-              Les factures seront g&eacute;n&eacute;r&eacute;es automatiquement &agrave; partir des prises en charge approuv&eacute;es dans la p&eacute;riode s&eacute;lectionn&eacute;e. Une facture par entreprise sera cr&eacute;&eacute;e avec le total des parts IPM.
+              Les factures seront g&eacute;n&eacute;r&eacute;es automatiquement &agrave; partir des prises en charge approuv&eacute;es dans la p&eacute;riode s&eacute;lectionn&eacute;e. Une facture <?= e(term('par_entreprise')) ?> sera cr&eacute;&eacute;e avec le total des parts IPM.
             </div>
 
           </div>
@@ -255,8 +276,12 @@ function facturesEntPage() {
       date_facture: '',
       date_echeance: '',
       statut: 'en_attente',
+      date_paiement: '',
       observations: '',
     },
+    // Status and paid amount of the invoice when the modal opened (to leave "Payée" cleanly)
+    statutBefore: 'en_attente',
+    paidBefore: 0,
 
     genForm: {
       date_debut: '',
@@ -273,8 +298,11 @@ function facturesEntPage() {
         date_facture: '',
         date_echeance: '',
         statut: 'en_attente',
+        date_paiement: '',
         observations: '',
       };
+      this.statutBefore = 'en_attente';
+      this.paidBefore = 0;
     },
 
     async load() {
@@ -315,12 +343,15 @@ function facturesEntPage() {
         numero: item.numero || '',
         entreprise_id: item.entreprise_id || '',
         montant_total: parseInt(item.montant_total) || 0,
-        montant_paye: parseInt(item.montant_paye) || 0,
+        montant_paye: parseInt(item.montant_paye_effectif ?? item.montant_paye) || 0,
         date_facture: item.date_facture || '',
         date_echeance: item.date_echeance || '',
         statut: item.statut || 'en_attente',
+        date_paiement: item.date_paiement || '',
         observations: item.observations || '',
       };
+      this.statutBefore = this.form.statut;
+      this.paidBefore = this.form.montant_paye;
       this.loadEntreprises();
       this.showModal = true;
     },
@@ -341,15 +372,20 @@ function facturesEntPage() {
           date_facture: this.form.date_facture,
           date_echeance: this.form.date_echeance,
           statut: this.form.statut,
+          date_paiement: this.form.statut === 'payee' ? this.form.date_paiement : '',
           observations: this.form.observations,
         };
 
+        let res;
         if (this.editing) {
-          await api('/api/factures-entreprises/' + this.editId, { method: 'POST', body });
+          res = await api('/api/factures-entreprises/' + this.editId, { method: 'POST', body });
           toast('Facture mise à jour');
         } else {
-          await api('/api/factures-entreprises', { method: 'POST', body });
+          res = await api('/api/factures-entreprises', { method: 'POST', body });
           toast('Facture créée');
+        }
+        if (res && res.statut && res.statut !== body.statut) {
+          toast('Statut enregistré : ' + this.formatStatut(res.statut), 'info');
         }
         this.showModal = false;
         await this.load();
@@ -402,6 +438,49 @@ function facturesEntPage() {
       // Build URL with IDs of all currently displayed factures
       const ids = this.items.map(i => i.id).join(',');
       window.open('/api/factures-entreprises/etat-global' + (ids ? '?ids=' + ids : ''), '_blank');
+    },
+
+    // Paid amount and balance as displayed: a "Payée" invoice is fully paid (src/core/Invoices.php)
+    paidOf(item) {
+      return parseInt(item.montant_paye_effectif ?? item.montant_paye) || 0;
+    },
+    restOf(item) {
+      return item.reste_a_payer !== undefined ? (parseInt(item.reste_a_payer) || 0)
+        : Math.max(0, (parseInt(item.montant_total) || 0) - this.paidOf(item));
+    },
+
+    today() {
+      const d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    },
+
+    // Status ↔ paid amount in the modal, same rules as the server (Invoices::normalisePayment)
+    onStatutChange() {
+      const total = Number(this.form.montant_total) || 0;
+      const paid = Number(this.form.montant_paye) || 0;
+      if (this.form.statut === 'payee') {
+        this.form.montant_paye = total;
+        if (!this.form.date_paiement) this.form.date_paiement = this.today();
+      } else if (total > 0 && paid >= total) {
+        // Leaving "Payée": back to the partial amount paid before, else nothing paid
+        this.form.montant_paye = this.paidBefore < total ? this.paidBefore : 0;
+      }
+    },
+    onPaidChange() {
+      const total = Number(this.form.montant_total) || 0;
+      const paid = Number(this.form.montant_paye) || 0;
+      const before = ['en_attente', 'validee'].includes(this.statutBefore) ? this.statutBefore : 'validee';
+      if (total > 0 && paid >= total) {
+        this.form.statut = 'payee';
+        if (!this.form.date_paiement) this.form.date_paiement = this.today();
+      } else if (paid > 0 && this.form.statut !== 'partiel') {
+        this.form.statut = 'partiel';
+      } else if (paid === 0 && ['partiel', 'payee'].includes(this.form.statut)) {
+        this.form.statut = before;
+      }
+    },
+    onTotalChange() {
+      if (this.form.statut === 'payee') this.form.montant_paye = Number(this.form.montant_total) || 0;
     },
 
     formatStatut(s) {

@@ -2,8 +2,11 @@
 
 /**
  * POST /api/factures-prestataires
- * Create a new facture prestataire.
+ * Create a new facture prestataire. Status, paid amount and payment date are kept consistent (src/core/Invoices.php):
+ * "Payée" sets the paid amount to the total, a paid amount equal to the total sets "Payée".
  */
+
+require_once basePath('src/core/Invoices.php');
 
 $user = requireAuth();
 
@@ -15,17 +18,17 @@ $input = jsonInput();
 $oid = orgId();
 
 $prestataire_id = (int)($input['prestataire_id'] ?? 0);
-$montant_total  = (int)($input['montant_total'] ?? 0);
-$montant_paye   = (int)($input['montant_paye'] ?? 0);
-$date_facture   = trim($input['date_facture'] ?? '');
-$date_echeance  = trim($input['date_echeance'] ?? '');
-$statut         = trim($input['statut'] ?? 'en_attente');
-$observations   = trim($input['observations'] ?? '');
+$observations   = trim((string)($input['observations'] ?? ''));
 
 // Validation
 $errors = [];
 if (!$prestataire_id) $errors[] = 'Le prestataire est requis';
-if ($montant_total <= 0) $errors[] = 'Le montant total est requis';
+try {
+    $fields = Invoices::paymentFields($input);
+    if ($fields['montant_total'] <= 0) $errors[] = 'Le montant total est requis';
+} catch (InvalidArgumentException $e) {
+    $errors[] = $e->getMessage();
+}
 
 if ($errors) {
     jsonResponse(['error' => implode(', ', $errors)], 422);
@@ -43,13 +46,20 @@ $numero = generateNumero('FPRS');
 
 $stmt = db()->prepare('
     INSERT INTO factures_prestataires
-        (org_id, numero, prestataire_id, montant_total, montant_paye,
+        (org_id, numero, prestataire_id, montant_total, montant_paye, date_paiement,
          date_facture, date_echeance, statut, observations)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ');
 $stmt->execute([
-    $oid, $numero, $prestataire_id, $montant_total, $montant_paye,
-    $date_facture ?: null, $date_echeance ?: null, $statut, $observations,
+    $oid, $numero, $prestataire_id, $fields['montant_total'], $fields['montant_paye'], $fields['date_paiement'],
+    $fields['date_facture'], $fields['date_echeance'], $fields['statut'], $observations,
 ]);
 
-jsonResponse(['ok' => true, 'id' => (int)db()->lastInsertId(), 'numero' => $numero], 201);
+jsonResponse([
+    'ok'            => true,
+    'id'            => (int)db()->lastInsertId(),
+    'numero'        => $numero,
+    'statut'        => $fields['statut'],
+    'montant_paye'  => $fields['montant_paye'],
+    'date_paiement' => $fields['date_paiement'],
+], 201);

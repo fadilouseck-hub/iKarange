@@ -6,6 +6,8 @@
  * Opens in a new tab; user prints to PDF via browser (Ctrl+P).
  */
 
+require_once basePath('src/core/Invoices.php');
+
 $user = requireAuth();
 $oid  = orgId();
 $id   = (int)($_GET['id'] ?? 0);
@@ -29,56 +31,19 @@ if (!$facture) {
     jsonResponse(['error' => 'Facture introuvable'], 404);
 }
 
-// ── Extract date range from observations ──
-$dateDebut = null;
-$dateFin   = null;
-
-if (preg_match('/(\d{4}-\d{2}-\d{2})\s+au\s+(\d{4}-\d{2}-\d{2})/', $facture['observations'] ?? '', $m)) {
-    $dateDebut = $m[1];
-    $dateFin   = $m[2];
-}
-
-// Fallback: use facture date as end, 3 months before as start
-if (!$dateDebut || !$dateFin) {
-    $dateFin   = $facture['date_facture'] ?: date('Y-m-d');
-    $dateDebut = date('Y-m-d', strtotime($dateFin . ' -3 months'));
-}
-
-// ── Fetch PEC for adherents of this entreprise within the date range ──
-$stmt = db()->prepare('
-    SELECT pec.date_soins, pec.type_acte, pec.montant_total,
-           pec.part_ipm, pec.part_adherent,
-           CONCAT(UPPER(a.nom), \' \', a.prenom) AS adherent_nom,
-           a.matricule
-    FROM prises_en_charge pec
-    LEFT JOIN adherents a ON a.id = pec.adherent_id
-    WHERE pec.org_id = ?
-      AND a.entreprise_id = ?
-      AND pec.statut IN (\'approuvee\', \'facturee\', \'reglee\')
-      AND pec.date_soins >= ?
-      AND pec.date_soins <= ?
-    ORDER BY pec.date_soins DESC
-');
-$stmt->execute([$oid, $facture['entreprise_id'], $dateDebut, $dateFin]);
-$prestations = $stmt->fetchAll();
-
-// ── Compute totals ──
-$totalMontant      = 0;
-$totalPartIpm      = 0;
-$totalPartAdherent = 0;
-
-foreach ($prestations as $p) {
-    $totalMontant      += (int)$p['montant_total'];
-    $totalPartIpm      += (int)$p['part_ipm'];
-    $totalPartAdherent += (int)$p['part_adherent'];
-}
-
-$montantPaye = (int)$facture['montant_paye'];
-$netAPayer   = $totalPartIpm - $montantPaye;
-
-// ── Count distinct adherents ──
-$adherentNames = array_unique(array_column($prestations, 'adherent_nom'));
-$nbAdherents   = count($adherentNames);
+// ── Prises en charge of the company's members, totals, paid amount and NET À PAYER (src/core/Invoices.php) ──
+// Period: the dates in the observations, else 3 months before the invoice date. A "Payée" invoice counts as fully paid.
+$statement         = Invoices::statement(db(), 'entreprise', $facture);
+$dateDebut         = $statement['dateDebut'];
+$dateFin           = $statement['dateFin'];
+$prestations       = $statement['prestations'];
+$totalMontant      = $statement['totalMontant'];
+$totalPartIpm      = $statement['totalPartIpm'];
+$totalPartAdherent = $statement['totalPartAdherent'];
+$montantPaye       = $statement['montantPaye'];
+$netAPayer         = $statement['netAPayer'];
+$datePaiement      = $statement['datePaiement'];
+$nbAdherents       = $statement['nbAdherents'];
 
 // ── Format helpers ──
 function fmtM(int $n): string {
@@ -405,7 +370,7 @@ header('Content-Type: text/html; charset=utf-8');
     <div class="doc-header">
       <h1><?= brand('nameHtml') ?></h1>
       <div class="subtitle">Gestion Assurance &amp; Mutuelle</div>
-      <div class="doc-type">&Eacute;TAT DE FACTURATION ENTREPRISE</div>
+      <div class="doc-type">&Eacute;TAT DE FACTURATION <?= e(mb_strtoupper(term('entreprise'), 'UTF-8')) ?></div>
     </div>
 
     <!-- Invoice + Entreprise info -->
@@ -419,9 +384,12 @@ header('Content-Type: text/html; charset=utf-8');
             Statut: <?= fmtStatut($facture['statut']) ?>
           </span>
         </p>
+        <?php if ($datePaiement): ?>
+        <p>R&eacute;gl&eacute;e le <?= fmtD($datePaiement) ?></p>
+        <?php endif; ?>
       </div>
       <div class="info-box">
-        <h3>ENTREPRISE</h3>
+        <h3><?= e(mb_strtoupper(term('entreprise'), 'UTF-8')) ?></h3>
         <p style="font-weight:600;"><?= htmlspecialchars($facture['entreprise_nom'] ?? '—') ?></p>
         <?php if (!empty($facture['entreprise_adresse'])): ?>
         <p><?= htmlspecialchars($facture['entreprise_adresse']) ?></p>
@@ -501,11 +469,11 @@ header('Content-Type: text/html; charset=utf-8');
     <!-- Signatures -->
     <div class="signatures">
       <div class="sig-block">
-        <div class="sig-label">Signature &amp; cachet IPM:</div>
+        <div class="sig-label">Signature &amp; cachet <?= e(term('payeur')) ?>:</div>
         <div class="sig-line"></div>
       </div>
       <div class="sig-block">
-        <div class="sig-label">Signature &amp; cachet Entreprise:</div>
+        <div class="sig-label">Signature &amp; cachet <?= e(term('entreprise')) ?>:</div>
         <div class="sig-line"></div>
       </div>
     </div>

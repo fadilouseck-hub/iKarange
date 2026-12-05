@@ -5,6 +5,8 @@
  * Auto-generate factures from approved PEC grouped by enterprise within a date range.
  */
 
+require_once basePath('src/core/Invoices.php');
+
 $user = requireAuth();
 
 if (!verifyCsrf()) {
@@ -21,6 +23,12 @@ $entreprise_id = (int)($input['entreprise_id'] ?? 0);
 // Validation
 if (!$date_debut || !$date_fin) {
     jsonResponse(['error' => 'Les dates de début et de fin sont requises'], 422);
+}
+if (Invoices::validDate($date_debut) === null || Invoices::validDate($date_fin) === null) {
+    jsonResponse(['error' => 'Dates invalides (format AAAA-MM-JJ)'], 422);
+}
+if ($date_debut > $date_fin) {
+    jsonResponse(['error' => 'La date de début doit précéder la date de fin'], 422);
 }
 
 // Build query to group approved PEC by enterprise (via adherent -> entreprise)

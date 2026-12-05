@@ -7,6 +7,8 @@
  * Opens in a new tab; user prints to PDF via browser (Ctrl+P).
  */
 
+require_once basePath('src/core/Invoices.php');
+
 $user = requireAuth();
 $oid  = orgId();
 
@@ -53,63 +55,10 @@ if (empty($allFactures)) {
 $pages = [];
 
 foreach ($allFactures as $facture) {
-    // Extract date range from observations
-    $dateDebut = null;
-    $dateFin   = null;
+    // Prises en charge, totals, paid amount and NET À PAYER: same rules as the single statement (src/core/Invoices.php)
+    $statement = Invoices::statement(db(), 'prestataire', $facture);
 
-    if (preg_match('/(\d{4}-\d{2}-\d{2})\s+au\s+(\d{4}-\d{2}-\d{2})/', $facture['observations'] ?? '', $m)) {
-        $dateDebut = $m[1];
-        $dateFin   = $m[2];
-    }
-
-    if (!$dateDebut || !$dateFin) {
-        $dateFin   = $facture['date_facture'] ?: date('Y-m-d');
-        $dateDebut = date('Y-m-d', strtotime($dateFin . ' -3 months'));
-    }
-
-    // Fetch PEC for this prestataire within the date range
-    $stmt = db()->prepare('
-        SELECT pec.date_soins, pec.type_acte, pec.montant_total,
-               pec.part_ipm, pec.part_adherent,
-               CONCAT(UPPER(a.nom), \' \', a.prenom) AS adherent_nom
-        FROM prises_en_charge pec
-        LEFT JOIN adherents a ON a.id = pec.adherent_id
-        WHERE pec.org_id = ?
-          AND pec.prestataire_id = ?
-          AND pec.statut IN (\'approuvee\', \'facturee\', \'reglee\')
-          AND pec.date_soins >= ?
-          AND pec.date_soins <= ?
-        ORDER BY pec.date_soins DESC
-    ');
-    $stmt->execute([$oid, $facture['prestataire_id'], $dateDebut, $dateFin]);
-    $prestations = $stmt->fetchAll();
-
-    // Compute totals
-    $totalMontant      = 0;
-    $totalPartIpm      = 0;
-    $totalPartAdherent = 0;
-
-    foreach ($prestations as $p) {
-        $totalMontant      += (int)$p['montant_total'];
-        $totalPartIpm      += (int)$p['part_ipm'];
-        $totalPartAdherent += (int)$p['part_adherent'];
-    }
-
-    $montantPaye = (int)$facture['montant_paye'];
-    $netAPayer   = $totalPartIpm - $montantPaye;
-
-    $pages[] = [
-        'facture'           => $facture,
-        'dateDebut'         => $dateDebut,
-        'dateFin'           => $dateFin,
-        'prestations'       => $prestations,
-        'totalMontant'      => $totalMontant,
-        'totalPartIpm'      => $totalPartIpm,
-        'totalPartAdherent' => $totalPartAdherent,
-        'montantPaye'       => $montantPaye,
-        'netAPayer'         => $netAPayer,
-        'nbPrestations'     => count($prestations),
-    ];
+    $pages[] = ['facture' => $facture] + $statement;
 }
 
 // ── Grand totals ──
@@ -478,6 +427,9 @@ header('Content-Type: text/html; charset=utf-8');
             Statut: <?= fmtStatut($f['statut']) ?>
           </span>
         </p>
+        <?php if ($pg['datePaiement']): ?>
+        <p>R&eacute;gl&eacute;e le <?= fmtD($pg['datePaiement']) ?></p>
+        <?php endif; ?>
       </div>
       <div class="info-box">
         <h3>PRESTATAIRE</h3>
@@ -561,7 +513,7 @@ header('Content-Type: text/html; charset=utf-8');
     <!-- Signatures -->
     <div class="signatures">
       <div class="sig-block">
-        <div class="sig-label">Signature &amp; cachet IPM:</div>
+        <div class="sig-label">Signature &amp; cachet <?= e(term('payeur')) ?>:</div>
         <div class="sig-line"></div>
       </div>
       <div class="sig-block">

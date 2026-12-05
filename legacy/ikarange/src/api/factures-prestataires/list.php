@@ -2,8 +2,11 @@
 
 /**
  * GET /api/factures-prestataires
- * List factures prestataires with optional search.
+ * List factures prestataires with optional search. montant_paye is the stored amount; montant_paye_effectif and
+ * reste_a_payer read a "Payée" invoice as fully paid (Invoices::paidSql, rows saved with 0 before the fix).
  */
+
+require_once basePath('src/core/Invoices.php');
 
 $user = requireAuth();
 $oid = orgId();
@@ -23,6 +26,8 @@ $whereClause = implode(' AND ', $where);
 
 $stmt = db()->prepare("
     SELECT fp.*,
+           " . Invoices::paidSql('fp') . " AS montant_paye_effectif,
+           " . Invoices::remainingSql('fp') . " AS reste_a_payer,
            p.nom AS prestataire_nom,
            e.raison_sociale AS entreprise_nom,
            (SELECT COUNT(*) FROM facture_prestataire_documents fpd WHERE fpd.facture_id = fp.id) as nb_docs

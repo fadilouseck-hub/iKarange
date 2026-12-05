@@ -7,6 +7,8 @@
  * Opens in a new tab; user prints to PDF via browser (Ctrl+P).
  */
 
+require_once basePath('src/core/Invoices.php');
+
 $user = requireAuth();
 $oid  = orgId();
 
@@ -53,67 +55,10 @@ if (empty($allFactures)) {
 $pages = [];
 
 foreach ($allFactures as $facture) {
-    // Extract date range from observations
-    $dateDebut = null;
-    $dateFin   = null;
+    // Prises en charge, totals, paid amount and NET À PAYER: same rules as the single statement (src/core/Invoices.php)
+    $statement = Invoices::statement(db(), 'entreprise', $facture);
 
-    if (preg_match('/(\d{4}-\d{2}-\d{2})\s+au\s+(\d{4}-\d{2}-\d{2})/', $facture['observations'] ?? '', $m)) {
-        $dateDebut = $m[1];
-        $dateFin   = $m[2];
-    }
-
-    if (!$dateDebut || !$dateFin) {
-        $dateFin   = $facture['date_facture'] ?: date('Y-m-d');
-        $dateDebut = date('Y-m-d', strtotime($dateFin . ' -3 months'));
-    }
-
-    // Fetch PEC for adherents of this entreprise within the date range
-    $stmt = db()->prepare('
-        SELECT pec.date_soins, pec.type_acte, pec.montant_total,
-               pec.part_ipm, pec.part_adherent,
-               CONCAT(UPPER(a.nom), \' \', a.prenom) AS adherent_nom,
-               a.matricule
-        FROM prises_en_charge pec
-        LEFT JOIN adherents a ON a.id = pec.adherent_id
-        WHERE pec.org_id = ?
-          AND a.entreprise_id = ?
-          AND pec.statut IN (\'approuvee\', \'facturee\', \'reglee\')
-          AND pec.date_soins >= ?
-          AND pec.date_soins <= ?
-        ORDER BY pec.date_soins DESC
-    ');
-    $stmt->execute([$oid, $facture['entreprise_id'], $dateDebut, $dateFin]);
-    $prestations = $stmt->fetchAll();
-
-    // Compute totals
-    $totalMontant      = 0;
-    $totalPartIpm      = 0;
-    $totalPartAdherent = 0;
-
-    foreach ($prestations as $p) {
-        $totalMontant      += (int)$p['montant_total'];
-        $totalPartIpm      += (int)$p['part_ipm'];
-        $totalPartAdherent += (int)$p['part_adherent'];
-    }
-
-    $montantPaye = (int)$facture['montant_paye'];
-    $netAPayer   = $totalPartIpm - $montantPaye;
-
-    $adherentNames = array_unique(array_column($prestations, 'adherent_nom'));
-
-    $pages[] = [
-        'facture'          => $facture,
-        'dateDebut'        => $dateDebut,
-        'dateFin'          => $dateFin,
-        'prestations'      => $prestations,
-        'totalMontant'     => $totalMontant,
-        'totalPartIpm'     => $totalPartIpm,
-        'totalPartAdherent' => $totalPartAdherent,
-        'montantPaye'      => $montantPaye,
-        'netAPayer'        => $netAPayer,
-        'nbAdherents'      => count($adherentNames),
-        'nbPrestations'    => count($prestations),
-    ];
+    $pages[] = ['facture' => $facture] + $statement;
 }
 
 // ── Grand totals ──
@@ -160,7 +105,7 @@ header('Content-Type: text/html; charset=utf-8');
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>&Eacute;tat global &mdash; <?= $nbPages ?> entreprise(s) &mdash; <?= e(brand('name')) ?></title>
+  <title>&Eacute;tat global &mdash; <?= $nbPages ?> <?= e(term('entreprise_min')) ?>(s) &mdash; <?= e(brand('name')) ?></title>
   <style>
     @page {
       size: A4 portrait;
@@ -451,7 +396,7 @@ header('Content-Type: text/html; charset=utf-8');
     <button class="btn-print" onclick="window.print()">
       <span style="margin-right:6px;">&#128424;</span> Imprimer / Exporter PDF
     </button>
-    <span class="info"><?= $nbPages ?> entreprise(s) &bull; <?= $grandNbPrestations ?> prestation(s)</span>
+    <span class="info"><?= $nbPages ?> <?= e(term('entreprise_min')) ?>(s) &bull; <?= $grandNbPrestations ?> prestation(s)</span>
     <button class="btn-close-doc" onclick="window.close()">Fermer</button>
   </div>
 
@@ -468,7 +413,7 @@ header('Content-Type: text/html; charset=utf-8');
     <div class="doc-header">
       <h1><?= brand('nameHtml') ?></h1>
       <div class="subtitle">Gestion Assurance &amp; Mutuelle</div>
-      <div class="doc-type">&Eacute;TAT DE FACTURATION ENTREPRISE</div>
+      <div class="doc-type">&Eacute;TAT DE FACTURATION <?= e(mb_strtoupper(term('entreprise'), 'UTF-8')) ?></div>
     </div>
 
     <!-- Invoice + Entreprise info -->
@@ -482,9 +427,12 @@ header('Content-Type: text/html; charset=utf-8');
             Statut: <?= fmtStatut($f['statut']) ?>
           </span>
         </p>
+        <?php if ($pg['datePaiement']): ?>
+        <p>R&eacute;gl&eacute;e le <?= fmtD($pg['datePaiement']) ?></p>
+        <?php endif; ?>
       </div>
       <div class="info-box">
-        <h3>ENTREPRISE</h3>
+        <h3><?= e(mb_strtoupper(term('entreprise'), 'UTF-8')) ?></h3>
         <p style="font-weight:600;"><?= htmlspecialchars($f['entreprise_nom'] ?? '—') ?></p>
         <?php if (!empty($f['entreprise_adresse'])): ?>
         <p><?= htmlspecialchars($f['entreprise_adresse']) ?></p>
@@ -564,11 +512,11 @@ header('Content-Type: text/html; charset=utf-8');
     <!-- Signatures -->
     <div class="signatures">
       <div class="sig-block">
-        <div class="sig-label">Signature &amp; cachet IPM:</div>
+        <div class="sig-label">Signature &amp; cachet <?= e(term('payeur')) ?>:</div>
         <div class="sig-line"></div>
       </div>
       <div class="sig-block">
-        <div class="sig-label">Signature &amp; cachet Entreprise:</div>
+        <div class="sig-label">Signature &amp; cachet <?= e(term('entreprise')) ?>:</div>
         <div class="sig-line"></div>
       </div>
     </div>

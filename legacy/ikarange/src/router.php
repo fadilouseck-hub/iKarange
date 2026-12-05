@@ -26,6 +26,19 @@ function route(string $uri, string $method): void
         paymentLinkPage($paymentLink[1], !empty($paymentLink[2]), $method);
     }
 
+    // Public teleconsultation link sent to the member (no login): /visio/{token} (page) and
+    // /api/visio/{token}/{signal|etat} (signalling and state). The token is the teleconsultation's join_token.
+    if (preg_match('#^/visio/([a-f0-9]{64})$#', $path, $visio)) {
+        require basePath('src/pages/public/teleconsultation.php');
+        teleconsultationPublicPage($visio[1], $method);
+        return;
+    }
+    if (preg_match('#^/api/visio/([a-f0-9]{64})/(signal|etat)$#', $path, $visio)) {
+        require basePath('src/api/teleconsultations/public.php');
+        teleconsultationPublicApi($visio[1], $visio[2], $method);
+        return;
+    }
+
     $routes = [
         // ── Pages ──
         'GET /'                              => 'pages/dashboard.php',
@@ -55,6 +68,7 @@ function route(string $uri, string $method): void
         'GET /nomenclature-actes'            => 'pages/nomenclature-actes.php',
         'GET /medicaments'                   => 'pages/medicaments.php',
         'GET /ordonnances'                   => 'pages/ordonnances.php',
+        'GET /teleconsultations'             => 'pages/teleconsultations.php',
 
         // ── Public legal pages of the mobile apps (no login; Google Play / App Store URLs) ──
         'GET /assurplus/confidentialite'     => 'pages/public/privacy.php',
@@ -171,6 +185,12 @@ function route(string $uri, string $method): void
         'POST /api/tiers-payant/ordonnances/{id}/delivrer' => 'api/tiers-payant/ordonnance-delivrer.php',
         'POST /api/tiers-payant/ordonnances/{id}/annuler'  => 'api/tiers-payant/ordonnances.php',
         'GET /api/tiers-payant/ordonnance-print/{id}' => 'api/tiers-payant/ordonnance-print.php',
+        'GET /api/tiers-payant/teleconsultations'  => 'api/tiers-payant/teleconsultations.php',
+        'POST /api/tiers-payant/teleconsultations' => 'api/tiers-payant/teleconsultations.php',
+        'POST /api/tiers-payant/teleconsultations/{id}' => 'api/tiers-payant/teleconsultations.php',
+        'GET /api/tiers-payant/teleconsultations/{id}/signal'  => 'api/tiers-payant/teleconsultation-signal.php',
+        'POST /api/tiers-payant/teleconsultations/{id}/signal' => 'api/tiers-payant/teleconsultation-signal.php',
+
         // ── API – Catalogues (back-office): nomenclature des actes, médicaments ──
         'GET /api/actes'                     => 'api/actes/index.php',
         'POST /api/actes'                    => 'api/actes/index.php',
@@ -184,8 +204,12 @@ function route(string $uri, string $method): void
         'GET /api/medicaments/export'        => 'api/medicaments/export.php',
         'POST /api/medicaments/{id}'         => 'api/medicaments/index.php',
         'DELETE /api/medicaments/{id}'       => 'api/medicaments/index.php',
+
+        // ── API – Ordonnances and teleconsultations (back-office, read-only lists and details) ──
         'GET /api/ordonnances'               => 'api/ordonnances/index.php',
         'GET /api/ordonnances/{id}'          => 'api/ordonnances/index.php',
+        'GET /api/teleconsultations'         => 'api/teleconsultations/index.php',
+        'GET /api/teleconsultations/{id}'    => 'api/teleconsultations/index.php',
 
         // ── API – Statistiques ──
         'GET /api/statistiques'              => 'api/statistiques.php',
@@ -212,6 +236,9 @@ function route(string $uri, string $method): void
         'POST /api/portail-adherent/remboursement-create' => 'api/portail-adherent/remboursement-create.php',
         'GET /api/portail-adherent/remboursement-doc/{id}' => 'api/portail-adherent/remboursement-documents.php',
         'GET /api/portail-adherent/ordonnances'      => 'api/portail-adherent/ordonnances.php',
+        'GET /api/portail-adherent/teleconsultations' => 'api/portail-adherent/teleconsultations.php',
+        'GET /api/portail-adherent/teleconsultations/{id}/signal'  => 'api/portail-adherent/teleconsultation-signal.php',
+        'POST /api/portail-adherent/teleconsultations/{id}/signal' => 'api/portail-adherent/teleconsultation-signal.php',
 
         // ── API – Assureurs ──
         'GET /api/assureurs'                 => 'api/assureurs/list.php',

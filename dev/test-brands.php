@@ -345,6 +345,8 @@ try {
         $text = visibleText($html);
         check($st === 200 && str_contains($html, '<title>' . $t['entreprises'] . " – $brandName</title>")
             && str_contains($html, '<h1 class="d-none d-md-block">' . $t['entreprises'] . '</h1>'), "$label /entreprises: title and heading \"{$t['entreprises']}\" ($st)");
+        check(substr_count($html, 'class="ent-members-btn"') === 3 && str_contains($html, "encodeURIComponent(editRow.id)") && str_contains($html, "encodeURIComponent(baremeEntreprise.id)"),
+            "$label /entreprises: \"{$t['beneficiaires']}\" button on each row and in the heading of the policyholder's edit and barème windows");
         check(menuLabel($html, '/entreprises') === $t['entreprises'] && menuLabel($html, '/factures-entreprises') === $t['factures_entreprises']
             && menuLabel($html, '/adherents') === 'Adhérents',
             "$label menu: \"{$t['entreprises']}\", \"{$t['factures_entreprises']}\", \"Adhérents\" (" . menuLabel($html, '/entreprises') . ')');

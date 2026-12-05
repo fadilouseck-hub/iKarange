@@ -119,6 +119,17 @@ require basePath('src/views/layout.php');
     <div class="ik-modal" @click.stop>
       <div class="ik-modal-header">
         <h3 x-text="editing ? <?= e(termJs('modifier_entreprise')) ?> : <?= e(termJs('nouvelle_entreprise')) ?>"></h3>
+        <!-- From the policyholder to its members (Adhérents filtered on it) -->
+        <?php if ($canSeeMembers): ?>
+        <template x-if="editing && editRow">
+          <a class="ent-members-btn" style="margin-left:auto;margin-right:0.75rem;" :href="'/adherents?entreprise_id=' + encodeURIComponent(editRow.id)"
+             :title="<?= e(termJs('beneficiaires')) ?> + ' : ' + editRow.raison_sociale"
+             :aria-label="<?= e(termJs('beneficiaires')) ?> + ' : ' + editRow.raison_sociale + ' (' + (parseInt(editRow.nb_adherents) || 0) + ')'">
+            <i class="bx bx-group"></i> <span><?= e(term('beneficiaires')) ?></span>
+            <span class="n" x-text="parseInt(editRow.nb_adherents) || 0"></span>
+          </a>
+        </template>
+        <?php endif; ?>
         <button class="close-btn" @click="showModal = false"><i class="bx bx-x"></i></button>
       </div>
 
@@ -222,6 +233,16 @@ require basePath('src/views/layout.php');
           <i class="bx bx-list-check" style="color:var(--primary);"></i>
           Bar&egrave;me &mdash; <span x-text="baremeEntreprise?.raison_sociale || ''"></span>
         </h3>
+        <?php if ($canSeeMembers): ?>
+        <template x-if="baremeEntreprise">
+          <a class="ent-members-btn" style="margin-left:auto;margin-right:0.75rem;" :href="'/adherents?entreprise_id=' + encodeURIComponent(baremeEntreprise.id)"
+             :title="<?= e(termJs('beneficiaires')) ?> + ' : ' + baremeEntreprise.raison_sociale"
+             :aria-label="<?= e(termJs('beneficiaires')) ?> + ' : ' + baremeEntreprise.raison_sociale + ' (' + (parseInt(baremeEntreprise.nb_adherents) || 0) + ')'">
+            <i class="bx bx-group"></i> <span><?= e(term('beneficiaires')) ?></span>
+            <span class="n" x-text="parseInt(baremeEntreprise.nb_adherents) || 0"></span>
+          </a>
+        </template>
+        <?php endif; ?>
         <button class="close-btn" @click="showBaremeModal = false"><i class="bx bx-x"></i></button>
       </div>
 
@@ -324,6 +345,7 @@ function entreprisesPage() {
     showModal: false,
     editing: false,
     editId: null,
+    editRow: null,
     saving: false,
 
     // Bareme state
@@ -403,6 +425,7 @@ function entreprisesPage() {
     openCreate() {
       this.editing = false;
       this.editId = null;
+      this.editRow = null;
       this.resetForm();
       this.showModal = true;
     },
@@ -410,6 +433,7 @@ function entreprisesPage() {
     openEdit(row) {
       this.editing = true;
       this.editId = row.id;
+      this.editRow = row;
       this.form = {
         raison_sociale: row.raison_sociale || '',
         ninea: row.ninea || '',

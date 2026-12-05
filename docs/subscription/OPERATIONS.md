@@ -36,6 +36,19 @@ Company-plan members (IPM) are not affected: they keep their journey and never s
 
 Access requires the **`souscriptions`** permission (Gestion des accès › profile). Administrators have it.
 
+Who manages access: back-office menu **Gestion des accès** (`/gestion-acces`), visible to the role **Administrateur**
+(every module) and to a profile that includes "Gestion des accès". Tabs: **Utilisateurs** (staff accounts: role
+Administrateur or Gestionnaire, access profile, active flag, password of 8 characters or more), **Profils d'accès**
+(modules per profile, same list as the menu) and **Journal** (last 200 changes: who, when, which fields; never a
+password). The rights are enforced by the server (`requirePermission()` in `src/bootstrap.php`) for Gestion des
+accès, Utilisateurs prestataires, Compagnies d'assurance, Souscriptions, Applications mobiles and the November 2026
+modules; the other legacy modules still only hide their menu entry. A Gestionnaire holding "Gestion des accès" only
+grants modules he has himself, never the Administrateur role nor "Gestion des accès"; nobody changes his own role,
+profile or active flag, and each organization keeps one active Administrateur. Role, profile and deactivation
+changes apply at the user's next click (the session is re-read on every request). A new insurer created under
+**Assureurs** gets an administrator `<slug>-admin` with a random password shown once, and three editable profiles
+(Administrateur, Gestionnaire, Consultation).
+
 ### 2.1 Souscriptions (`/souscriptions`)
 
 1. **Queue**: filter by status, search by name or number (`DEM-YYYY-NNNNN`), counts per status. Start with the

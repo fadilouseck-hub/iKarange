@@ -1,4 +1,5 @@
 <?php
+require_once basePath('src/core/TiersPayant.php');
 $user = requireAuth();
 $pageTitle = 'Détails PEC';
 $activeTab = 'pec';
@@ -64,7 +65,7 @@ require basePath('src/views/layout.php');
               <span class="detail-value" x-text="pec.adherent_matricule || '—'"></span>
             </div>
             <div class="detail-row">
-              <span class="detail-label">Entreprise</span>
+              <span class="detail-label"><?= e(term('entreprise')) ?></span>
               <span class="detail-value" x-text="pec.entreprise_nom || '—'"></span>
             </div>
           </div>
@@ -82,8 +83,34 @@ require basePath('src/views/layout.php');
             </div>
             <div class="detail-row">
               <span class="detail-label">Type d'acte</span>
-              <span class="detail-value" x-text="formatTypeActe(pec.type_acte)"></span>
+              <span class="detail-value" x-text="formatTypeActe(pec.type_acte) + (pec.sous_type_acte ? ' (' + formatSousType(pec.sous_type_acte) + ')' : '')"></span>
             </div>
+            <div class="detail-row">
+              <span class="detail-label">Acte</span>
+              <span class="detail-value" style="text-align:right;" x-text="acteText(pec) || 'Hors nomenclature'"></span>
+            </div>
+            <template x-if="pec.ordonnance_numero">
+              <div class="detail-row">
+                <span class="detail-label">Ordonnance</span>
+<?php if (hasPermission('ordonnances')): ?>
+                <a class="detail-value" :href="'/ordonnances?id=' + encodeURIComponent(pec.ordonnance_id)" x-text="pec.ordonnance_numero"
+                   style="color:var(--primary-dark);font-family:monospace;letter-spacing:1px;"></a>
+<?php else: ?>
+                <span class="detail-value" style="font-family:monospace;letter-spacing:1px;" x-text="pec.ordonnance_numero"></span>
+<?php endif; ?>
+              </div>
+            </template>
+            <template x-if="pec.teleconsultation_numero">
+              <div class="detail-row">
+                <span class="detail-label">T&eacute;l&eacute;consultation</span>
+<?php if (hasPermission('teleconsultations')): ?>
+                <a class="detail-value" :href="'/teleconsultations?id=' + encodeURIComponent(pec.teleconsultation_id)" x-text="pec.teleconsultation_numero"
+                   style="color:var(--primary-dark);font-family:monospace;letter-spacing:1px;"></a>
+<?php else: ?>
+                <span class="detail-value" style="font-family:monospace;letter-spacing:1px;" x-text="pec.teleconsultation_numero"></span>
+<?php endif; ?>
+              </div>
+            </template>
             <div class="detail-row">
               <span class="detail-label">Date des soins</span>
               <span class="detail-value" x-text="fmtDate(pec.date_soins)"></span>
@@ -153,6 +180,24 @@ require basePath('src/views/layout.php');
         </div>
         <form @submit.prevent="save()">
           <div class="ik-modal-body">
+
+            <!-- Acte (nomenclature of the organization, acts of this type of care) -->
+            <div class="mb-3">
+              <label class="form-label">Acte <span class="row-sub" x-text="'(' + formatTypeActe(pec.type_acte) + ')'"></span></label>
+              <select class="form-select" x-model="form.acte_id" @change="onActeChange()">
+                <option value="">Autre (hors nomenclature)</option>
+                <template x-if="pec.acte_id && !actes.some(a => String(a.id) === String(pec.acte_id))">
+                  <option :value="String(pec.acte_id)" x-text="acteText(pec) + ' (n\'est plus dans la nomenclature active)'" :selected="String(form.acte_id) === String(pec.acte_id)"></option>
+                </template>
+                <template x-for="a in actesVisibles" :key="a.id">
+                  <option :value="String(a.id)" x-text="a.code + ' — ' + a.libelle + (a.montant > 0 ? ' — ' + fmtMoney(a.montant) : '')" :selected="String(a.id) === String(form.acte_id)"></option>
+                </template>
+              </select>
+              <div style="margin-top:0.35rem;font-size:0.78rem;color:#9a5b00;" x-show="tarifDepasse" x-cloak>
+                <i class="bx bx-error-circle"></i> Montant sup&eacute;rieur au tarif de la nomenclature
+                (<span x-text="acteChoisi ? fmtMoney(acteChoisi.montant) : ''"></span>) : signal&eacute; dans les observations.
+              </div>
+            </div>
 
             <!-- Montant total + Taux couverture -->
             <div class="row g-3 mb-3">
@@ -237,6 +282,7 @@ function pecDetailPage() {
     showModal: false,
     saving: false,
     form: {},
+    actes: [],
 
     async load() {
       this.loading = true;
@@ -248,8 +294,46 @@ function pecDetailPage() {
       this.loading = false;
     },
 
+    async loadActes() {
+      try {
+        const res = await api('/api/actes?usage=pec&type_acte=' + encodeURIComponent(this.pec.type_acte || ''));
+        this.actes = res.data || [];
+      } catch (e) {
+        this.actes = [];
+      }
+    },
+
+    get actesVisibles() {
+      const st = this.pec.type_acte === 'maternite' ? (this.pec.sous_type_acte || '') : '';
+      return this.actes.filter(a => !st || !a.sous_type_acte || a.sous_type_acte === st);
+    },
+
+    get acteChoisi() {
+      return this.actes.find(a => String(a.id) === String(this.form.acte_id)) || null;
+    },
+
+    get tarifDepasse() {
+      const a = this.acteChoisi;
+      return !!(a && a.montant > 0 && (this.form.montant_total || 0) > a.montant);
+    },
+
+    onActeChange() {
+      const a = this.acteChoisi;
+      if (a && a.montant > 0) {
+        this.form.montant_total = a.montant;
+        this.calcParts();
+      }
+    },
+
+    acteText(p) {
+      const code = (p.acte_code || '').trim(), lib = (p.acte_libelle || '').trim();
+      return code && lib ? code + ' — ' + lib : (code || lib);
+    },
+
     openEdit() {
+      this.loadActes();
       this.form = {
+        acte_id: this.pec.acte_id ? String(this.pec.acte_id) : '',
         montant_total: this.pec.montant_total || 0,
         taux_couverture: this.pec.taux_couverture || 80,
         part_ipm: this.pec.part_ipm || 0,
@@ -271,7 +355,7 @@ function pecDetailPage() {
     async save() {
       this.saving = true;
       try {
-        await api('/api/pec/' + pecId, { method: 'POST', body: this.form });
+        await api('/api/pec/' + pecId, { method: 'POST', body: { ...this.form, acte_id: this.form.acte_id ? Number(this.form.acte_id) : 0 } });
         toast('Prise en charge mise à jour');
         this.showModal = false;
         await this.load();
@@ -293,14 +377,12 @@ function pecDetailPage() {
     },
 
     formatTypeActe(t) {
-      const map = {
-        consultation: 'Consultation',
-        analyse: 'Analyse',
-        pharmacie: 'Pharmacie',
-        hospitalisation: 'Hospitalisation',
-        imagerie: 'Imagerie',
-        dentaire: 'Dentaire',
-      };
+      const map = <?= json_encode(TiersPayant::TYPES_ACTE, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+      return map[t] || t;
+    },
+
+    formatSousType(t) {
+      const map = <?= json_encode(TiersPayant::SOUS_TYPES_MATERNITE, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
       return map[t] || t;
     },
   };

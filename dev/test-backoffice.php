@@ -6,7 +6,9 @@
  *   php dev/test-backoffice.php [--keep] [--port=8092]
  *   php dev/test-backoffice.php --cleanup   (removes what an interrupted or --keep run left: found by its test markers —
  *                                            e-mails bo.*@example.test, logins bo.*, "BO-TEST-" matrix versions,
- *                                            test_bo* formulas, organizations "test-bo-import-*", PEC-BO-TEST-* prises en charge…)
+ *                                            test_bo* formulas, organizations "test-bo-import-*", PEC-BO-TEST-* prises en charge,
+ *                                            "Test BO prestataire/factures … (fictif)" providers and companies, bo.presta.* accounts,
+ *                                            organizations "test-bo-acces-*"…)
  *
  * 1. starts `php -S 127.0.0.1:8092` (or --port; 4 workers, so that two staff sessions really act at the same moment) with
  *    the environment of dev/serve.sh (MAIL_TRANSPORT=log: e-mails are written to legacy/ikarange/storage/mail/*.eml,
@@ -24,9 +26,16 @@
  *    lookup of an online contract (GET /api/baremes/lookup: schedule line of the formula, family-limit alert, company
  *    members unchanged, no contract data for a member of another organization), prises en charge entered by staff
  *    (POST /api/pec and /api/pec/{id} on a fictional schedule set on the test contract only: maternité sous-types
- *    normalised, an edited approved prise en charge not counted against its own ceiling), settings,
- *    matrix save / import / export / re-activation (a made-up SAMPLE matrix, the active one is restored), annual
+ *    normalised, an edited approved prise en charge not counted against its own ceiling), invoices (status "Payée" ↔
+ *    paid amount and payment date, statements with their company / period, NET À PAYER and the signature of each brand
+ *    — a second server runs the Assur Plus entry point on port + 3 —, the provider endpoint GET /api/tiers-payant/factures
+ *    and its scoping; fictional providers, companies and amounts), settings,
+ *    matrix save / import / export in Excel, CSV and JSON / re-activation (a made-up SAMPLE matrix, the active one is restored), annual
  *    adjustment compute / record; checks the pages render and the permission / CSRF guards;
+ *    Gestion des accès: rights enforced on the server (no "acces" → 302 / 403, no self-promotion, an access manager only
+ *    grants his own modules and never an administrator or "Gestion des accès", super administrators hidden, last
+ *    administrator kept, login unique across organizations, role / profile / deactivation applied to open sessions,
+ *    legacy permission keys, new insurer with a random password and default profiles, journal without secrets);
  * 4. removes everything it created (and restores the settings and the active matrix) unless --keep is given.
  *
  * Needs the barème columns (database/install_mobile_api.php adds them). Never prints the insurer's rates, amounts or
@@ -63,6 +72,22 @@ if (!in_array($env['DB_HOST'], ['127.0.0.1', 'localhost'], true)) {
 $passed = 0;
 $failures = [];
 function step(string $title): void { echo "\n== $title\n"; }
+
+/** Stops a php -S server with its workers (PHP_CLI_SERVER_WORKERS): they outlive a SIGTERM to the master. */
+function stopServer(mixed $proc): void
+{
+    if (!is_resource($proc)) return;
+    $pid = (int)(proc_get_status($proc)['pid'] ?? 0);
+    $workers = [];
+    if ($pid > 0) exec('pgrep -P ' . $pid . ' 2>/dev/null', $workers);
+    proc_terminate($proc);
+    foreach ($workers as $worker) {
+        if (ctype_digit(trim($worker))) {
+            function_exists('posix_kill') ? @posix_kill((int)$worker, SIGTERM) : exec('kill ' . (int)$worker . ' 2>/dev/null');
+        }
+    }
+    proc_close($proc);
+}
 function ok(bool $condition, string $label, string $detail = ''): bool
 {
     global $passed, $failures;
@@ -438,7 +463,7 @@ if (function_exists('pcntl_signal')) pcntl_signal(SIGPIPE, SIG_IGN);
 
 if (in_array('--cleanup', $argv, true)) {
     $orgId = SubscriptionSetup::resolveOrgId($pdo);
-    $found = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => []];
+    $found = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => [], 'accessOrgs' => []];
     $queries = [
         'adherents' => "SELECT adherent_id FROM adherent_contacts WHERE email LIKE 'bo.%@example.test'",
         'users' => "SELECT id FROM users WHERE email LIKE 'bo.%@example.test' AND login LIKE 'bo.%'",
@@ -447,12 +472,16 @@ if (in_array('--cleanup', $argv, true)) {
         'matrix' => "SELECT id FROM sub_matrix WHERE version LIKE 'BO-TEST-%' AND is_active = 0",
         'adjustments' => "SELECT id FROM sub_adjustments WHERE note LIKE 'Test back-office %'",
         'orgs' => "SELECT id FROM organizations WHERE slug LIKE 'test-bo-import-%' AND name LIKE 'Test import barèmes %'",
+        'accessOrgs' => "SELECT id FROM organizations WHERE slug LIKE 'test-bo-acces-%' AND name LIKE 'Test BO acces %'",
     ];
     foreach ($queries as $key => $sql) $found[$key] = array_map('intval', $pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN));
     $activeTest = $pdo->query("SELECT COUNT(*) FROM sub_matrix WHERE version LIKE 'BO-TEST-%' AND is_active = 1")->fetchColumn();
     if ($activeTest) echo "A BO-TEST matrix version is still active: re-activate the right version in Barèmes de cotation › Matrice first.\n";
     cleanup($pdo, $site, $orgId, $found, ['settings' => null, 'matrixActive' => null, 'matrixTouched' => false]);
     foreach ($found as $key => $ids) echo "$key: " . count($ids) . "\n";
+    $invoiceLeft = invoiceLeftovers($pdo);
+    invoiceCleanup($pdo, $invoiceLeft);
+    foreach ($invoiceLeft as $key => $ids) echo "invoice test $key: " . count($ids) . "\n";
     exit(0);
 }
 
@@ -461,7 +490,7 @@ $scratch = sys_get_temp_dir() . '/ikarange-test-backoffice-' . getmypid();
 $serverLog = $scratch . '/server.log';
 $server = null;
 $stamp = date('YmdHis') . bin2hex(random_bytes(2));
-$created = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => []];
+$created = ['adherents' => [], 'applications' => [], 'users' => [], 'profiles' => [], 'formulas' => [], 'matrix' => [], 'adjustments' => [], 'orgs' => [], 'accessOrgs' => []];
 $restore = ['settings' => null, 'matrixActive' => null, 'matrixTouched' => false];
 
 try {
@@ -554,6 +583,238 @@ try {
     ok(str_contains($r['body'], 'href="/souscriptions"'), 'nav shows Souscriptions for the profile');
     $r = $noPerm->page('/');
     ok(!str_contains($r['body'], 'href="/souscriptions"'), 'nav hides Souscriptions without the permission');
+
+    step('Gestion des accès: rights enforced on the server');
+    // Fictional accounts of this run (logins bo.*, e-mails bo.*@example.test, profiles "Test souscriptions …": --cleanup finds them).
+    $testProfile = function (string $label, array $keys) use ($pdo, $orgId, &$created): int {
+        $pdo->prepare('INSERT INTO access_profiles (org_id, name, description, permissions, is_active) VALUES (?, ?, ?, ?, 1)')
+            ->execute([$orgId, "Test souscriptions $label", 'Profil temporaire (test back-office)', json_encode($keys)]);
+        $created['profiles'][] = $id = (int)$pdo->lastInsertId();
+        return $id;
+    };
+    $userId = function (string $login) use ($pdo): int {
+        $stmt = $pdo->prepare('SELECT id FROM users WHERE login = ?');
+        $stmt->execute([$login]);
+        return (int)$stmt->fetchColumn();
+    };
+    $userRow = function (int $id) use ($pdo): array {
+        $stmt = $pdo->prepare('SELECT role, profile_id, is_active FROM users WHERE id = ?');
+        $stmt->execute([$id]);
+        return $stmt->fetch() ?: [];
+    };
+    $logins = fn(array $r) => array_column($r['json']['data'] ?? [], 'login');
+    $managerProfile = $testProfile("acces-manager $stamp", ['dashboard', 'adherents', 'utilisateurs-prestataires', 'acces']);
+    $newUser("bo.orgadmin.$stamp", 'administrateur', null);
+    $newUser("bo.manager.$stamp", 'gestionnaire', $managerProfile);
+    $newUser("bo.super.$stamp", 'administrateur', null);
+    $superId = $userId("bo.super.$stamp");
+    $pdo->prepare('UPDATE users SET is_super = 1 WHERE id = ?')->execute([$superId]);
+    $orgAdmin = staffLogin("bo.orgadmin.$stamp", $tempPassword);
+    $manager = staffLogin("bo.manager.$stamp", $tempPassword);
+    $super = staffLogin("bo.super.$stamp", $tempPassword);
+    ok($orgAdmin !== null && $manager !== null && $super !== null, 'temporary org administrator, access manager (profile with "Gestion des accès") and super administrator signed in');
+    $noPermId = $userId("bo.noperm.$stamp");
+    $managerId = $userId("bo.manager.$stamp");
+    $orgAdminId = $userId("bo.orgadmin.$stamp");
+
+    // Without "acces": page, APIs, self-promotion, menu, assistant
+    $r = $noPerm->page('/gestion-acces');
+    ok($r['status'] === 302 && ($r['headers']['location'] ?? '') === '/', 'gestionnaire without "acces": /gestion-acces → redirect to the dashboard');
+    foreach (['/api/acces/users', '/api/acces/profiles', '/api/acces/journal'] as $api) {
+        $r = $noPerm->get($api);
+        ok($r['status'] === 403, "gestionnaire without \"acces\": $api → 403", why($r));
+    }
+    $r = $noPerm->post("/api/acces/users/$noPermId", ['full_name' => 'Test', 'login' => "bo.noperm.$stamp", 'role' => 'administrateur']);
+    ok($r['status'] === 403 && ($userRow($noPermId)['role'] ?? '') === 'gestionnaire', 'self-promotion to administrateur → 403, role unchanged', why($r));
+    $r = $noPerm->post('/api/acces/profiles', ['name' => "Test souscriptions pirate $stamp", 'permissions' => ['acces']]);
+    ok($r['status'] === 403, 'gestionnaire without "acces": profile creation → 403', why($r));
+    foreach (['/utilisateurs-prestataires', '/compagnies-assurance'] as $page) {
+        $r = $noPerm->page($page);
+        ok($r['status'] === 302 && ($r['headers']['location'] ?? '') === '/', "page $page without the permission → dashboard");
+    }
+    foreach (['/api/utilisateurs-prestataires', '/api/compagnies'] as $api) {
+        $r = $noPerm->get($api);
+        ok($r['status'] === 403, "$api without the permission → 403", why($r));
+    }
+    $r = $noPerm->page('/');
+    ok($r['status'] === 200 && !str_contains($r['body'], 'href="/gestion-acces"') && str_contains($r['body'], 'href="/"'), 'menu hides Gestion des accès, keeps the dashboard');
+    $r = $noPerm->post('/api/assistant', ['query' => 'gestion des acces']);
+    ok(!isset($r['json']['link']) && str_contains((string)($r['json']['message'] ?? ''), "pas accès"), 'assistant: no link to a page the user cannot open', why($r));
+    $r = $orgAdmin->post('/api/assistant', ['query' => 'gestion des acces']);
+    ok(($r['json']['link'] ?? '') === '/gestion-acces', 'assistant: the administrator gets the /gestion-acces link');
+
+    // Menu = accessModules(): same order for everyone, "Assureurs" for super administrators only
+    $r = $orgAdmin->page('/');
+    preg_match('#<ul class="ik-nav">(.*?)</ul>#s', $r['body'], $nav);
+    preg_match_all('#<a href="([^"]*)">#', $nav[1] ?? '', $m);
+    $expectedMenu = ['/', '/tiers-payant', '/entreprises', '/adherents', '/prestataires', '/utilisateurs-prestataires', '/prises-en-charge', '/ordonnances',
+        '/teleconsultations', '/factures-prestataires', '/factures-entreprises', '/primes-budget', '/statistiques', '/rapports', '/remboursements',
+        '/souscriptions', '/applications-mobiles', '/compagnies-assurance', '/nomenclature-actes', '/medicaments', '/gestion-acces'];
+    $menuHrefs = $m[1] ?? [];
+    ok($menuHrefs === $expectedMenu, 'administrator menu: every module in order, no Assureurs', implode(' ', $menuHrefs));
+    $r = $super->page('/');
+    ok(str_contains($r['body'], 'href="/assureurs"'), 'super administrator menu: Assureurs');
+
+    // With "acces" but not administrator: only within his own modules, never an administrator nor "Gestion des accès"
+    $r = $manager->page('/gestion-acces');
+    ok($r['status'] === 200 && str_contains($r['body'], 'gestionAccesPage') && str_contains($r['body'], '"isAdmin":false'), 'access manager: /gestion-acces renders (not administrator)');
+    $r = $manager->get('/api/acces/users');
+    ok($r['status'] === 200 && in_array("bo.manager.$stamp", $logins($r), true) && !in_array("bo.super.$stamp", $logins($r), true), 'access manager: user list, super administrator hidden', why($r));
+    $r = $orgAdmin->get('/api/acces/users');
+    $listed = $r['json']['data'] ?? [];
+    $selfRow = array_values(array_filter($listed, fn($u) => $u['login'] === "bo.orgadmin.$stamp"))[0] ?? [];
+    ok($r['status'] === 200 && !in_array("bo.super.$stamp", $logins($r), true) && !array_filter($listed, fn($u) => !empty($u['is_super'])),
+        'org administrator: no super administrator in the list', why($r));
+    ok(($selfRow['is_self'] ?? false) === true && ($selfRow['can_delete'] ?? true) === false, 'own card flagged "is_self", not deletable');
+    ok($orgAdmin->post("/api/acces/users/$superId", ['full_name' => 'Pirate', 'password' => 'motdepasse-pirate'])['status'] === 404
+        && $orgAdmin->delete("/api/acces/users/$superId")['status'] === 404, 'org administrator: super administrator account → 404 (no edit, no password reset, no delete)');
+    ok($manager->page('/utilisateurs-prestataires')['status'] === 200 && $manager->get('/api/utilisateurs-prestataires')['status'] === 200
+        && $manager->get('/api/compagnies')['status'] === 403, 'profile permissions: utilisateurs-prestataires allowed, compagnies refused');
+    $r = $manager->post('/api/acces/users', ['full_name' => 'Test admin', 'login' => "bo.pirate.$stamp", 'password' => 'motdepasse-1234', 'email' => "bo.pirate.$stamp@example.test", 'role' => 'administrateur']);
+    ok($r['status'] === 403 && !$userId("bo.pirate.$stamp"), 'access manager cannot create an administrateur', why($r));
+    $r = $manager->post('/api/acces/users', ['full_name' => 'Test', 'login' => "bo.pirate.$stamp", 'password' => 'motdepasse-1234', 'email' => "bo.pirate.$stamp@example.test",
+        'role' => 'gestionnaire', 'profile_id' => $managerProfile]);
+    ok($r['status'] === 403 && !$userId("bo.pirate.$stamp"), 'access manager cannot assign a profile containing "Gestion des accès"', why($r));
+    $r = $manager->post('/api/acces/profiles', ['name' => "Test souscriptions pirate $stamp", 'permissions' => ['dashboard', 'acces']]);
+    ok($r['status'] === 403, 'access manager cannot create a profile with "Gestion des accès"', why($r));
+    $r = $manager->post('/api/acces/profiles', ['name' => "Test souscriptions pirate $stamp", 'permissions' => ['dashboard', 'statistiques']]);
+    ok($r['status'] === 403, 'access manager cannot grant a module he does not have', why($r));
+    $r = $manager->post("/api/acces/profiles/$managerProfile", ['name' => "Test souscriptions acces-manager $stamp", 'permissions' => ['dashboard', 'adherents', 'acces', 'compagnies']]);
+    ok($r['status'] === 403, 'access manager cannot widen his own profile', why($r));
+    $r = $manager->post('/api/acces/profiles', ['name' => "Test souscriptions subset $stamp", 'description' => 'Profil temporaire (test back-office)', 'permissions' => ['dashboard', 'adherents']]);
+    $subsetProfile = (int)($r['json']['id'] ?? 0);
+    if ($subsetProfile) $created['profiles'][] = $subsetProfile;
+    ok($r['status'] === 200 && $subsetProfile > 0, 'access manager creates a profile within his own modules', why($r));
+    $r = $manager->post('/api/acces/users', ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'password' => 'court', 'role' => 'gestionnaire']);
+    ok($r['status'] === 422, 'password shorter than 8 characters → 422', why($r));
+    $r = $manager->post('/api/acces/users', ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'password' => $tempPassword, 'email' => "bo.agent.$stamp@example.test",
+        'role' => 'gestionnaire', 'profile_id' => $subsetProfile], false);
+    ok($r['status'] === 403 && !$userId("bo.agent.$stamp"), 'write without the CSRF token → 403');
+    $r = $manager->post('/api/acces/users', ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'password' => $tempPassword, 'email' => "bo.agent.$stamp@example.test",
+        'role' => 'gestionnaire', 'profile_id' => $subsetProfile]);
+    $agentId = (int)($r['json']['id'] ?? 0);
+    if ($agentId) $created['users'][] = $agentId;
+    ok($r['status'] === 200 && $agentId > 0 && (int)($userRow($agentId)['profile_id'] ?? 0) === $subsetProfile, 'access manager creates a gestionnaire with that profile', why($r));
+    $r = $manager->post("/api/acces/users/$orgAdminId", ['full_name' => 'Pirate', 'login' => "bo.orgadmin.$stamp", 'password' => 'motdepasse-pirate']);
+    ok($r['status'] === 403, 'access manager cannot edit (reset the password of) an administrateur', why($r));
+    ok($manager->delete("/api/acces/users/$orgAdminId")['status'] === 403 && ($userRow($orgAdminId)['is_active'] ?? 0) == 1, 'access manager cannot delete an administrateur');
+    $r = $manager->post("/api/acces/users/$managerId", ['full_name' => 'Test manager', 'login' => "bo.manager.$stamp", 'role' => 'administrateur', 'profile_id' => $managerProfile]);
+    ok(in_array($r['status'], [403, 422], true) && ($userRow($managerId)['role'] ?? '') === 'gestionnaire', 'access manager cannot promote himself', why($r));
+    $r = $manager->post("/api/acces/users/$managerId", ['full_name' => 'Test manager', 'login' => "bo.manager.$stamp", 'role' => 'gestionnaire', 'profile_id' => $subsetProfile]);
+    ok($r['status'] === 422 && (int)($userRow($managerId)['profile_id'] ?? 0) === $managerProfile, 'nobody changes his own profile', why($r));
+    $r = $manager->post("/api/acces/users/$agentId", ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'role' => 'superviseur', 'profile_id' => $subsetProfile]);
+    ok($r['status'] === 422, 'unknown role → 422', why($r));
+
+    // Org administrator: self-protection, unknown / foreign profile, login unique across all organizations and account kinds
+    $r = $orgAdmin->post("/api/acces/users/$orgAdminId", ['full_name' => 'Test admin', 'login' => "bo.orgadmin.$stamp", 'role' => 'gestionnaire']);
+    ok($r['status'] === 422 && ($userRow($orgAdminId)['role'] ?? '') === 'administrateur', 'an administrator cannot demote himself', why($r));
+    $r = $orgAdmin->post("/api/acces/users/$orgAdminId", ['full_name' => 'Test admin', 'login' => "bo.orgadmin.$stamp", 'role' => 'administrateur', 'is_active' => 0]);
+    ok($r['status'] === 422 && ($userRow($orgAdminId)['is_active'] ?? 0) == 1, 'nobody deactivates himself', why($r));
+    ok($orgAdmin->delete("/api/acces/users/$orgAdminId")['status'] === 422, 'nobody deletes himself');
+    $r = $orgAdmin->post('/api/acces/users', ['full_name' => 'Test', 'login' => "bo.agent.$stamp", 'password' => $tempPassword, 'role' => 'gestionnaire']);
+    ok($r['status'] === 422, 'login already used → 422', why($r));
+    $r = $orgAdmin->post('/api/acces/users', ['full_name' => 'Test', 'login' => "bo.ghost.$stamp", 'password' => $tempPassword, 'role' => 'gestionnaire', 'profile_id' => 99999999]);
+    ok($r['status'] === 422 && !$userId("bo.ghost.$stamp"), 'unknown profile_id → 422', why($r));
+
+    // New insurer (super administrator): random password shown once, three default profiles, journal; isolation and last administrator
+    $r = $super->post('/api/assureurs', ['name' => "Test BO acces $stamp"]);
+    $newOrg = (int)($r['json']['id'] ?? 0);
+    if ($newOrg) $created['accessOrgs'][] = $newOrg;
+    $newAdminLogin = (string)($r['json']['admin_login'] ?? '');
+    $newAdminPassword = (string)($r['json']['admin_password'] ?? '');
+    ok($r['status'] === 200 && $newOrg > 0 && strlen($newAdminPassword) >= 16 && $newAdminPassword !== 'admin123'
+        && ($r['json']['profiles'] ?? []) === ['Administrateur', 'Gestionnaire', 'Consultation'], 'new insurer: random administrator password, three default profiles', why($r));
+    $stmt = $pdo->prepare('SELECT password_hash, role FROM users WHERE login = ? AND org_id = ?');
+    $stmt->execute([$newAdminLogin, $newOrg]);
+    $newAdmin = $stmt->fetch() ?: [];
+    ok(($newAdmin['role'] ?? '') === 'administrateur' && password_verify($newAdminPassword, (string)($newAdmin['password_hash'] ?? '')), 'stored hashed (password_verify)');
+    $stmt = $pdo->prepare('SELECT name, permissions FROM access_profiles WHERE org_id = ? ORDER BY id');
+    $stmt->execute([$newOrg]);
+    $newProfiles = array_column($stmt->fetchAll(), 'permissions', 'name');
+    ok(count($newProfiles) === 3 && in_array('acces', json_decode($newProfiles['Administrateur'] ?? '[]', true), true)
+        && !in_array('acces', json_decode($newProfiles['Gestionnaire'] ?? '[]', true), true)
+        && json_decode($newProfiles['Consultation'] ?? '[]', true) === ['dashboard', 'statistiques', 'rapports'], 'default profiles stored for the new organization');
+    $stmt = $pdo->prepare('SELECT COUNT(*) FROM access_audit WHERE org_id = ?');
+    $stmt->execute([$newOrg]);
+    ok((int)$stmt->fetchColumn() === 4, 'new insurer journaled (administrator + 3 profiles)');
+    $r = $orgAdmin->post('/api/acces/users', ['full_name' => 'Test', 'login' => $newAdminLogin, 'password' => $tempPassword, 'role' => 'gestionnaire']);
+    ok($r['status'] === 422, 'login of another organization → 422 (not a 500)', why($r));
+    $foreignProfile = (int)$pdo->query('SELECT id FROM access_profiles WHERE org_id = ' . $newOrg . ' ORDER BY id DESC LIMIT 1')->fetchColumn();
+    $r = $orgAdmin->post("/api/acces/users/$agentId", ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'role' => 'gestionnaire', 'profile_id' => $foreignProfile]);
+    ok($r['status'] === 422 && (int)($userRow($agentId)['profile_id'] ?? 0) === $subsetProfile, 'profile of another organization → 422', why($r));
+    $newOrgAdmin = staffLogin($newAdminLogin, $newAdminPassword);
+    $r = $newOrgAdmin ? $newOrgAdmin->get('/api/acces/users') : ['status' => 0];
+    ok($r['status'] === 200 && $logins($r) === [$newAdminLogin], 'the new administrator signs in and sees only his organization', why($r));
+    $newAdminId = $userId($newAdminLogin);
+    $r = $super->post('/api/switch-org', ['org_id' => $newOrg]);
+    ok($r['status'] === 200, 'super administrator switches to the new organization', why($r));
+    $r = $super->post("/api/acces/users/$newAdminId", ['full_name' => "Admin Test BO acces $stamp", 'login' => $newAdminLogin, 'role' => 'gestionnaire']);
+    ok($r['status'] === 422 && ($userRow($newAdminId)['role'] ?? '') === 'administrateur', 'the last active administrator of an organization cannot be demoted', why($r));
+    ok($super->delete("/api/acces/users/$newAdminId")['status'] === 422 && $userId($newAdminLogin) === $newAdminId, '… nor deleted');
+    $super->post('/api/switch-org', ['org_id' => 0]);
+
+    // Session refresh: role, profile and deactivation take effect at the next request
+    $r = $orgAdmin->post("/api/acces/users/$noPermId", ['full_name' => "Test back-office bo.noperm.$stamp", 'login' => "bo.noperm.$stamp", 'role' => 'administrateur']);
+    ok($r['status'] === 200 && $noPerm->get('/api/acces/users')['status'] === 200, 'promotion to administrateur applies to the open session', why($r));
+    $r = $orgAdmin->post("/api/acces/users/$noPermId", ['full_name' => "Test back-office bo.noperm.$stamp", 'login' => "bo.noperm.$stamp", 'role' => 'gestionnaire']);
+    ok($r['status'] === 200 && $noPerm->get('/api/acces/users')['status'] === 403, 'demotion applies to the open session', why($r));
+    $r = $orgAdmin->post("/api/acces/users/$managerId", ['full_name' => "Test back-office bo.manager.$stamp", 'login' => "bo.manager.$stamp", 'role' => 'gestionnaire', 'profile_id' => $subsetProfile]);
+    ok($r['status'] === 200 && $manager->get('/api/acces/users')['status'] === 403, 'profile change applies to the open session (Gestion des accès withdrawn)', why($r));
+    $agent = staffLogin("bo.agent.$stamp", $tempPassword);
+    ok($agent !== null && $agent->get('/api/adherents')['status'] === 200, 'the new gestionnaire signs in');
+    $r = $orgAdmin->post("/api/acces/users/$agentId", ['full_name' => 'Test agent', 'login' => "bo.agent.$stamp", 'role' => 'gestionnaire', 'profile_id' => $subsetProfile,
+        'is_active' => 0, 'password' => 'nouveau-mot-de-passe-1']);
+    ok($r['status'] === 200 && $agent && $agent->get('/api/adherents')['status'] === 401, 'deactivated account: its open session → 401', why($r));
+    $r = $agent ? $agent->page('/') : ['status' => 0, 'headers' => []];
+    ok($r['status'] === 302 && ($r['headers']['location'] ?? '') === '/login', 'deactivated account: pages → /login');
+    ok(staffLogin("bo.agent.$stamp", 'nouveau-mot-de-passe-1') === null, 'deactivated account cannot sign in');
+
+    // Permission keys: whitelist, legacy spellings (in code and as the idempotent upgrade step)
+    $r = $orgAdmin->post('/api/acces/profiles', ['name' => "Test souscriptions keys $stamp", 'description' => 'Profil temporaire (test back-office)',
+        'permissions' => ['dashboard', 'assureurs', 'n-importe-quoi', 'factures-entreprises', 'dashboard']]);
+    $keysProfile = (int)($r['json']['id'] ?? 0);
+    if ($keysProfile) $created['profiles'][] = $keysProfile;
+    $stored = json_decode((string)$pdo->query("SELECT permissions FROM access_profiles WHERE id = $keysProfile")->fetchColumn(), true);
+    ok($r['status'] === 200 && $stored === ['dashboard', 'factures-ent'], 'profile keys: unknown and super-admin-only keys dropped, legacy key mapped, no duplicate', why($r));
+    $legacyProfile = $testProfile("legacy $stamp", ['dashboard', 'factures-prestataires']);
+    $newUser("bo.legacy.$stamp", 'gestionnaire', $legacyProfile);
+    $legacy = staffLogin("bo.legacy.$stamp", $tempPassword);
+    ok($legacy !== null && str_contains($legacy->page('/')['body'], 'href="/factures-prestataires"'), 'legacy key "factures-prestataires" grants the invoice menu (userPermissions alias)');
+    require_once $site . '/src/core/PlatformSchema.php';
+    $fixes = PlatformSchema::dataFixes($pdo);
+    $stored = json_decode((string)$pdo->query("SELECT permissions FROM access_profiles WHERE id = $legacyProfile")->fetchColumn(), true);
+    ok(in_array("access_profiles#$legacyProfile permissions", $fixes, true) && $stored === ['dashboard', 'factures-prest'], 'PlatformSchema::dataFixes rewrites the legacy key');
+    ok(!in_array("access_profiles#$legacyProfile permissions", PlatformSchema::dataFixes($pdo), true), 'dataFixes is idempotent');
+
+    // An account named in the history (here: an annual adjustment it recorded) is deactivated, not deleted
+    $newUser("bo.history.$stamp", 'gestionnaire', null);
+    $historyId = $userId("bo.history.$stamp");
+    $pdo->prepare("INSERT INTO sub_adjustments (org_id, period_start, period_end, decision, note, created_by) VALUES (?, '2001-01-01', '2001-12-31', 'maintien', ?, ?)")
+        ->execute([$orgId, "Test back-office acces $stamp", $historyId]);
+    $created['adjustments'][] = (int)$pdo->lastInsertId();
+    $r = $orgAdmin->delete("/api/acces/users/$historyId");
+    ok($r['status'] === 200 && !empty($r['json']['deactivated']) && $userId("bo.history.$stamp") === $historyId && (int)($userRow($historyId)['is_active'] ?? 1) === 0,
+        'account named in the history: deactivated instead of deleted', why($r));
+    // Delete, then the journal
+    $r = $orgAdmin->delete("/api/acces/users/$agentId");
+    ok($r['status'] === 200 && empty($r['json']['deactivated']) && !$userId("bo.agent.$stamp"), 'delete an account without history', why($r));
+    $r = $orgAdmin->get('/api/acces/journal');
+    $journal = $r['json']['data'] ?? [];
+    $mine = array_values(array_filter($journal, fn($j) => $j['target_type'] === 'user' && (int)$j['target_id'] === $agentId));
+    $actions = array_column(array_reverse($mine), 'action');
+    ok($r['status'] === 200 && count($journal) <= 200 && $actions === ['create', 'deactivate', 'delete'], 'journal: create, deactivate, delete of the account', implode(',', $actions));
+    $deactivation = array_values(array_filter($mine, fn($j) => $j['action'] === 'deactivate'))[0] ?? [];
+    ok(($deactivation['fields']['password'] ?? null) === ['changed' => true] && ($deactivation['fields']['is_active']['to'] ?? null) === 0
+        && str_contains($deactivation['actor'] ?? '', "bo.orgadmin.$stamp"), 'journal: changed fields and author (password only as "changed")');
+    $managerChange = array_values(array_filter($journal, fn($j) => $j['target_type'] === 'user' && (int)$j['target_id'] === $managerId))[0] ?? [];
+    ok(isset($managerChange['fields']['profile']['from'], $managerChange['fields']['profile']['to']), 'journal: profile change of a user');
+    $profileEntry = array_values(array_filter($journal, fn($j) => $j['target_type'] === 'profile' && (int)$j['target_id'] === $subsetProfile))[0] ?? [];
+    ok(($profileEntry['action'] ?? '') === 'create' && ($profileEntry['fields']['permissions']['added'] ?? null) === ['dashboard', 'adherents'], 'journal: profile creation with its modules');
+    ok(!preg_match('/\$2[aby]\$|\$argon2/', $r['body']) && !str_contains($r['body'], $tempPassword) && !str_contains($r['body'], 'nouveau-mot-de-passe-1'),
+        'journal never holds a password or a hash');
+    ok(!array_filter($journal, fn($j) => str_contains($j['target'], $newAdminLogin)), 'journal limited to the organization');
+    $r = $manager->get('/api/acces/journal');
+    ok($r['status'] === 403, 'journal needs "acces"', why($r));
 
     step('Applicants (fictional, mobile API)');
     $products = http('GET', '/api/mobile/v1/products')['json'] ?? [];
@@ -905,6 +1166,9 @@ try {
             $pdo->prepare('UPDATE mobile_policies SET snapshot = ? WHERE id = ?')->execute([$originalSnapshotA, $policyA]);
         }
     }
+
+    step('Invoices: status ↔ paid amount, payment date, statements, provider endpoint (fictional providers, companies, amounts)');
+    invoiceStep($pdo, $admin, $orgId, $stamp, $env, $repo, $port, $scratch);
 
     step('Two staff sessions at the same moment');
     [$one, $two] = postTogether([[$admin, "/api/souscriptions/$appC/approve", ['decision' => []]], [$underwriter, "/api/souscriptions/$appC/approve", ['decision' => []]]]);
@@ -1293,7 +1557,7 @@ try {
 
     step('Pages render');
     foreach (['/souscriptions' => 'subscriptionsQueue', "/souscriptions/$appA" => 'subscriptionDetail', '/baremes-cotation' => 'baremesCotationPage',
-                 '/ajustement-annuel' => 'adjustmentPage', '/applications-mobiles' => 'href="/souscriptions"', '/gestion-acces' => "key: 'souscriptions'"] as $page => $marker) {
+                 '/ajustement-annuel' => 'adjustmentPage', '/applications-mobiles' => 'href="/souscriptions"', '/gestion-acces' => '"key":"souscriptions"'] as $page => $marker) {
         $r = $admin->page($page);
         ok($r['status'] === 200 && str_contains($r['body'], $marker) && !preg_match('/(Warning|Notice|Deprecated|Fatal error|Parse error)\b.*?\bon line\b/', $r['body']), "page $page");
     }
@@ -1334,10 +1598,35 @@ try {
     ok($r['status'] === 201 && $sampleId > 0 && count($r['json']['warnings'] ?? []) > 0, 'save as a new version (validation remarks returned)', why($r));
     $r = $admin->get('/api/baremes-cotation/matrix');
     ok(($r['json']['data']['active']['id'] ?? 0) === $sampleId && $r['json']['data']['active']['version'] === "BO-TEST-$stamp", 'new version active');
-    $r = $admin->get("/api/baremes-cotation/matrix/export?id=$sampleId");
+    $r = $admin->get("/api/baremes-cotation/matrix/export?format=json&id=$sampleId");
     $exported = json_decode($r['body'], true);
     ok($r['status'] === 200 && str_starts_with($r['headers']['content-disposition'] ?? '', 'attachment') && ($exported['items'] ?? null) == $sample['items']
-        && ($exported['families'] ?? null) == $sample['families'], 'export JSON (same content)');
+        && ($exported['families'] ?? null) == $sample['families'], 'export JSON (format=json, same content)');
+    // Excel / CSV (the default format is xlsx): the file read back gives the same families and items.
+    require_once "$site/src/core/Spreadsheet.php";
+    $sheetFiles = [];
+    foreach (['xlsx' => 'export', 'csv' => 'export?format=csv'] as $format => $query) {
+        $r = $admin->get("/api/baremes-cotation/matrix/$query" . (str_contains($query, '?') ? '&' : '?') . "id=$sampleId");
+        $type = $r['headers']['content-type'] ?? '';
+        $sheetFiles[$format] = "$scratch/matrice-export.$format";
+        file_put_contents($sheetFiles[$format], $r['body']);
+        $sheet = ['data' => [], 'errors' => ['unreadable']];
+        try {
+            $sheet = SubscriptionMatrix::fromSheetRows(Spreadsheet::read($sheetFiles[$format]));
+        } catch (InvalidArgumentException $e) {
+            $sheet['errors'] = [$e->getMessage()];
+        }
+        ok($r['status'] === 200 && str_starts_with($type, $format === 'xlsx' ? Spreadsheet::XLSX_MIME : 'text/csv')
+            && str_contains($r['headers']['content-disposition'] ?? '', "attachment; filename=\"matrice-BO-TEST-$stamp.$format\"")
+            && ($r['headers']['cache-control'] ?? '') === 'private, no-store' && ($r['headers']['x-content-type-options'] ?? '') === 'nosniff'
+            && str_starts_with($r['body'], $format === 'xlsx' ? "PK\x03\x04" : "\xEF\xBB\xBF"), "export $format (type, file name, no-store)", why($r));
+        ok(!$sheet['errors'] && ($sheet['data']['items'] ?? null) == $sample['items'] && ($sheet['data']['families'] ?? null) == $sample['families']
+            && ($sheet['data']['version'] ?? null) === "BO-TEST-$stamp", "export $format read back: same families and items", count($sheet['errors']) . ' error(s)');
+    }
+    $r = $admin->get("/api/baremes-cotation/matrix/export?format=pdf&id=$sampleId");
+    ok($r['status'] === 422, 'export: unknown format → 422', why($r));
+    $r = $admin->get('/api/baremes-cotation/matrix/export?format=xlsx&id=999999999');
+    ok($r['status'] === 404, 'export: unknown version → 404', why($r));
     $r = $admin->post('/api/baremes-cotation/matrix', ['data' => ['families' => ['coeur' => 'Cœur'], 'items' => ['x' => ['family' => 'inconnue']]]]);
     ok($r['status'] === 422, 'invalid matrix → 422');
     $file = "$scratch/sample-matrix.json";
@@ -1351,6 +1640,39 @@ try {
     file_put_contents($file, '{not json');
     $r = $admin->upload('/api/baremes-cotation/matrix/import', ['file' => new CURLFile($file, 'application/json', 'casse.json')]);
     ok($r['status'] === 422, 'invalid JSON file → 422');
+    // Re-import of the exported Excel and CSV files (the CSV under another version name): new active versions with the
+    // same families and items.
+    $previousId = $importId;
+    foreach (['xlsx' => Spreadsheet::XLSX_MIME, 'csv' => 'text/csv'] as $format => $mime) {
+        $version = $format === 'csv' ? "BO-TEST-CSV-$stamp" : "BO-TEST-$stamp";
+        if ($format === 'csv') file_put_contents($sheetFiles['csv'], str_replace(";BO-TEST-$stamp\r\n", ";$version\r\n", (string)file_get_contents($sheetFiles['csv'])));
+        $r = $admin->upload('/api/baremes-cotation/matrix/import', ['file' => new CURLFile($sheetFiles[$format], $mime, "matrice-modifiee.$format")]);
+        $newId = (int)($r['json']['id'] ?? 0);
+        if ($newId) $created['matrix'][] = $newId;
+        $active = $service->matrix()->active();
+        ok($r['status'] === 201 && $newId > $previousId && ($active['id'] ?? 0) === $newId && ($active['version'] ?? '') === $version
+            && str_contains((string)$active['source'], "matrice-modifiee.$format") && ($active['data']['items'] ?? null) == $sample['items']
+            && ($active['data']['families'] ?? null) == $sample['families'], "import the exported $format file: new active version, same content", why($r));
+        $previousId = max($previousId, $newId);
+    }
+    // A file with an invalid value: refused with the line and the item, never the value; nothing saved.
+    // tabac row: Identifiant;Affection;Groupe;Règle;Famille;Niv. 3;Niv. 2 possible… → the "Niv. 2 possible" cell gets a made-up word.
+    $bad = (string)preg_replace('/^(tabac;(?:[^;]*;){5})Non;/m', '${1}peut-etre-xyz;', (string)file_get_contents($sheetFiles['csv']));
+    file_put_contents("$scratch/matrice-erreur.csv", $bad);
+    $r = $admin->upload('/api/baremes-cotation/matrix/import', ['file' => new CURLFile("$scratch/matrice-erreur.csv", 'text/csv', 'matrice-erreur.csv')]);
+    if (!empty($r['json']['id'])) $created['matrix'][] = (int)$r['json']['id'];
+    $error = (string)($r['json']['error'] ?? '');
+    ok($r['status'] === 422 && preg_match('/Ligne \d+ \(tabac\) : « Niv\. 2 possible » doit valoir Oui ou Non/u', $error) === 1 && !str_contains($error, 'peut-etre-xyz')
+        && ($service->matrix()->active()['id'] ?? 0) === $previousId, 'invalid Excel/CSV value → 422 with line and item, value not echoed, nothing saved', why($r));
+    file_put_contents("$scratch/ancien.xls", "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" . str_repeat("\0", 1024));
+    $r = $admin->upload('/api/baremes-cotation/matrix/import', ['file' => new CURLFile("$scratch/ancien.xls", 'application/vnd.ms-excel', 'ancien.xls')]);
+    if (!empty($r['json']['id'])) $created['matrix'][] = (int)$r['json']['id'];
+    ok($r['status'] === 422 && str_contains((string)($r['json']['error'] ?? ''), '.xlsx'), 'old .xls refused (save as .xlsx or CSV)', why($r));
+    $r = $admin->upload('/api/baremes-cotation/matrix/import', []);
+    ok($r['status'] === 422 && ($r['json']['error'] ?? '') === 'Fichier Excel (.xlsx) ou CSV requis.', 'import without a file → 422', why($r));
+    $r = $admin->page('/baremes-cotation');
+    ok(str_contains($r['body'], 'Importer un fichier Excel/CSV') && str_contains($r['body'], 'export?format=csv') && str_contains($r['body'], 'T&eacute;l&eacute;charger le mod&egrave;le')
+        && !str_contains($r['body'], 'Importer un fichier JSON'), 'barèmes page: Excel/CSV import, Excel and CSV export, template link');
     $r = $admin->post("/api/baremes-cotation/matrix/$sampleId/activate");
     ok($r['status'] === 200 && ($service->matrix()->active()['id'] ?? 0) === $sampleId, 're-activate an older version');
     if ($restore['matrixActive']) {
@@ -1366,10 +1688,7 @@ try {
     $failures[] = 'aborted: ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine();
     echo "  ABORT " . $e->getMessage() . "\n";
 } finally {
-    if (is_resource($server)) {
-        proc_terminate($server);
-        proc_close($server);
-    }
+    stopServer($server);
     if (!$keep) {
         step('Cleanup (data created by this test)');
         try {
@@ -1439,6 +1758,25 @@ function cleanup(PDO $pdo, string $site, int $orgId, array $created, array $rest
         $pdo->prepare("DELETE FROM adherent_contacts WHERE adherent_id IN ($in)")->execute($ids);
         $pdo->prepare("DELETE FROM adherents WHERE id IN ($in)")->execute($ids);
     }
+    // Gestion des accès: journal entries about (or by) the test accounts and profiles, temporary insurers of the access tests.
+    try {
+        foreach (['user' => 'users', 'profile' => 'profiles'] as $type => $key) {
+            $list = array_values(array_unique(array_map('intval', $created[$key])));
+            if (!$list) continue;
+            $in = implode(',', array_fill(0, count($list), '?'));
+            $pdo->prepare("DELETE FROM access_audit WHERE target_type = ? AND target_id IN ($in)")->execute([$type, ...$list]);
+            if ($type === 'user') $pdo->prepare("DELETE FROM access_audit WHERE actor_user_id IN ($in)")->execute($list);
+        }
+        foreach (array_unique(array_map('intval', $created['accessOrgs'] ?? [])) as $tempOrg) {
+            $stmt = $pdo->prepare("SELECT 1 FROM organizations WHERE id = ? AND slug LIKE 'test-bo-acces-%'");
+            $stmt->execute([$tempOrg]);
+            if ($tempOrg <= 0 || $tempOrg === $orgId || !$stmt->fetchColumn()) continue;
+            foreach (['access_audit', 'users', 'access_profiles'] as $table) $pdo->prepare("DELETE FROM $table WHERE org_id = ?")->execute([$tempOrg]);
+            $pdo->prepare('DELETE FROM organizations WHERE id = ?')->execute([$tempOrg]);
+        }
+    } catch (PDOException $e) {
+        echo '  access cleanup: ' . $e->getMessage() . "\n";
+    }
     foreach (['sub_adjustments' => 'adjustments', 'sub_matrix' => 'matrix', 'users' => 'users', 'access_profiles' => 'profiles'] as $table => $key) {
         $list = array_values(array_unique(array_map('intval', $created[$key])));
         if (!$list) continue;
@@ -1475,6 +1813,349 @@ function cleanup(PDO $pdo, string $site, int $orgId, array $created, array $rest
     foreach (array_unique($files) as $file) {
         if (is_file($file)) @unlink($file);
     }
+}
+
+// ── Invoices: status ↔ paid amount, payment date, statements, provider endpoint ──
+
+/**
+ * Figures of each page of a printed statement (entities decoded): covered total ("Part prise en charge"), paid
+ * ("Montant déjà réglé"), net (NET À PAYER), prestation count (footer), detail rows, period, "Réglée le" date and the
+ * label of the first signature block. Missing values are false.
+ */
+function statementPages(string $html): array
+{
+    $text = html_entity_decode($html, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $chunks = explode('<div class="page">', $text);
+    array_shift($chunks);
+    $pages = [];
+    foreach ($chunks as $chunk) {
+        $amount = fn(string $label) => preg_match('/' . $label . '[^<]*:<\/td>\s*<td class="amount">([^<]*)FCFA/u', $chunk, $m)
+            ? (int)preg_replace('/\D/', '', $m[1]) : false;
+        $pages[] = [
+            'covered'   => $amount('Part prise en charge'),
+            'paid'      => $amount('Montant déjà réglé'),
+            'net'       => $amount('NET À PAYER'),
+            'count'     => preg_match('/(\d+) prestation\(s\)/u', $chunk, $m) ? (int)$m[1] : false,
+            'rows'      => preg_match_all('/<tr>\s*<td>\d{2}\/\d{2}\/\d{4}<\/td>/u', $chunk),
+            'period'    => preg_match('/Période: ([\d\/]+|—) - ([\d\/]+|—)/u', $chunk, $m) ? [$m[1], $m[2]] : false,
+            'settled'   => preg_match('/Réglée le (\d{2}\/\d{2}\/\d{4})/u', $chunk, $m) ? $m[1] : null,
+            'signature' => preg_match('/Signature & cachet ([^:<]+):<\/div>/u', $chunk, $m) ? $m[1] : false,
+        ];
+    }
+    return $pages;
+}
+
+/** First page of a statement response (all values false when the page is missing). */
+function statementPage(array $response): array
+{
+    return statementPages($response['body'])[0]
+        ?? array_fill_keys(['covered', 'paid', 'net', 'count', 'rows', 'period', 'settled', 'signature'], false);
+}
+
+/**
+ * Invoices (Daouda, 2026-11-16): "Payée" ↔ paid amount and payment date on provider and company invoices, the printed
+ * statements (paid amount, NET À PAYER, company and period of a portal invoice, "Réglée le", signature term('payeur')
+ * on both brands), the reimbursement report, and the provider endpoint GET /api/tiers-payant/factures (scoping).
+ * Fictional companies, members, providers and amounts; everything is removed at the end (invoiceCleanup()).
+ */
+function invoiceStep(PDO $pdo, Staff $admin, int $orgId, string $stamp, array $env, string $repo, int $port, string $scratch): void
+{
+    $fx = ['prestataires' => [], 'entreprises' => [], 'adherents' => [], 'users' => []];
+    $assurPlus = null;
+    try {
+        $brands = require "$repo/legacy/ikarange/config/brands.php";
+        [$payeurIk, $payeurAp] = [$brands['ikarange']['terms']['payeur'] ?? null, $brands['assurplus']['terms']['payeur'] ?? null];
+        ok($payeurIk === 'IPM' && $payeurAp === 'Compagnie', 'term payeur: "IPM" on I\'KARANGE, "Compagnie" on Assur Plus');
+
+        // The rules themselves (src/core/Invoices.php), without the server: [total, paid, statut, date kept] → [paid, statut, date]
+        require_once "$repo/legacy/ikarange/src/core/Invoices.php";
+        $t = '2026-03-31';
+        $wrong = [];
+        foreach ([[[50000, 0, 'payee', null], [50000, 'payee', $t]], [[50000, 50000, 'validee', null], [50000, 'payee', $t]],
+                     [[50000, 70000, 'en_attente', null], [50000, 'payee', $t]], [[50000, 20000, 'en_attente', '2026-01-01'], [20000, 'partiel', null]],
+                     [[50000, 20000, 'validee', null], [20000, 'partiel', null]], [[50000, 0, 'partiel', null], [0, 'partiel', null]],
+                     [[50000, 0, 'validee', null], [0, 'validee', null]], [[50000, 50000, 'payee', '2026-01-15'], [50000, 'payee', '2026-01-15']],
+                     [[50000, -5, 'en_attente', null], [0, 'en_attente', null]], [[0, 0, 'payee', null], [0, 'payee', $t]]] as [$in, $expected]) {
+            if (Invoices::normalisePayment($in[0], $in[1], $in[2], $in[3], $t) !== $expected) $wrong[] = json_encode($in);
+        }
+        ok(!$wrong, 'Invoices::normalisePayment: "Payée" ↔ paid amount, "Partiel", payment date kept / set / cleared', implode(' ', $wrong));
+        $legacy = ['statut' => 'payee', 'montant_total' => '12345', 'montant_paye' => '0'];
+        $partial = ['statut' => 'partiel', 'montant_total' => '100', 'montant_paye' => '30'];
+        ok(Invoices::effectivePaid($legacy) === 12345 && Invoices::remaining($legacy) === 0 && Invoices::effectivePaid($partial) === 30 && Invoices::remaining($partial) === 70,
+            'Invoices::effectivePaid / remaining: "Payée" stored with 0 counts as fully paid');
+        ok(Invoices::statementPeriod(['date_facture' => '2026-05-31']) === ['2026-02-28', '2026-05-31']
+            && Invoices::statementPeriod(['periode_debut' => '2026-01-01', 'date_facture' => '2026-02-10']) === ['2026-01-01', '2026-02-10']
+            && Invoices::statementPeriod(['observations' => 'période du 2026-01-01 au 2026-01-31']) === ['2026-01-01', '2026-01-31'],
+            'Invoices::statementPeriod: period columns, then the observations, then 3 months before the invoice date (month ends kept)');
+        $threw = 0;
+        foreach ([['montant_total' => 100, 'montant_paye' => 101], ['montant_total' => 'abc'], ['montant_total' => 10, 'statut' => 'x'],
+                     ['montant_total' => 10, 'statut' => 'payee', 'date_paiement' => '2026-04-01'], ['montant_total' => 10, 'date_echeance' => '31/12/2026']] as $in) {
+            try { Invoices::paymentFields($in, [], $t); } catch (InvalidArgumentException) { $threw++; }
+        }
+        ok($threw === 5, 'Invoices::paymentFields refuses an amount above the total, a non-number, an unknown status, a future payment date, a non-ISO date');
+
+        $today = date('Y-m-d');
+        $day = fn(int $offset): string => date('Y-m-d', strtotime(sprintf('%s %+d days', $today, $offset)));
+        $dmy = fn(string $ymd): string => date('d/m/Y', strtotime($ymd));
+        $insert = function (string $sql, array $params) use ($pdo): int {
+            $pdo->prepare($sql)->execute($params);
+            return (int)$pdo->lastInsertId();
+        };
+        $password = bin2hex(random_bytes(12));
+        foreach (['1', '2'] as $n) {
+            $fx['entreprises'][$n] = $insert('INSERT INTO entreprises (org_id, raison_sociale) VALUES (?, ?)', [$orgId, "Test BO factures $n $stamp (fictif)"]);
+            $fx['adherents'][$n] = $insert('INSERT INTO adherents (org_id, entreprise_id, nom, prenom, matricule) VALUES (?, ?, ?, ?, ?)',
+                [$orgId, $fx['entreprises'][$n], 'TESTFACTURE', "Membre$n", "BO-FACT-$n-$stamp"]);
+        }
+        foreach (['a', 'b'] as $n) {
+            $fx['prestataires'][$n] = $insert("INSERT INTO prestataires (org_id, nom, type, statut) VALUES (?, ?, 'clinique', 'agree')",
+                [$orgId, 'Test BO prestataire ' . strtoupper($n) . " $stamp (fictif)"]);
+            $fx['users'][$n] = $insert('INSERT INTO utilisateurs_prestataires (org_id, prestataire_id, login, password_hash, nom_complet, is_active) VALUES (?, ?, ?, ?, ?, 1)',
+                [$orgId, $fx['prestataires'][$n], "bo.presta.$n.$stamp", password_hash($password, PASSWORD_DEFAULT), 'Test BO ' . strtoupper($n) . ' (fictif)']);
+        }
+        [$pa, $pb, $e1, $e2, $m1, $m2] = [$fx['prestataires']['a'], $fx['prestataires']['b'], $fx['entreprises']['1'], $fx['entreprises']['2'],
+            $fx['adherents']['1'], $fx['adherents']['2']];
+        // Prises en charge of provider A (made-up amounts, test markers): company 1 inside / before the period of the
+        // portal invoice, company 2 inside it, and an approved one far back for the generation.
+        foreach ([[1, $m1, 30000, 'facturee', -30], [2, $m1, 20000, 'facturee', -20], [3, $m1, 5000, 'facturee', -60],
+                     [4, $m2, 7000, 'facturee', -25], [5, $m2, 4000, 'approuvee', -95]] as [$n, $member, $amount, $statut, $offset]) {
+            insertPec($pdo, $orgId, $member, $pa, "PEC-BO-TEST-F$n-$stamp", $amount, $statut, $day($offset));
+        }
+        [$d1, $d2] = [$day(-40), $day(-10)];
+        $marker = "Note interne BO-TEST $stamp";
+        $invoice = function (array $cols) use ($pdo, $orgId, $today): int {
+            $cols += ['org_id' => $orgId, 'montant_paye' => 0, 'statut' => 'en_attente', 'date_facture' => $today];
+            $pdo->prepare('INSERT INTO factures_prestataires (' . implode(', ', array_keys($cols)) . ') VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')')
+                ->execute(array_values($cols));
+            return (int)$pdo->lastInsertId();
+        };
+        // F1 as the portal submits it (one company, a period), F3 saved "Payée" with paid 0 before the fix (the reported
+        // production case), F4 of provider B.
+        $f1 = $invoice(['numero' => "FACT-BOT1-$stamp", 'prestataire_id' => $pa, 'entreprise_id' => $e1, 'montant_total' => 50000,
+            'periode_debut' => $d1, 'periode_fin' => $d2, 'observations' => $marker]);
+        $f3 = $invoice(['numero' => "FPRS-BOT3-$stamp", 'prestataire_id' => $pa, 'montant_total' => 12345, 'statut' => 'payee', 'observations' => $marker]);
+        $f4 = $invoice(['numero' => "FACT-BOT4-$stamp", 'prestataire_id' => $pb, 'entreprise_id' => $e2, 'montant_total' => 7000,
+            'periode_debut' => $d1, 'periode_fin' => $d2, 'observations' => $marker]);
+        $docId = $insert('INSERT INTO facture_prestataire_documents (facture_id, nom_fichier, chemin, taille, type_mime) VALUES (?, ?, ?, 10, ?)',
+            [$f1, 'justificatif-test.pdf', "factures-prestataires/bo-test-$stamp-absent.pdf", 'application/pdf']);
+        ok($f1 && $f3 && $f4 && $docId, 'fictional companies, members, providers (with portal accounts), prises en charge and invoices');
+
+        $stored = function (string $table, int $id) use ($pdo): array {
+            $stmt = $pdo->prepare("SELECT montant_paye, statut, date_paiement FROM $table WHERE id = ?");
+            $stmt->execute([$id]);
+            $row = $stmt->fetch();
+            return $row ? [(int)$row['montant_paye'], $row['statut'], $row['date_paiement']] : [];
+        };
+        $fp = fn(int $id) => $stored('factures_prestataires', $id);
+        $fe = fn(int $id) => $stored('factures_entreprises', $id);
+        // The body the back-office modal sends for F1.
+        $modal = fn(array $changes) => $changes + ['prestataire_id' => $pa, 'montant_total' => 50000, 'montant_paye' => 0, 'date_facture' => $today,
+            'date_echeance' => '', 'statut' => 'en_attente', 'date_paiement' => '', 'observations' => $marker];
+
+        // Provider invoices: status ↔ paid amount ↔ payment date
+        $r = $admin->post('/api/factures-prestataires', ['prestataire_id' => $pa, 'montant_total' => 40000, 'montant_paye' => 0, 'date_facture' => $today,
+            'date_echeance' => '', 'statut' => 'payee', 'date_paiement' => '', 'observations' => $marker]);
+        $f2 = (int)($r['json']['id'] ?? 0);
+        ok($r['status'] === 201 && $f2 > 0 && ($r['json']['statut'] ?? '') === 'payee' && ($r['json']['montant_paye'] ?? null) === 40000
+            && ($r['json']['date_paiement'] ?? null) === $today && $fp($f2) === [40000, 'payee', $today], 'new provider invoice "Payée" with paid 0 → paid = total, payment date today', why($r));
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'payee']));
+        ok($r['status'] === 200 && $fp($f1) === [50000, 'payee', $today], 'reported case: status set to "Payée", paid left at 0 → paid = total, payment date today', why($r));
+        $pg = statementPage($admin->page("/api/factures-prestataires/$f1/etat"));
+        ok($pg['count'] === 2 && $pg['rows'] === 2 && $pg['covered'] === 50000 && $pg['period'] === [$dmy($d1), $dmy($d2)],
+            'statement of a portal invoice: its company and period only (not the other company, not before the period)', json_encode($pg));
+        ok($pg['paid'] === 50000 && $pg['net'] === 0 && $pg['settled'] === $dmy($today), 'statement of the paid invoice: "Montant déjà réglé" = total, NET À PAYER 0, "Réglée le" today', json_encode($pg));
+        ok($pg['signature'] === $payeurIk, 'statement signature "Signature & cachet IPM" on I\'KARANGE (term payeur)', json_encode($pg['signature']));
+
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'validee', 'montant_paye' => 20000]));
+        ok($r['status'] === 200 && ($r['json']['statut'] ?? '') === 'partiel' && $fp($f1) === [20000, 'partiel', null],
+            'partial amount with "Validée" → "Partiel", payment date cleared (no longer paid)', why($r));
+        $pg = statementPage($admin->page("/api/factures-prestataires/$f1/etat"));
+        ok($pg['paid'] === 20000 && $pg['net'] === 30000 && $pg['settled'] === null, 'statement of the partly paid invoice: NET À PAYER = covered total − paid, no payment date', json_encode($pg));
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'partiel', 'montant_paye' => 50000]));
+        ok($r['status'] === 200 && $fp($f1) === [50000, 'payee', $today], 'paid amount = total → "Payée", payment date today', why($r));
+        $paidOn = $day(-3);
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'payee', 'montant_paye' => 50000, 'date_paiement' => $paidOn]));
+        ok($r['status'] === 200 && $fp($f1) === [50000, 'payee', $paidOn], 'payment date entered by staff stored', why($r));
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'payee', 'montant_paye' => 50000, 'observations' => "$marker (modifiée)"]));
+        ok($r['status'] === 200 && $fp($f1) === [50000, 'payee', $paidOn], 'a later edit of the paid invoice keeps its payment date', why($r));
+        foreach (['paid above the total' => ['montant_paye' => 60000, 'statut' => 'partiel'], 'unknown status' => ['statut' => 'remboursee'],
+                     'payment date in the future' => ['statut' => 'payee', 'montant_paye' => 50000, 'date_paiement' => $day(5)],
+                     'negative total' => ['montant_total' => -5], 'impossible invoice date' => ['date_facture' => '2026-02-30']] as $label => $changes) {
+            $r = $admin->post("/api/factures-prestataires/$f1", $modal($changes));
+            ok($r['status'] === 422 && $fp($f1) === [50000, 'payee', $paidOn], "$label → 422, invoice unchanged", why($r));
+        }
+        $r = $admin->post("/api/factures-prestataires/$f1", $modal(['statut' => 'payee', 'montant_paye' => 50000, 'prestataire_id' => 999999999]));
+        $owner = (int)$pdo->query('SELECT prestataire_id FROM factures_prestataires WHERE id = ' . $f1)->fetchColumn();
+        ok($r['status'] === 404 && $owner === $pa, 'moving the invoice to a provider outside the organization → 404, unchanged', why($r));
+
+        // Rows saved "Payée" with paid 0 before the fix: read as fully paid everywhere, without a data fix
+        $r = $admin->get('/api/factures-prestataires?search=' . rawurlencode("FPRS-BOT3-$stamp"));
+        $row = $r['json']['data'][0] ?? [];
+        ok($r['status'] === 200 && (int)($row['montant_paye_effectif'] ?? -1) === 12345 && (int)($row['reste_a_payer'] ?? -1) === 0 && (int)($row['montant_paye'] ?? -1) === 0,
+            'list: a "Payée" invoice stored with paid 0 shows paid = total and nothing left (stored amount untouched)', why($r));
+        $pg = statementPage($admin->page("/api/factures-prestataires/$f3/etat"));
+        ok($pg['paid'] === 12345 && $pg['net'] === 0 && $pg['settled'] === null, 'its statement: "Montant déjà réglé" = total, NET À PAYER 0, no invented payment date', json_encode($pg));
+        $r = $admin->get('/api/rapports/remboursements?prestataire_id=' . $pa);
+        $report = array_column($r['json']['data'] ?? [], null, 'numero');
+        ok($r['status'] === 200 && (int)($report["FPRS-BOT3-$stamp"]['montant_paye'] ?? -1) === 12345 && (int)($report["FPRS-BOT3-$stamp"]['reste_a_payer'] ?? -1) === 0,
+            'reimbursement report: same paid amount and balance', why($r));
+        $r = $admin->post("/api/factures-prestataires/$f3", ['observations' => "$marker (modifiée)"]);
+        ok($r['status'] === 200 && $fp($f3) === [12345, 'payee', null], 'editing it stores paid = total; the payment date stays unknown', why($r));
+        $pages = statementPages($admin->page("/api/factures-prestataires/etat-global?ids=$f1,$f3")['body']);
+        ok(count($pages) === 2 && !array_filter($pages, fn($p) => $p['net'] !== 0 || $p['signature'] !== $payeurIk),
+            'global statement: both pages paid (NET À PAYER 0), signature term payeur', json_encode($pages));
+
+        // Generation: the period goes into the invoice columns, the statement lists that period
+        $r = $admin->post('/api/factures-prestataires/generate', ['date_debut' => $day(-10), 'date_fin' => $day(-100), 'prestataire_id' => $pa]);
+        ok($r['status'] === 422, 'generation with the start after the end → 422', why($r));
+        $r = $admin->post('/api/factures-prestataires/generate', ['date_debut' => $day(-100), 'date_fin' => $day(-90), 'prestataire_id' => $pa]);
+        $stmt = $pdo->prepare("SELECT id, periode_debut, periode_fin, montant_total FROM factures_prestataires WHERE prestataire_id = ? AND numero LIKE 'FPRS-%' AND periode_debut IS NOT NULL");
+        $stmt->execute([$pa]);
+        $generated = $stmt->fetchAll();
+        $g = (int)($generated[0]['id'] ?? 0);
+        ok($r['status'] === 200 && ($r['json']['count'] ?? 0) === 1 && count($generated) === 1 && $generated[0]['periode_debut'] === $day(-100)
+            && $generated[0]['periode_fin'] === $day(-90) && (int)$generated[0]['montant_total'] === 4000, 'generation for one provider: period stored in the invoice columns', why($r));
+        $pg = statementPage($admin->page("/api/factures-prestataires/$g/etat"));
+        ok($pg['count'] === 1 && $pg['covered'] === 4000 && $pg['net'] === 4000, 'statement of the generated invoice: the prises en charge of its period', json_encode($pg));
+
+        // Company invoices: same rules
+        $obs = "Facture auto-générée pour la période du $d1 au $d2 (test BO, fictif)";
+        $companyBody = fn(array $changes) => $changes + ['entreprise_id' => $e1, 'montant_total' => 50000, 'montant_paye' => 0, 'date_facture' => $today,
+            'date_echeance' => '', 'statut' => 'en_attente', 'date_paiement' => '', 'observations' => $obs];
+        $r = $admin->post('/api/factures-entreprises', $companyBody(['statut' => 'payee']));
+        $c1 = (int)($r['json']['id'] ?? 0);
+        $c1Numero = (string)($r['json']['numero'] ?? '');
+        ok($r['status'] === 201 && $c1 > 0 && $fe($c1) === [50000, 'payee', $today], 'company invoice "Payée" with paid 0 → paid = total, payment date today', why($r));
+        $pg = statementPage($admin->page("/api/factures-entreprises/$c1/etat"));
+        ok($pg['count'] === 2 && $pg['covered'] === 50000 && $pg['paid'] === 50000 && $pg['net'] === 0 && $pg['settled'] === $dmy($today) && $pg['signature'] === $payeurIk,
+            'company statement: covered total of its members in the period, paid, NET À PAYER 0, "Réglée le", signature term payeur', json_encode($pg));
+        $r = $admin->post("/api/factures-entreprises/$c1", $companyBody(['statut' => 'en_attente', 'montant_paye' => 10000]));
+        ok($r['status'] === 200 && ($r['json']['statut'] ?? '') === 'partiel' && $fe($c1) === [10000, 'partiel', null], 'company invoice: partial amount → "Partiel", payment date cleared', why($r));
+        $pages = statementPages($admin->page("/api/factures-entreprises/etat-global?ids=$c1")['body']);
+        ok(count($pages) === 1 && $pages[0]['paid'] === 10000 && $pages[0]['net'] === 40000 && $pages[0]['settled'] === null,
+            'company global statement: paid 10 000, NET À PAYER 40 000', json_encode($pages));
+        $r = $admin->post("/api/factures-entreprises/$c1", ['montant_paye' => 90000]);
+        ok($r['status'] === 422 && $fe($c1) === [10000, 'partiel', null], 'company invoice: paid above the total → 422, unchanged', why($r));
+        $r = $admin->get('/api/factures-entreprises?search=' . rawurlencode($c1Numero));
+        $row = $r['json']['data'][0] ?? [];
+        ok($r['status'] === 200 && (int)($row['montant_paye_effectif'] ?? -1) === 10000 && (int)($row['reste_a_payer'] ?? -1) === 40000, 'company list: paid and balance', why($r));
+
+        // Assur Plus brand (same code, same session store): the statements are signed by the "Compagnie"
+        $apPort = $port + 3;
+        $apLog = "$scratch/assurplus-server.log";
+        $assurPlus = proc_open(['php', '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_reporting=-1', '-S', "127.0.0.1:$apPort", "$repo/legacy/assurplus/index.php"],
+            [0 => ['pipe', 'r'], 1 => ['file', $apLog, 'w'], 2 => ['file', $apLog, 'a']], $apPipes, $repo, array_merge(getenv(), $env, ['APP_URL' => "http://127.0.0.1:$apPort"]));
+        $apUp = false;
+        for ($i = 0; $i < 50 && !$apUp && is_resource($assurPlus); $i++) {
+            usleep(100000);
+            $apUp = http('GET', "http://127.0.0.1:$apPort/login")['status'] === 200;
+        }
+        if (ok($apUp, "Assur Plus entry point answers on port $apPort")) {
+            $ap = fn(string $path) => http('GET', "http://127.0.0.1:$apPort$path", null, ['jar' => $admin->jar]);
+            $signatures = [statementPage($ap("/api/factures-prestataires/$f1/etat"))['signature'], statementPage($ap("/api/factures-entreprises/$c1/etat"))['signature']];
+            foreach (statementPages($ap("/api/factures-prestataires/etat-global?ids=$f1,$f3")['body']) as $p) $signatures[] = $p['signature'];
+            foreach (statementPages($ap("/api/factures-entreprises/etat-global?ids=$c1")['body']) as $p) $signatures[] = $p['signature'];
+            ok(count($signatures) === 5 && array_unique($signatures) === [$payeurAp], 'Assur Plus: the 4 statements are signed "Signature & cachet Compagnie"', json_encode($signatures));
+            preg_match_all('/PHP (Warning|Notice|Deprecated|Fatal error|Parse error)[^\n]*/', (string)@file_get_contents($apLog), $m);
+            ok(!$m[0], 'Assur Plus server: no PHP warning or error', implode(' | ', array_slice(array_unique($m[0]), 0, 3)));
+        }
+
+        // Provider endpoint: GET /api/tiers-payant/factures
+        $r = http('GET', '/api/tiers-payant/factures', null, ['headers' => ['Accept: application/json']]);
+        ok($r['status'] === 401, 'provider invoices without a session → 401', why($r));
+        $r = $admin->get('/api/tiers-payant/factures');
+        ok($r['status'] === 401, 'provider invoices with a staff session only → 401', why($r));
+        $provA = staffLogin("bo.presta.a.$stamp", $password);
+        $provB = staffLogin("bo.presta.b.$stamp", $password);
+        ok($provA !== null && $provB !== null, 'two fictional providers signed in through the login API');
+        if (!$provA || !$provB) return;
+        $r = $provA->get('/api/tiers-payant/factures');
+        $list = array_column($r['json']['data'] ?? [], null, 'id');
+        $ids = array_keys($list);
+        sort($ids);
+        $expected = [$f1, $f2, $f3, $g];
+        sort($expected);
+        ok($r['status'] === 200 && $ids === $expected, "provider A sees its own invoices, not provider B's", why($r) . ' ' . json_encode($ids));
+        ok(!str_contains($r['body'], 'observations') && !str_contains($r['body'], 'Note interne') && !str_contains($r['body'], "bo-test-$stamp-absent")
+            && !str_contains($r['body'], 'chemin'), 'no staff notes and no storage path in the answer');
+        $a1 = $list[$f1] ?? [];
+        ok(($a1['statut'] ?? '') === 'payee' && ($a1['statut_label'] ?? '') === 'Payée' && ($a1['montant_total'] ?? null) === 50000 && ($a1['montant_paye'] ?? null) === 50000
+            && ($a1['reste'] ?? null) === 0 && ($a1['date_paiement'] ?? null) === $paidOn && ($a1['entreprise_nom'] ?? '') === "Test BO factures 1 $stamp (fictif)"
+            && ($a1['periode_debut'] ?? '') === $d1 && ($a1['periode_fin'] ?? '') === $d2, 'invoice: status and French label, paid, balance, payment date, company, period', json_encode($a1));
+        ok(($a1['nb_docs'] ?? 0) === 1 && ($a1['documents'] ?? null) === [['id' => $docId, 'nom_fichier' => 'justificatif-test.pdf']], 'its documents (id and file name only)');
+        $a3 = $list[$f3] ?? [];
+        ok(($a3['montant_paye'] ?? null) === 12345 && ($a3['reste'] ?? null) === 0 && array_key_exists('date_paiement', $a3) && $a3['date_paiement'] === null,
+            'invoice saved "Payée" with 0 before the fix: paid = total for the provider too', json_encode($a3));
+        $ag = $list[$g] ?? [];
+        ok(($ag['statut_label'] ?? '') === 'En attente' && ($ag['montant_paye'] ?? null) === 0 && ($ag['reste'] ?? null) === 4000
+            && array_key_exists('date_paiement', $ag) && $ag['date_paiement'] === null,
+            'unpaid invoice: "En attente", nothing paid, balance = total', json_encode($ag));
+        $summary = $r['json']['summary'] ?? [];
+        ok(($summary['montant_total'] ?? null) === 50000 + 40000 + 12345 + 4000 && ($summary['montant_paye'] ?? null) === 50000 + 40000 + 12345 && ($summary['reste'] ?? null) === 4000
+            && ($summary['par_statut'] ?? null) === ['en_attente' => 1, 'validee' => 0, 'partiel' => 0, 'payee' => 3], 'summary: totals and count per status', json_encode($summary));
+        $r = $provA->get('/api/tiers-payant/factures?statut=en_attente');
+        ok($r['status'] === 200 && array_column($r['json']['data'] ?? [], 'id') === [$g], 'status filter', why($r));
+        $r = $provA->get('/api/tiers-payant/factures?statut=remboursee');
+        ok($r['status'] === 422, 'unknown status filter → 422', why($r));
+        $r = $provB->get('/api/tiers-payant/factures');
+        $b = $r['json']['data'] ?? [];
+        ok($r['status'] === 200 && array_column($b, 'id') === [$f4] && ($b[0]['statut_label'] ?? '') === 'En attente' && ($b[0]['reste'] ?? null) === 7000,
+            'provider B sees only its own invoice', why($r));
+        $r = $provB->page("/api/tiers-payant/facture-doc/$docId");
+        ok($r['status'] === 403, "provider B cannot open provider A's document → 403", why($r));
+        $r = $provA->page("/api/tiers-payant/facture-doc/$docId");
+        ok($r['status'] === 404, "provider A passes the owner check of its document (fictional file absent → 404)", why($r));
+        $pdo->prepare('UPDATE utilisateurs_prestataires SET is_active = 0 WHERE id = ?')->execute([$fx['users']['a']]);
+        $r = $provA->get('/api/tiers-payant/factures');
+        ok($r['status'] === 401, 'portal account deactivated → 401 at the next request', why($r));
+
+        foreach (['/factures-prestataires', '/factures-entreprises'] as $page) {
+            $r = $admin->page($page);
+            ok($r['status'] === 200 && str_contains($r['body'], 'onStatutChange()') && str_contains($r['body'], 'form.date_paiement')
+                && str_contains($r['body'], 'paidOf(item)'), "page $page: status ↔ paid amount in the modal, payment date, effective paid amount in the list");
+        }
+    } finally {
+        stopServer($assurPlus);
+        invoiceCleanup($pdo, $fx);
+    }
+}
+
+/** Removes what invoiceStep() created: invoices (and their documents), prises en charge, accounts, members, providers, companies. */
+function invoiceCleanup(PDO $pdo, array $fx): void
+{
+    $ids = fn(string $key) => array_values(array_unique(array_map('intval', $fx[$key] ?? [])));
+    $in = fn(array $list) => implode(',', array_fill(0, count($list), '?'));
+    [$providers, $companies, $members, $users] = [$ids('prestataires'), $ids('entreprises'), $ids('adherents'), $ids('users')];
+    if ($providers) {
+        $pdo->prepare('DELETE FROM factures_prestataires WHERE prestataire_id IN (' . $in($providers) . ')')->execute($providers); // documents: ON DELETE CASCADE
+        $pdo->prepare('DELETE FROM prises_en_charge WHERE prestataire_id IN (' . $in($providers) . ')')->execute($providers);
+    }
+    if ($companies) {
+        $pdo->prepare('DELETE FROM factures_entreprises WHERE entreprise_id IN (' . $in($companies) . ')')->execute($companies);
+        $pdo->prepare('DELETE FROM factures_prestataires WHERE entreprise_id IN (' . $in($companies) . ')')->execute($companies);
+    }
+    if ($members) {
+        $pdo->prepare('DELETE FROM prises_en_charge WHERE adherent_id IN (' . $in($members) . ')')->execute($members);
+        $pdo->prepare('DELETE FROM adherents WHERE id IN (' . $in($members) . ')')->execute($members);
+    }
+    if ($users) $pdo->prepare('DELETE FROM utilisateurs_prestataires WHERE id IN (' . $in($users) . ')')->execute($users);
+    if ($providers) {
+        $pdo->prepare('DELETE FROM utilisateurs_prestataires WHERE prestataire_id IN (' . $in($providers) . ')')->execute($providers);
+        $pdo->prepare('DELETE FROM prestataires WHERE id IN (' . $in($providers) . ')')->execute($providers);
+    }
+    if ($companies) $pdo->prepare('DELETE FROM entreprises WHERE id IN (' . $in($companies) . ')')->execute($companies);
+}
+
+/** What an interrupted invoiceStep() left, found by its markers (--cleanup). */
+function invoiceLeftovers(PDO $pdo): array
+{
+    $column = fn(string $sql) => array_map('intval', $pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN));
+    return [
+        'prestataires' => $column("SELECT id FROM prestataires WHERE nom LIKE 'Test BO prestataire % (fictif)'"),
+        'entreprises'  => $column("SELECT id FROM entreprises WHERE raison_sociale LIKE 'Test BO factures % (fictif)'"),
+        'adherents'    => $column("SELECT id FROM adherents WHERE matricule LIKE 'BO-FACT-%' AND nom = 'TESTFACTURE'"),
+        'users'        => $column("SELECT id FROM utilisateurs_prestataires WHERE login LIKE 'bo.presta.%'"),
+    ];
 }
 
 $count = count($failures);

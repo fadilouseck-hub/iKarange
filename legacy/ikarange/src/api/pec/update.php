@@ -3,7 +3,12 @@
 /**
  * POST /api/pec/{id}
  * Update an existing prise en charge.
+ * acte_id (optional): act of the nomenclature (0 = none). Not sent: the act is kept, unless the type of care changes
+ * (then it no longer applies and is removed). The act already on the prise en charge stays accepted even when it was
+ * deactivated since. An amount or act change above the act's tariff follows TiersPayant::tariffPolicy().
  */
+
+require_once basePath('src/core/TiersPayant.php');
 
 $user = requireAuth();
 
@@ -42,8 +47,51 @@ $observations    = trim($input['observations'] ?? ($existing['observations'] ?? 
 
 // Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
 // always belong to the type of care.
-if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
-    $sous_type_acte = '';
+$sous_type_acte = TiersPayant::normaliseSousType($type_acte, $sous_type_acte);
+
+if (!isset(TiersPayant::TYPES_ACTE[$type_acte])) jsonResponse(['error' => "Type d'acte invalide"], 422);
+if ($date_soins !== '' && (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date_soins, $dm) || !checkdate((int)$dm[2], (int)$dm[3], (int)$dm[1]))) {
+    jsonResponse(['error' => 'Date des soins invalide (format AAAA-MM-JJ attendu)'], 422);
+}
+
+// A changed member or provider must belong to the organization too.
+if ($adherent_id !== (int)$existing['adherent_id']) {
+    $stmt = db()->prepare('SELECT id FROM adherents WHERE id = ? AND org_id = ?');
+    $stmt->execute([$adherent_id, $oid]);
+    if (!$stmt->fetch()) jsonResponse(['error' => 'Adhérent introuvable'], 404);
+}
+if ($prestataire_id !== (int)$existing['prestataire_id']) {
+    $stmt = db()->prepare('SELECT id FROM prestataires WHERE id = ? AND org_id = ?');
+    $stmt->execute([$prestataire_id, $oid]);
+    if (!$stmt->fetch()) jsonResponse(['error' => 'Prestataire introuvable'], 404);
+}
+
+// Act of the nomenclature.
+$existingActe = (int)($existing['acte_id'] ?? 0);
+if (array_key_exists('acte_id', $input)) {
+    $acte_id = (int)$input['acte_id'];
+} else {
+    $acte_id = $type_acte === $existing['type_acte'] ? $existingActe : 0;
+}
+if ($acte_id > 0 && $acte_id === $existingActe && $type_acte === $existing['type_acte']) {
+    // Same act: the stored snapshot is kept as it is (the act may have been renamed or deactivated since); its current
+    // tariff is only used for the tariff check.
+    $acte = ['id' => $existingActe, 'code' => $existing['acte_code'], 'libelle' => $existing['acte_libelle'], 'montant' => 0];
+    $stmt = db()->prepare('SELECT montant FROM actes_medicaux WHERE id = ? AND org_id = ?');
+    $stmt->execute([$existingActe, $oid]);
+    $acte['montant'] = (int)($stmt->fetchColumn() ?: 0);
+} else {
+    try {
+        $acte = TiersPayant::acteForPec(db(), $oid, $acte_id, $type_acte, $sous_type_acte, $existingActe);
+    } catch (InvalidArgumentException $e) {
+        jsonResponse(['error' => $e->getMessage()], 422);
+    }
+}
+if ($acte_id !== $existingActe || $montant_total !== (int)$existing['montant_total']) {
+    $tariff = TiersPayant::tariffCheck($acte, $montant_total);
+    if ($tariff['error'] !== null) jsonResponse(['error' => $tariff['error']], 422);
+    $montant_total = $tariff['montant'];
+    $observations = TiersPayant::withFlag($observations, $tariff['flag']);
 }
 
 // Bareme lookup — override taux and enforce ceilings
@@ -79,13 +127,14 @@ if ($bareme && $bareme['plafond_acte'] !== null) {
 
 $stmt = db()->prepare('
     UPDATE prises_en_charge
-    SET adherent_id = ?, prestataire_id = ?, type_acte = ?, sous_type_acte = ?, date_soins = ?,
-        montant_total = ?, taux_couverture = ?, part_ipm = ?, part_adherent = ?,
+    SET adherent_id = ?, prestataire_id = ?, type_acte = ?, sous_type_acte = ?, acte_id = ?, acte_code = ?, acte_libelle = ?,
+        date_soins = ?, montant_total = ?, taux_couverture = ?, part_ipm = ?, part_adherent = ?,
         motif = ?, statut = ?, observations = ?
     WHERE id = ? AND org_id = ?
 ');
 $stmt->execute([
-    $adherent_id, $prestataire_id, $type_acte, $sous_type_acte ?: null, $date_soins ?: null,
+    $adherent_id, $prestataire_id, $type_acte, $sous_type_acte ?: null, $acte['id'] ?? null, $acte['code'] ?? null, $acte['libelle'] ?? null,
+    $date_soins ?: null,
     $montant_total, $taux_couverture, $part_ipm, $part_adherent,
     $motif, $statut, $observations,
     $id, $oid,

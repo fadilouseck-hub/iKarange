@@ -5,7 +5,9 @@
  * Search adherents by matricule or name for the prestataire portal.
  */
 
-$presta = requirePrestataire();
+require_once basePath('src/core/TiersPayant.php');
+
+$presta = requirePrestataireActif(false); // a deactivated portal account no longer searches members
 $oid    = prestaOrgId();
 
 $q = trim($_GET['q'] ?? '');

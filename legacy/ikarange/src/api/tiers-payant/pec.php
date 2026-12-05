@@ -2,10 +2,19 @@
 
 /**
  * POST /api/tiers-payant/pec
- * Create a prise en charge from the prestataire portal.
+ * Create a prise en charge from the prestataire portal (statut en_attente: staff approve it in the back-office).
+ *
+ * Body: {adherent_id, type_acte, sous_type_acte (maternité of online contracts), acte_id (nomenclature act, 0/empty =
+ * "Autre (hors nomenclature)"), date_soins (Y-m-d, not in the future), montant_total, motif}.
+ * Shares: computePecShares() (src/core/TiersPayant.php) — the same computation as the form preview
+ * (GET /api/tiers-payant/lookup). The chosen act is stored as a snapshot (acte_id, acte_code, acte_libelle); an amount
+ * above its tariff follows TiersPayant::tariffPolicy() (default: accepted, flagged in the observations for staff).
+ * Only an active portal account of an agréé provider may create one.
  */
 
-$presta = requirePrestataire();
+require_once basePath('src/core/TiersPayant.php');
+
+$presta = requirePrestataireActif();
 $oid    = prestaOrgId();
 
 if (!verifyCsrf()) {
@@ -15,32 +24,29 @@ if (!verifyCsrf()) {
 $input = jsonInput();
 
 $adherent_id     = (int)($input['adherent_id'] ?? 0);
-$type_acte       = trim($input['type_acte'] ?? 'consultation');
-$sous_type_acte  = trim($input['sous_type_acte'] ?? '');
-$date_soins      = trim($input['date_soins'] ?? '');
+$type_acte       = trim((string)($input['type_acte'] ?? 'consultation'));
+$sous_type_acte  = trim((string)($input['sous_type_acte'] ?? ''));
+$date_soins      = trim((string)($input['date_soins'] ?? ''));
 $montant_total   = (int)($input['montant_total'] ?? 0);
-$motif           = trim($input['motif'] ?? '');
+$motif           = trim((string)($input['motif'] ?? ''));
+$acte_id         = (int)($input['acte_id'] ?? 0);
 
 // Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
 // always belong to the type of care.
-if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
-    $sous_type_acte = '';
-}
+$sous_type_acte = TiersPayant::normaliseSousType($type_acte, $sous_type_acte);
 
 // Validation
 $errors = [];
 if (!$adherent_id)   $errors[] = "L'adhérent est requis";
 if (!$date_soins)    $errors[] = 'La date des soins est requise';
+elseif ($dateError = TiersPayant::dateSoinsError($date_soins)) $errors[] = $dateError;
 if ($montant_total <= 0) $errors[] = 'Le montant doit être supérieur à 0';
 
 if ($errors) {
     jsonResponse(['error' => implode(', ', $errors)], 422);
 }
 
-// Validate type_acte
-$validTypes = ['consultation','analyse','pharmacie','hospitalisation','imagerie',
-               'dentaire','chirurgie','optique','maternite','autre'];
-if (!in_array($type_acte, $validTypes)) {
+if (!isset(TiersPayant::TYPES_ACTE[$type_acte])) {
     jsonResponse(['error' => 'Type d\'acte invalide'], 422);
 }
 
@@ -52,83 +58,51 @@ if (!$adherent) {
     jsonResponse(['error' => 'Adhérent introuvable ou inactif'], 404);
 }
 
-// Bareme lookup
-$bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
-$taux_couverture = $bareme ? (float)$bareme['taux_couverture'] : 70;
+// Act of the nomenclature (optional): same organization, active, of this type of care.
+try {
+    $acte = TiersPayant::acteForPec(db(), $oid, $acte_id, $type_acte, $sous_type_acte);
+} catch (InvalidArgumentException $e) {
+    jsonResponse(['error' => $e->getMessage()], 422);
+}
+$tariff = TiersPayant::tariffCheck($acte, $montant_total);
+if ($tariff['error'] !== null) {
+    jsonResponse(['error' => $tariff['error']], 422);
+}
+$montant_total = $tariff['montant'];
 
-// Online-subscription contracts (docs/subscription/DESIGN.md §9): the formula's coverage rate, and care inside a
-// waiting period is accepted but flagged for staff in the observations. Company-plan members: nothing changes.
-require_once basePath('src/core/Subscription/autoload.php');
+$shares = computePecShares(db(), $adherent_id, $oid, $type_acte, $sous_type_acte, $date_soins, $montant_total,
+    ['description' => trim($motif . ' ' . ($acte['libelle'] ?? ''))]);
+
+// Observations for staff: waiting period of an online contract, amount above the act's tariff.
 $observations = 'Cree via portail prestataire par ' . ($presta['nom_complet'] ?? $presta['login']);
-$online = SubscriptionCoverage::forMember(db(), $adherent_id);
-if ($online) {
-    if (!$bareme) $taux_couverture = (float)$online['coverageRate'];
-    $flag = SubscriptionCoverage::waitingPeriodFlag($online, $type_acte, $date_soins, $motif . ' ' . $sous_type_acte);
-    if ($flag !== null) $observations = "[DÉLAI D'ATTENTE] " . $flag . "\n" . $observations;
-}
-
-// Check remaining plafond
-$year = date('Y');
-$stmt = db()->prepare('
-    SELECT COALESCE(SUM(part_ipm), 0) as consomme
-    FROM prises_en_charge
-    WHERE adherent_id = ? AND org_id = ?
-      AND statut IN (\'approuvee\', \'facturee\', \'reglee\')
-      AND YEAR(date_soins) = ?
-');
-$stmt->execute([$adherent_id, $oid, $year]);
-$consomme  = (int)$stmt->fetch()['consomme'];
-$plafond   = (int)$adherent['plafond_annuel'];
-$disponible = max(0, $plafond - $consomme);
-
-$part_ipm      = (int)round($montant_total * $taux_couverture / 100);
-$part_adherent = $montant_total - $part_ipm;
-
-// Cap part_ipm to annual plafond
-if ($part_ipm > $disponible && $plafond > 0) {
-    $part_ipm      = $disponible;
-    $part_adherent = $montant_total - $part_ipm;
-}
-
-// Enforce act-specific ceiling from bareme
-if ($bareme && $bareme['plafond_acte'] !== null) {
-    $plafond_acte = (int)$bareme['plafond_acte'];
-    $baremeKey = $sous_type_acte ?: $type_acte;
-
-    if ($bareme['periode_plafond'] === 'par_evenement') {
-        if ($part_ipm > $plafond_acte) {
-            $part_ipm = $plafond_acte;
-            $part_adherent = $montant_total - $part_ipm;
-        }
-    } else {
-        $consomme_acte = calculerConsommationActe($adherent_id, $oid, $baremeKey, $bareme, $date_soins);
-        $disponible_acte = max(0, $plafond_acte - $consomme_acte);
-        if ($part_ipm > $disponible_acte) {
-            $part_ipm = $disponible_acte;
-            $part_adherent = $montant_total - $part_ipm;
-        }
-    }
-}
+if ($shares['delai_attente'] !== null) $observations = TiersPayant::FLAG_DELAI . ' ' . $shares['delai_attente'] . "\n" . $observations;
+$observations = TiersPayant::withFlag($observations, $tariff['flag']);
 
 // Generate numero
 $numero = generateNumero('PEC');
 
 $stmt = db()->prepare('
     INSERT INTO prises_en_charge
-        (org_id, numero, adherent_id, prestataire_id, type_acte, sous_type_acte, date_soins,
+        (org_id, numero, adherent_id, prestataire_id, type_acte, sous_type_acte, acte_id, acte_code, acte_libelle, date_soins,
          montant_total, taux_couverture, part_ipm, part_adherent, motif, statut, observations)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'en_attente\', ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'en_attente\', ?)
 ');
 $stmt->execute([
     $oid, $numero, $adherent_id, $presta['prestataire_id'],
-    $type_acte, $sous_type_acte ?: null, $date_soins, $montant_total, $taux_couverture,
-    $part_ipm, $part_adherent, $motif,
+    $type_acte, $sous_type_acte ?: null, $acte['id'] ?? null, $acte['code'] ?? null, $acte['libelle'] ?? null,
+    $date_soins, $montant_total, $shares['taux'],
+    $shares['part_ipm'], $shares['part_adherent'], $motif,
     $observations
 ]);
 
 jsonResponse([
-    'ok'      => true,
-    'id'      => (int)db()->lastInsertId(),
-    'numero'  => $numero,
-    'message' => 'Prise en charge créée avec succès'
+    'ok'            => true,
+    'id'            => (int)db()->lastInsertId(),
+    'numero'        => $numero,
+    'taux'          => $shares['taux'],
+    'montant_total' => $montant_total,
+    'part_ipm'      => $shares['part_ipm'],
+    'part_adherent' => $shares['part_adherent'],
+    'signale'       => $tariff['flag'] !== null || $shares['delai_attente'] !== null,
+    'message'       => 'Prise en charge créée avec succès'
 ], 201);

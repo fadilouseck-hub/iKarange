@@ -3,6 +3,10 @@ $au = adherentUser();
 if (!$au) {
     redirect('/login');
 }
+require_once basePath('src/core/TiersPayant.php');
+require_once basePath('src/core/Teleconsultations.php');
+$tlcScript = '/js/teleconsultation.js';
+$tlcVersion = @filemtime(basePath('public' . $tlcScript)) ?: 1;
 $showNav = false;
 $pageTitle = 'Portail Adherent';
 require basePath('src/views/layout.php');
@@ -96,27 +100,36 @@ document.addEventListener('alpine:init', () => {
   <!-- Portal content -->
   <div style="max-width:900px;margin:0 auto;padding:1.5rem;" x-data="adherentPortal()" x-init="load()">
 
-    <!-- Tab navigation -->
-    <div style="display:flex;gap:0;border-bottom:2px solid #e9ecef;margin-bottom:1.5rem;">
-      <button @click="tab = 'profil'" :style="tab === 'profil' ? 'border-bottom:2px solid var(--primary);color:var(--primary-dark);font-weight:600;' : 'color:#888;'"
-              style="padding:0.75rem 1.25rem;background:none;border:none;font-size:0.85rem;cursor:pointer;margin-bottom:-2px;">
+    <!-- Tab navigation. The look is in CSS classes: a string :style replaces the whole static style attribute in
+         Alpine 3 (the buttons used to lose their padding and borderless look). The tabs wrap on a phone. -->
+    <style>
+      .pa-tabs { display:flex; flex-wrap:wrap; gap:0; border-bottom:2px solid #e9ecef; margin-bottom:1.5rem; }
+      .pa-tab-btn { padding:0.75rem 1.25rem; background:none; border:none; border-bottom:2px solid transparent; font-size:0.85rem;
+                    cursor:pointer; margin-bottom:-2px; color:#888; white-space:nowrap; }
+      .pa-tab-btn:hover { color:var(--primary-dark); }
+      .pa-tab-btn.active { border-bottom-color:var(--primary); color:var(--primary-dark); font-weight:600; }
+      @media (max-width: 576px) { .pa-tab-btn { padding:0.6rem 0.75rem; font-size:0.8rem; } }
+    </style>
+    <div class="pa-tabs">
+      <button type="button" class="pa-tab-btn" :class="tab === 'profil' && 'active'" @click="tab = 'profil'" data-pa-tab="profil">
         <i class="bx bx-user"></i> Mon Profil
       </button>
-      <button @click="tab = 'couverture'" :style="tab === 'couverture' ? 'border-bottom:2px solid var(--primary);color:var(--primary-dark);font-weight:600;' : 'color:#888;'"
-              style="padding:0.75rem 1.25rem;background:none;border:none;font-size:0.85rem;cursor:pointer;margin-bottom:-2px;">
+      <button type="button" class="pa-tab-btn" :class="tab === 'couverture' && 'active'" @click="tab = 'couverture'" data-pa-tab="couverture">
         <i class="bx bx-shield-quarter"></i> Ma Couverture
       </button>
-      <button @click="tab = 'pec'" :style="tab === 'pec' ? 'border-bottom:2px solid var(--primary);color:var(--primary-dark);font-weight:600;' : 'color:#888;'"
-              style="padding:0.75rem 1.25rem;background:none;border:none;font-size:0.85rem;cursor:pointer;margin-bottom:-2px;">
+      <button type="button" class="pa-tab-btn" :class="tab === 'pec' && 'active'" @click="tab = 'pec'" data-pa-tab="pec">
         <i class="bx bx-file"></i> Mes Prises en Charge
       </button>
-      <button @click="tab = 'remboursements'; loadRemboursements()"
-              :style="tab === 'remboursements' ? 'border-bottom:2px solid var(--primary);color:var(--primary-dark);font-weight:600;' : 'color:#888;'"
-              style="padding:0.75rem 1.25rem;background:none;border:none;font-size:0.85rem;cursor:pointer;margin-bottom:-2px;">
+      <button type="button" class="pa-tab-btn" :class="tab === 'ordonnances' && 'active'" @click="tab = 'ordonnances'; loadOrdonnances()" data-pa-tab="ordonnances">
+        <i class="bx bx-capsule"></i> Mes Ordonnances
+      </button>
+      <button type="button" class="pa-tab-btn" :class="tab === 'teleconsultations' && 'active'" @click="openTeleconsultations()" data-pa-tab="teleconsultations">
+        <i class="bx bx-video"></i> Mes T&eacute;l&eacute;consultations
+      </button>
+      <button type="button" class="pa-tab-btn" :class="tab === 'remboursements' && 'active'" @click="tab = 'remboursements'; loadRemboursements()" data-pa-tab="remboursements">
         <i class="bx bx-money"></i> Mes Remboursements
       </button>
-      <button @click="tab = 'rapports'" :style="tab === 'rapports' ? 'border-bottom:2px solid var(--primary);color:var(--primary-dark);font-weight:600;' : 'color:#888;'"
-              style="padding:0.75rem 1.25rem;background:none;border:none;font-size:0.85rem;cursor:pointer;margin-bottom:-2px;">
+      <button type="button" class="pa-tab-btn" :class="tab === 'rapports' && 'active'" @click="tab = 'rapports'" data-pa-tab="rapports">
         <i class="bx bx-printer"></i> Mes Rapports
       </button>
     </div>
@@ -136,7 +149,7 @@ document.addEventListener('alpine:init', () => {
                 <div><span style="color:#888;">Sexe</span><br><strong x-text="data.profile.sexe === 'M' ? 'Masculin' : 'Feminin'"></strong></div>
                 <div><span style="color:#888;">Date de naissance</span><br><strong x-text="fmtDate(data.profile.date_naissance)"></strong></div>
                 <div><span style="color:#888;">Cat&eacute;gorie</span><br><strong x-text="data.profile.categorie || '—'"></strong></div>
-                <div><span style="color:#888;">Entreprise</span><br><strong x-text="data.profile.entreprise_nom || '—'"></strong></div>
+                <div><span style="color:#888;"><?= e(term('entreprise')) ?></span><br><strong x-text="data.profile.entreprise_nom || '—'"></strong></div>
                 <div><span style="color:#888;">Date d'adh&eacute;sion</span><br><strong x-text="fmtDate(data.profile.date_adhesion)"></strong></div>
                 <div style="grid-column:span 2;">
                   <span style="color:#888;">T&eacute;l&eacute;phone</span><br>
@@ -199,7 +212,7 @@ document.addEventListener('alpine:init', () => {
         <template x-if="baremes.length === 0">
           <div class="empty-state">
             <i class="bx bx-info-circle"></i>
-            <p>Aucun bar&egrave;me d&eacute;fini pour votre entreprise</p>
+            <p><?= e('Aucun barème défini pour votre ' . term('entreprise_min')) ?></p>
           </div>
         </template>
 
@@ -271,7 +284,11 @@ document.addEventListener('alpine:init', () => {
                 <tr>
                   <td><span class="row-sub" x-text="p.numero"></span></td>
                   <td x-text="fmtDate(p.date_soins)"></td>
-                  <td x-text="p.type_acte"></td>
+                  <td>
+                    <span x-text="typeLabel(p.type_acte)"></span>
+                    <template x-if="acteText(p)"><div class="row-sub" x-text="acteText(p)"></div></template>
+                    <template x-if="p.ordonnance_numero"><div class="row-sub" x-text="'Ordonnance ' + p.ordonnance_numero"></div></template>
+                  </td>
                   <td x-text="p.prestataire_nom || '—'"></td>
                   <td x-text="fmtMoney(p.montant_total)"></td>
                   <td style="color:var(--primary-dark);font-weight:600;" x-text="fmtMoney(p.part_ipm)"></td>
@@ -285,6 +302,131 @@ document.addEventListener('alpine:init', () => {
           </table>
         </template>
       </div>
+    </div>
+
+    <!-- Tab: Mes Ordonnances (GET /api/portail-adherent/ordonnances: own ordonnances, what is left to collect; no prices) -->
+    <div x-show="tab === 'ordonnances'" x-cloak id="pa-ordonnances">
+      <template x-if="ordLoading && !ordLoaded">
+        <div class="ik-card text-center py-4"><i class="bx bx-loader-alt bx-spin" style="font-size:1.5rem;color:#aaa;"></i></div>
+      </template>
+      <template x-if="ordError">
+        <div class="alert alert-danger py-2 px-3 small mb-3" style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+          <span style="flex:1;" x-text="ordError"></span>
+          <button type="button" class="btn btn-sm btn-outline-danger" @click="loadOrdonnances(true)">R&eacute;essayer</button>
+        </div>
+      </template>
+      <template x-if="ordLoaded && ordList.length === 0">
+        <div class="ik-card empty-state" data-pa="ordonnances-empty">
+          <i class="bx bx-capsule"></i>
+          <p style="margin-bottom:0.25rem;">Aucune ordonnance</p>
+          <p style="font-size:0.8rem;">Les ordonnances r&eacute;dig&eacute;es par votre m&eacute;decin dans le r&eacute;seau de soins apparaissent ici, avec leur num&eacute;ro &agrave; pr&eacute;senter &agrave; la pharmacie.</p>
+        </div>
+      </template>
+      <template x-for="o in ordList" :key="o.id">
+        <div class="ik-card mb-3" data-pa="ordonnance">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+            <div>
+              <div style="font-family:monospace;font-size:1.15rem;font-weight:700;letter-spacing:2px;color:#1a3a3a;" x-text="o.numero"></div>
+              <div class="row-sub" style="font-size:0.78rem;color:#888;"
+                   x-text="'Prescrite le ' + fmtDay(o.date_prescription) + ' par ' + (o.prestataire_nom || '—') + (o.prescripteur_nom ? ' (' + o.prescripteur_nom + ')' : '')"></div>
+              <div class="row-sub" style="font-size:0.78rem;color:#888;" x-show="o.date_expiration && (o.statut_affiche === 'emise' || o.statut_affiche === 'partiellement_delivree')"
+                   x-text="'Valable jusqu\'au ' + fmtDay(o.date_expiration)"></div>
+            </div>
+            <span class="badge-status" :class="o.badge" x-text="o.statut_label"></span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="ik-table" style="font-size:0.82rem;">
+              <thead><tr><th>M&eacute;dicament</th><th>Posologie</th><th style="text-align:center;">Prescrit</th><th style="text-align:center;">D&eacute;livr&eacute;</th><th style="text-align:center;">Reste</th></tr></thead>
+              <tbody>
+                <template x-for="l in o.lignes" :key="l.id">
+                  <tr>
+                    <td x-text="l.libelle"></td>
+                    <td x-text="l.posologie || '—'"></td>
+                    <td style="text-align:center;" x-text="l.quantite_prescrite"></td>
+                    <td style="text-align:center;" x-text="l.quantite_delivree"></td>
+                    <td style="text-align:center;font-weight:600;" :style="{ color: l.reste > 0 ? '#e65100' : '#15803d' }" x-text="l.reste"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <template x-if="o.delivrances.length > 0">
+            <div class="row-sub" style="font-size:0.78rem;color:#888;margin-top:0.5rem;"
+                 x-text="'Délivrée : ' + o.delivrances.map(d => fmtDay(d.date) + (d.pharmacie_nom ? ' (' + d.pharmacie_nom + ')' : '')).join(', ')"></div>
+          </template>
+          <template x-if="o.observations">
+            <div style="font-size:0.8rem;color:#555;margin-top:0.5rem;white-space:pre-wrap;" x-text="o.observations"></div>
+          </template>
+        </div>
+      </template>
+    </div>
+
+    <!-- Tab: Mes Téléconsultations (GET /api/portail-adherent/teleconsultations: own appointments; "Rejoindre" during the
+         window opens the shared call screen of public/js/teleconsultation.js through the member session) -->
+    <div x-show="tab === 'teleconsultations'" x-cloak id="pa-teleconsultations">
+      <template x-if="tlcLoading && !tlcLoaded">
+        <div class="ik-card text-center py-4"><i class="bx bx-loader-alt bx-spin" style="font-size:1.5rem;color:#aaa;"></i></div>
+      </template>
+      <template x-if="tlcError">
+        <div class="alert alert-danger py-2 px-3 small mb-3" style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+          <span style="flex:1;" x-text="tlcError"></span>
+          <button type="button" class="btn btn-sm btn-outline-danger" @click="loadTeleconsultations(true)">R&eacute;essayer</button>
+        </div>
+      </template>
+      <template x-if="tlcLoaded && tlcList.length === 0">
+        <div class="ik-card empty-state" data-pa="tlc-empty">
+          <i class="bx bx-video"></i>
+          <p style="margin-bottom:0.25rem;">Aucune t&eacute;l&eacute;consultation</p>
+          <p style="font-size:0.8rem;">Quand une clinique ou un h&ocirc;pital du r&eacute;seau planifie une t&eacute;l&eacute;consultation avec vous, elle appara&icirc;t ici&nbsp;: vous pourrez la rejoindre
+            <?= (int)Teleconsultations::OUVERTURE_AVANT_MIN ?> minutes avant l'heure.</p>
+        </div>
+      </template>
+      <template x-for="t in tlcList" :key="t.id">
+        <div class="ik-card mb-3" data-pa="teleconsultation" :data-tlc-id="t.id">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;flex-wrap:wrap;">
+            <div style="min-width:0;">
+              <div style="font-weight:700;color:#1a3a3a;" x-text="tlcWhen(t) + ' · ' + t.duree_minutes + ' min'"></div>
+              <div class="row-sub" style="font-size:0.8rem;color:#666;" x-text="(t.prestataire_nom || '—') + (t.medecin_nom ? ' · ' + t.medecin_nom : '')"></div>
+              <div class="row-sub" style="font-size:0.78rem;color:#888;" x-show="t.motif" x-text="t.motif"></div>
+              <div class="row-sub" style="font-size:0.72rem;color:#aaa;font-family:monospace;" x-text="t.numero"></div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.4rem;">
+              <span class="badge-status" :class="t.badge" x-text="t.statut_label"></span>
+              <button type="button" class="btn btn-primary btn-sm" x-show="t.phase === 'ouvert'" @click="joinTlc(t)" data-pa="tlc-rejoindre">
+                <i class="bx bx-video"></i> Rejoindre
+              </button>
+            </div>
+          </div>
+          <div class="row-sub" style="font-size:0.78rem;color:#888;margin-top:0.5rem;" x-show="t.phase === 'avant'"
+               x-text="'Vous pourrez la rejoindre à partir du ' + tlcWhen({ date_rdv: t.ouverture }) + '.'"></div>
+        </div>
+      </template>
+
+      <!-- Call screen -->
+      <template x-if="tlcCall">
+        <div class="ik-modal-overlay pa-tlc-overlay" data-pa="tlc-call-panel">
+          <div class="ik-modal pa-tlc-modal">
+            <div class="ik-modal-header" style="gap:0.75rem;">
+              <div style="flex:1;min-width:0;">
+                <h3><i class="bx bx-video" style="color:var(--primary);"></i> T&eacute;l&eacute;consultation</h3>
+                <div class="row-sub" style="font-size:0.78rem;color:#888;" x-text="(tlcCall.prestataire_nom || '') + ' · ' + tlcWhen(tlcCall)"></div>
+              </div>
+              <button type="button" class="close-btn" title="Quitter" aria-label="Quitter" @click="leaveTlc()">&times;</button>
+            </div>
+            <div class="ik-modal-body">
+              <div x-ignore id="pa-tlc-call" data-pa="tlc-call"></div>
+            </div>
+          </div>
+        </div>
+      </template>
+      <style>
+        .pa-tlc-modal { max-width:1100px !important; }
+        @media (max-width: 576px) {
+          .pa-tlc-overlay { padding:0 !important; }
+          .pa-tlc-modal { max-height:100vh !important; height:100%; border-radius:0 !important; }
+          .pa-tlc-modal .ik-modal-header, .pa-tlc-modal .ik-modal-body { padding-left:0.75rem; padding-right:0.75rem; }
+        }
+      </style>
     </div>
 
     <!-- Tab: Mes Remboursements -->
@@ -465,13 +607,28 @@ document.addEventListener('alpine:init', () => {
   </div>
 </div>
 
+<script src="<?= e($tlcScript . '?v=' . $tlcVersion) ?>"></script>
 <script>
+const PA_ENTREPRISE = <?= termJs('entreprise') ?>;
+
 function adherentPortal() {
+  // The running call (public/js/teleconsultation.js), outside Alpine's reactive data.
+  let tlcController = null;
   return {
     tab: 'profil',
     data: {},
     baremes: [],
     pecList: [],
+    ordList: [],
+    ordLoaded: false,
+    ordLoading: false,
+    ordError: '',
+    tlcList: [],
+    tlcLoaded: false,
+    tlcLoading: false,
+    tlcError: '',
+    tlcCall: null,
+    _tlcTimer: null,
     rembList: [],
     telephone: '',
     savingPhone: false,
@@ -493,6 +650,64 @@ function adherentPortal() {
       // Load baremes and PEC in parallel
       this.loadBaremes();
       this.loadPec();
+      if (location.hash === '#teleconsultations') this.openTeleconsultations();
+    },
+
+    // ── Téléconsultations ──
+    openTeleconsultations() {
+      this.tab = 'teleconsultations';
+      this.loadTeleconsultations(true);
+      // While the tab is open, the list refreshes every minute ("Rejoindre" appears when the link opens).
+      if (!this._tlcTimer) {
+        this._tlcTimer = setInterval(() => {
+          if (this.tab === 'teleconsultations' && !document.hidden && !this.tlcCall) this.loadTeleconsultations(true);
+        }, 60000);
+      }
+    },
+
+    async loadTeleconsultations(force = false) {
+      if (this.tlcLoading || (this.tlcLoaded && !force)) return;
+      this.tlcLoading = true;
+      this.tlcError = '';
+      try {
+        const res = await api('/api/portail-adherent/teleconsultations');
+        this.tlcList = res.data || [];
+        this.tlcLoaded = true;
+      } catch (e) {
+        this.tlcError = e.status === 401 ? 'Votre session a expiré : reconnectez-vous.' : (e.error || 'Impossible de charger vos téléconsultations.');
+      }
+      this.tlcLoading = false;
+    },
+
+    tlcWhen(t) {
+      const d = String((t && t.date_rdv) || '');
+      return this.fmtDay(d) + (d.length >= 16 ? ' à ' + d.slice(11, 16) : '');
+    },
+
+    async joinTlc(t) {
+      if (!window.TeleconsultCall) { toast('Module vidéo indisponible : rechargez la page', 'error'); return; }
+      if (this.tlcCall) return;
+      this.tlcCall = t;
+      await this.$nextTick();
+      const box = document.getElementById('pa-tlc-call');
+      if (!box) return;
+      tlcController = window.TeleconsultCall.mount(box, {
+        signalUrl: '/api/portail-adherent/teleconsultations/' + encodeURIComponent(t.id) + '/signal',
+        role: 'adherent',
+        csrf: () => window.CSRF,
+        peerLabel: t.prestataire_nom || "l'établissement",
+        selfLabel: 'Vous',
+        lienExterne: t.lien_externe || null,
+        showLeave: true,
+        leaveLabel: 'Quitter',
+        onLeave: () => this.leaveTlc()
+      });
+    },
+
+    leaveTlc() {
+      if (tlcController) { tlcController.destroy(); tlcController = null; }
+      this.tlcCall = null;
+      this.loadTeleconsultations(true);
     },
 
     async loadBaremes() {
@@ -507,6 +722,27 @@ function adherentPortal() {
         const res = await api('/api/portail-adherent/pec');
         this.pecList = res.data || [];
       } catch(e) {}
+    },
+
+    // Ordonnances: loaded when the tab opens (again on "Réessayer").
+    async loadOrdonnances(force = false) {
+      if (this.ordLoading || (this.ordLoaded && !force)) return;
+      this.ordLoading = true;
+      this.ordError = '';
+      try {
+        const res = await api('/api/portail-adherent/ordonnances');
+        this.ordList = res.data || [];
+        this.ordLoaded = true;
+      } catch (e) {
+        this.ordError = e.status === 401 ? 'Votre session a expiré : reconnectez-vous.' : (e.error || 'Impossible de charger vos ordonnances.');
+      }
+      this.ordLoading = false;
+    },
+
+    // 'Y-m-d' → dd/mm/yyyy without going through Date (no time-zone shift)
+    fmtDay(d) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+      return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
     },
 
     async updatePhone() {
@@ -533,6 +769,23 @@ function adherentPortal() {
     formatStatut(s) {
       const map = { en_attente:'En attente', approuvee:'Approuvee', reglee:'Reglee', rejetee:'Rejetee', facturee:'Facturee' };
       return map[s] || s;
+    },
+
+    // Type of care label and act of the nomenclature ("CODE — Libellé") of a prise en charge.
+    typeLabel(t) {
+      const map = <?= json_encode(TiersPayant::TYPES_ACTE, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+      return map[t] || t || '';
+    },
+    acteText(p) {
+      const code = (p.acte_code || '').trim(), lib = (p.acte_libelle || '').trim();
+      return code && lib ? code + ' — ' + lib : (code || lib);
+    },
+    _esc(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    },
+    _csvText(v) {
+      const s = String(v == null ? '' : v).replace(/[;\r\n]+/g, ' ').trim();
+      return /^[=+\-@]/.test(s) ? "'" + s : s;
     },
 
     formatPeriode(p) {
@@ -616,9 +869,9 @@ function adherentPortal() {
       const rows = this.pecList || [];
       if (!rows.length) { toast('Aucune prestation', 'info'); return; }
       const bom = '\uFEFF';
-      const header = 'Numero;Date;Acte;Prestataire;Motif;Montant total;Taux;Part IPM;Part Adherent;Statut\n';
+      const header = 'Numero;Date;Acte;Libelle acte;Prestataire;Motif;Montant total;Taux;Part IPM;Part Adherent;Statut\n';
       const csv = rows.map(r =>
-        [r.numero, r.date_soins, r.type_acte, r.prestataire_nom || '', r.motif || '',
+        [r.numero, r.date_soins, r.type_acte, this._csvText(this.acteText(r)), r.prestataire_nom || '', r.motif || '',
          r.montant_total, r.taux_couverture, r.part_ipm, r.part_adherent, r.statut].join(';')
       ).join('\n');
       const blob = new Blob([bom + header + csv], { type: 'text/csv;charset=utf-8' });
@@ -633,10 +886,10 @@ function adherentPortal() {
       if (!rows.length) { toast('Aucune prestation', 'info'); return; }
       const p = this.data.profile || {};
       const trs = rows.map(r =>
-        '<tr><td>' + [r.numero, fmtDate(r.date_soins), r.type_acte, r.prestataire_nom || '', fmtMoney(r.montant_total), fmtMoney(r.part_ipm), fmtMoney(r.part_adherent), this.formatStatut(r.statut)].join('</td><td>') + '</td></tr>'
+        '<tr><td>' + [r.numero, fmtDate(r.date_soins), this.typeLabel(r.type_acte) + (this.acteText(r) ? ' — ' + this.acteText(r) : ''), r.prestataire_nom || '', fmtMoney(r.montant_total), fmtMoney(r.part_ipm), fmtMoney(r.part_adherent), this.formatStatut(r.statut)].map(v => this._esc(v)).join('</td><td>') + '</td></tr>'
       ).join('');
       this._openPrintWindow('Historique des Prestations',
-        '<p style="font-size:11px;"><strong>Adherent:</strong> ' + (p.prenom || '') + ' ' + (p.nom || '') + ' | <strong>Matricule:</strong> ' + (p.matricule || '') + ' | <strong>Entreprise:</strong> ' + (p.entreprise_nom || '') + '</p>',
+        '<p style="font-size:11px;"><strong>Adherent:</strong> ' + this._esc((p.prenom || '') + ' ' + (p.nom || '')) + ' | <strong>Matricule:</strong> ' + this._esc(p.matricule || '') + ' | <strong>' + this._esc(PA_ENTREPRISE) + ':</strong> ' + this._esc(p.entreprise_nom || '') + '</p>',
         '<th>N\u00b0</th><th>Date</th><th>Acte</th><th>Prestataire</th><th>Montant</th><th>Part IPM</th><th>Part Adh.</th><th>Statut</th>',
         trs
       );
@@ -663,7 +916,7 @@ function adherentPortal() {
           '<tr><td>' + [r.libelle, r.taux_couverture + '%', r.plafond_acte ? fmtMoney(r.plafond_acte) : 'Frais reels', this.formatPeriode(r.periode_plafond), r.plafond_acte ? fmtMoney(r.consomme || 0) : '—', r.disponible != null ? fmtMoney(r.disponible) : '\u221e'].join('</td><td>') + '</td></tr>'
         ).join('');
         this._openPrintWindow('Ma Couverture - Bareme de Prestations',
-          '<p style="font-size:11px;"><strong>Adherent:</strong> ' + (p.prenom || '') + ' ' + (p.nom || '') + ' | <strong>Matricule:</strong> ' + (p.matricule || '') + ' | <strong>Entreprise:</strong> ' + (p.entreprise_nom || '') + ' | <strong>Plafond annuel:</strong> ' + fmtMoney(p.plafond_annuel || 0) + '</p>',
+          '<p style="font-size:11px;"><strong>Adherent:</strong> ' + this._esc((p.prenom || '') + ' ' + (p.nom || '')) + ' | <strong>Matricule:</strong> ' + this._esc(p.matricule || '') + ' | <strong>' + this._esc(PA_ENTREPRISE) + ':</strong> ' + this._esc(p.entreprise_nom || '') + ' | <strong>Plafond annuel:</strong> ' + fmtMoney(p.plafond_annuel || 0) + '</p>',
           '<th>Prestation</th><th>Taux</th><th>Plafond</th><th>Periode</th><th>Consomme</th><th>Disponible</th>',
           trs
         );

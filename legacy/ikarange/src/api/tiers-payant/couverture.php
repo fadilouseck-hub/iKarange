@@ -5,7 +5,9 @@
  * Get adherent coverage details: plafond annuel, consomme, disponible.
  */
 
-$presta = requirePrestataire();
+require_once basePath('src/core/TiersPayant.php');
+
+$presta = requirePrestataireActif(false);
 $oid    = prestaOrgId();
 $id     = (int)($_GET['id'] ?? 0);
 
@@ -47,15 +49,16 @@ $plafond   = (int)$adherent['plafond_annuel'];
 $consomme  = (int)$row['consomme'];
 $disponible = $plafond > 0 ? max(0, $plafond - $consomme) : null; // null = unlimited
 
-// Default taux couverture (from org settings or fallback)
-$tauxCouverture = 70;
+// Default taux couverture (portal fallback; the exact rate of each type of care: GET /api/tiers-payant/lookup)
+$tauxCouverture = TiersPayant::TAUX_PAR_DEFAUT;
 
 // Get recent PECs for this adherent at this prestataire
 $stmt = db()->prepare('
-    SELECT pec.id, pec.numero, pec.type_acte, pec.date_soins,
+    SELECT pec.id, pec.numero, pec.type_acte, pec.sous_type_acte, pec.acte_code, pec.acte_libelle, pec.date_soins,
            pec.montant_total, pec.part_ipm, pec.part_adherent,
-           pec.taux_couverture, pec.statut, pec.motif, pec.created_at
+           pec.taux_couverture, pec.statut, pec.motif, pec.created_at, o.numero AS ordonnance_numero
     FROM prises_en_charge pec
+    LEFT JOIN ordonnances o ON o.id = pec.ordonnance_id AND o.org_id = pec.org_id
     WHERE pec.adherent_id = ?
       AND pec.prestataire_id = ?
       AND pec.org_id = ?

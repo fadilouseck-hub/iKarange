@@ -6,8 +6,15 @@
  * Returns HTML that auto-triggers print dialog.
  */
 
-// Allow both prestataire and admin access
+require_once basePath('src/core/TiersPayant.php');
+
+// Allow both prestataire and admin access. A provider only prints its own prises en charge (active portal account);
+// staff, those of their organization.
 $presta = prestaUser();
+if ($presta && !TiersPayant::providerRow(db(), $presta)) {
+    unset($_SESSION['prestataire_user']);
+    $presta = null;
+}
 $admin = authUser();
 if (!$presta && !$admin) {
     http_response_code(401);
@@ -22,23 +29,32 @@ if (!$pecId) {
     exit;
 }
 
-$oid = $presta ? prestaOrgId() : orgId();
-
 $stmt = db()->prepare('
     SELECT pec.*,
            a.nom as adherent_nom, a.prenom as adherent_prenom, a.matricule, a.sexe,
            a.date_naissance, a.telephone as adherent_tel, a.categorie,
            e.raison_sociale as entreprise_nom,
            p.nom as prestataire_nom, p.type as prestataire_type, p.telephone as prestataire_tel,
-           p.adresse as prestataire_adresse
+           p.adresse as prestataire_adresse, o.numero as ordonnance_numero,
+           tlc.numero as teleconsultation_numero
     FROM prises_en_charge pec
     LEFT JOIN adherents a ON a.id = pec.adherent_id
     LEFT JOIN entreprises e ON e.id = a.entreprise_id
     LEFT JOIN prestataires p ON p.id = pec.prestataire_id
-    WHERE pec.id = ? AND pec.org_id = ?
+    LEFT JOIN ordonnances o ON o.id = pec.ordonnance_id AND o.org_id = pec.org_id
+    LEFT JOIN teleconsultations tlc ON tlc.id = pec.teleconsultation_id AND tlc.org_id = pec.org_id
+    WHERE pec.id = ? AND pec.org_id = ? AND (? = 0 OR pec.prestataire_id = ?)
 ');
-$stmt->execute([$pecId, $oid]);
-$pec = $stmt->fetch();
+$pec = false;
+if ($presta) {
+    $stmt->execute([$pecId, prestaOrgId(), 1, (int)$presta['prestataire_id']]);
+    $pec = $stmt->fetch();
+}
+if (!$pec && $admin) {
+    $stmt->execute([$pecId, orgId(), 0, 0]);
+    $pec = $stmt->fetch();
+}
+$oid = (int)($pec['org_id'] ?? 0);
 
 if (!$pec) {
     http_response_code(404);
@@ -51,12 +67,9 @@ $stmt = db()->prepare('SELECT name FROM organizations WHERE id = ?');
 $stmt->execute([$oid]);
 $orgName = $stmt->fetchColumn() ?: brand('name');
 
-$typeActeLabels = [
-    'consultation' => 'Consultation', 'analyse' => 'Analyse', 'pharmacie' => 'Pharmacie',
-    'hospitalisation' => 'Hospitalisation', 'imagerie' => 'Imagerie', 'dentaire' => 'Dentaire',
-    'chirurgie' => 'Chirurgie', 'optique' => 'Optique', 'maternite' => 'Maternité', 'autre' => 'Autre'
-];
-$typeLabel = $typeActeLabels[$pec['type_acte']] ?? $pec['type_acte'];
+$typeLabel = TiersPayant::typeLabel($pec['type_acte']);
+if (!empty($pec['sous_type_acte'])) $typeLabel .= ' (' . TiersPayant::sousTypeLabel($pec['sous_type_acte']) . ')';
+$acteText = TiersPayant::acteText($pec['acte_code'] ?? null, $pec['acte_libelle'] ?? null);
 
 $statutLabels = [
     'en_attente' => 'En attente', 'approuvee' => 'Approuvée', 'reglee' => 'Réglée',
@@ -146,7 +159,7 @@ header('Content-Type: text/html; charset=utf-8');
     <div class="info-grid">
       <span class="label">Nom</span><span class="value"><?= e($pec['adherent_nom'] . ' ' . $pec['adherent_prenom']) ?></span>
       <span class="label">Matricule</span><span class="value"><?= e($pec['matricule']) ?></span>
-      <span class="label">Entreprise</span><span class="value"><?= e($pec['entreprise_nom'] ?? '') ?></span>
+      <span class="label"><?= e(term('entreprise')) ?></span><span class="value"><?= e($pec['entreprise_nom'] ?? '') ?></span>
       <span class="label">Cat&eacute;gorie</span><span class="value"><?= e($pec['categorie'] ?? '') ?></span>
       <span class="label">T&eacute;l&eacute;phone</span><span class="value"><?= e($pec['adherent_tel'] ?? '') ?></span>
     </div>
@@ -177,7 +190,7 @@ header('Content-Type: text/html; charset=utf-8');
     </thead>
     <tbody>
       <tr>
-        <td class="total"><?= e($typeLabel) ?></td>
+        <td class="total"><?= e($typeLabel) ?><?php if ($acteText !== ''): ?><br><span style="font-weight:400;color:#555;">Acte : <?= e($acteText) ?></span><?php endif; ?><?php if (!empty($pec['ordonnance_numero'])): ?><br><span style="font-weight:400;color:#555;">Ordonnance : <?= e($pec['ordonnance_numero']) ?></span><?php endif; ?><?php if (!empty($pec['teleconsultation_numero'])): ?><br><span style="font-weight:400;color:#555;">T&eacute;l&eacute;consultation : <?= e($pec['teleconsultation_numero']) ?> (patient &agrave; distance)</span><?php endif; ?></td>
         <td><?= $dateSoins ?></td>
         <td><?= e($pec['motif'] ?? '') ?></td>
         <td style="text-align:right;" class="total"><?= $montantTotal ?> F</td>

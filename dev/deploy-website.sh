@@ -96,7 +96,102 @@ FILES=(
   public/images/assurplus/icon.svg
   public/images/assurplus/icon-192.png
   public/images/assurplus/icon-512.png
+  # November 2026 extensions (client feedback): access rights, invoices, matrix as Excel/CSV, acts nomenclature,
+  # medication catalogue, ordonnances, teleconsultation, "Souscripteur" vocabulary. The schema files come first: they
+  # are uploaded and run (database/upgrade_platform.php) before the rest, because the new code reads the new tables.
+  src/core/PlatformSchema.php
+  database/012_platform_extensions.sql
+  database/upgrade_platform.php
+  src/core/AccessControl.php
+  src/core/Invoices.php
+  src/core/Spreadsheet.php
+  src/core/ActesMedicaux.php
+  src/core/TiersPayant.php
+  src/core/Medicaments.php
+  src/core/Ordonnances.php
+  src/core/Teleconsultations.php
+  src/core/AppleWallet.php
+  public/js/teleconsultation.js
+  src/api/acces/_guard.php
+  src/api/acces/journal.php
+  src/api/acces/profiles.php
+  src/api/acces/users.php
+  src/api/auth/login.php
+  src/api/auth/prestataire-login.php
+  src/api/assureurs/create.php
+  src/api/adherents/create.php
+  src/api/adherents/import.php
+  src/api/adherents/template.php
+  src/api/adherents/update.php
+  src/api/baremes/list.php
+  src/api/baremes/save.php
+  src/api/compagnies/create.php
+  src/api/compagnies/delete.php
+  src/api/compagnies/list.php
+  src/api/compagnies/update.php
+  src/api/entreprises/list.php
+  src/api/entreprises/show.php
+  src/api/primes/create.php
+  src/api/rapports/beneficiaires.php
+  src/api/rapports/prestations.php
+  src/api/rapports/remboursements.php
+  src/api/factures-entreprises/create.php
+  src/api/factures-entreprises/generate.php
+  src/api/factures-entreprises/list.php
+  src/api/factures-entreprises/update.php
+  src/api/factures-prestataires/create.php
+  src/api/factures-prestataires/generate.php
+  src/api/factures-prestataires/list.php
+  src/api/factures-prestataires/update.php
+  src/api/utilisateurs-prestataires/create.php
+  src/api/utilisateurs-prestataires/delete.php
+  src/api/utilisateurs-prestataires/list.php
+  src/api/utilisateurs-prestataires/update.php
+  src/api/actes/index.php
+  src/api/actes/import.php
+  src/api/actes/export.php
+  src/api/medicaments/index.php
+  src/api/medicaments/import.php
+  src/api/medicaments/export.php
+  src/api/ordonnances/index.php
+  src/api/teleconsultations/index.php
+  src/api/teleconsultations/public.php
+  src/api/pec/list.php
+  src/api/pec/show.php
+  src/api/portail-adherent/pec.php
+  src/api/portail-adherent/ordonnances.php
+  src/api/portail-adherent/teleconsultations.php
+  src/api/portail-adherent/teleconsultation-signal.php
+  src/api/tiers-payant/search.php
+  src/api/tiers-payant/facture-submit.php
+  src/api/tiers-payant/factures.php
+  src/api/tiers-payant/lookup.php
+  src/api/tiers-payant/actes.php
+  src/api/tiers-payant/medicaments.php
+  src/api/tiers-payant/ordonnances.php
+  src/api/tiers-payant/ordonnance-lookup.php
+  src/api/tiers-payant/ordonnance-delivrer.php
+  src/api/tiers-payant/ordonnance-print.php
+  src/api/tiers-payant/teleconsultations.php
+  src/api/tiers-payant/teleconsultation-signal.php
+  src/pages/dashboard.php
+  src/pages/statistiques.php
+  src/pages/entreprises.php
+  src/pages/assureurs.php
+  src/pages/compagnies-assurance.php
+  src/pages/primes-budget.php
+  src/pages/utilisateurs-prestataires.php
+  src/pages/factures-entreprises.php
+  src/pages/factures-prestataires.php
+  src/pages/pec-detail.php
+  src/pages/nomenclature-actes.php
+  src/pages/medicaments.php
+  src/pages/ordonnances.php
+  src/pages/teleconsultations.php
+  src/pages/public/teleconsultation.php
 )
+# Uploaded and run first (additive and idempotent: CREATE TABLE IF NOT EXISTS, ADD COLUMN when missing, data fixes).
+SCHEMA_FILES=(src/core/PlatformSchema.php database/012_platform_extensions.sql database/upgrade_platform.php)
 
 if [ -n "$(git -C "$REPO" status --porcelain -- "${FILES[@]/#/legacy/ikarange/}")" ]; then
   echo "✗ Commit the website files first (uncommitted changes in the files to deploy)."; exit 1
@@ -131,7 +226,13 @@ echo "→ Backing up files that will change"
 "${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p backups && tar czf backups/pre-website-$STAMP.tgz \$(for f in ${FILES[*]}; do test -f \"\$f\" && echo \"\$f\"; done)"
 
 echo "→ Uploading"
-"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database public/images/assurplus"
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && mkdir -p src/core/Subscription src/api/applications-mobiles src/api/souscriptions src/api/baremes-cotation src/pages/public config/subscription database public/images/assurplus public/js src/api/acces src/api/actes src/api/medicaments src/api/ordonnances src/api/teleconsultations src/api/portail-adherent src/api/tiers-payant"
+echo "→ Database upgrade first (new tables and columns; the new code reads them)"
+for f in "${SCHEMA_FILES[@]}"; do
+  scp -o ControlPath="$CONTROL" -q "$LOCAL/$f" "$TARGET:$REMOTE_DIR/$f"
+done
+"${SSH[@]}" "$TARGET" "cd '$REMOTE_DIR' && php -l src/core/PlatformSchema.php >/dev/null && php -l database/upgrade_platform.php >/dev/null && php database/upgrade_platform.php" \
+  || { echo "✗ Database upgrade failed: no code uploaded. Restore with: tar xzf backups/pre-website-$STAMP.tgz (in $REMOTE_DIR)"; exit 1; }
 for f in "${FILES[@]}"; do
   scp -o ControlPath="$CONTROL" -q "$LOCAL/$f" "$TARGET:$REMOTE_DIR/$f"
 done
@@ -150,8 +251,16 @@ brand=$(curl -s "$SITE_URL/login" | grep -c "images/logo-full.png" || true)
 apLogo=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/images/assurplus/logo.svg")
 echo "  GET /souscriptions → $subPage · GET /api/souscriptions → $subApi"
 echo "  /login shows the I'KARANGE logo → $brand · GET /images/assurplus/logo.svg → $apLogo"
+ordPage=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/ordonnances")
+ordApi=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SITE_URL/api/ordonnances")
+tpFact=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$SITE_URL/api/tiers-payant/factures")
+visio=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/visio/$(printf '0%.0s' {1..64})")
+tlcJs=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/js/teleconsultation.js")
+echo "  GET /ordonnances → $ordPage · GET /api/ordonnances → $ordApi · GET /api/tiers-payant/factures → $tpFact"
+echo "  GET /visio/<unknown link> → $visio · GET /js/teleconsultation.js → $tlcJs"
 if [ "$login" = "200" ] && [ "$page" = "302" ] && [ "$api" = "401" ] && [ "$subPage" = "302" ] && [ "$subApi" = "401" ] \
-   && [ "$brand" -ge 1 ] && [ "$apLogo" = "200" ]; then
+   && [ "$brand" -ge 1 ] && [ "$apLogo" = "200" ] && [ "$ordPage" = "302" ] && [ "$ordApi" = "401" ] && [ "$tpFact" = "401" ] \
+   && [ "$visio" = "404" ] && [ "$tlcJs" = "200" ]; then
   echo "✓ Website updated. Backup: $REMOTE_DIR/backups/pre-website-$STAMP.tgz"
 else
   echo "✗ Unexpected answer. Restore with: tar xzf backups/pre-website-$STAMP.tgz (in $REMOTE_DIR)"

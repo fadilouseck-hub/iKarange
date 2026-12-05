@@ -6,7 +6,9 @@
  * Params: ?date_debut=, ?date_fin=, ?format=print (for printable invoice)
  */
 
-$presta = requirePrestataire();
+require_once basePath('src/core/TiersPayant.php');
+
+$presta = requirePrestataireActif(false);
 $oid    = prestaOrgId();
 $prestaId = (int)$presta['prestataire_id'];
 
@@ -32,13 +34,14 @@ $where[] = "pec.statut IN ('approuvee','facturee','reglee')";
 $whereStr = implode(' AND ', $where);
 
 $stmt = db()->prepare("
-    SELECT pec.id, pec.numero, pec.date_soins, pec.type_acte, pec.montant_total,
+    SELECT pec.id, pec.numero, pec.date_soins, pec.type_acte, pec.acte_code, pec.acte_libelle, pec.montant_total,
            pec.taux_couverture, pec.part_ipm, pec.part_adherent, pec.motif, pec.statut,
            a.nom as adherent_nom, a.prenom as adherent_prenom, a.matricule,
-           e.id as entreprise_id, e.raison_sociale as entreprise_nom
+           e.id as entreprise_id, e.raison_sociale as entreprise_nom, o.numero AS ordonnance_numero
     FROM prises_en_charge pec
     LEFT JOIN adherents a ON a.id = pec.adherent_id
     LEFT JOIN entreprises e ON e.id = a.entreprise_id
+    LEFT JOIN ordonnances o ON o.id = pec.ordonnance_id AND o.org_id = pec.org_id
     WHERE $whereStr
     ORDER BY e.raison_sociale, pec.date_soins
 ");
@@ -52,7 +55,7 @@ $grandTotalIpm = 0;
 
 foreach ($rows as $row) {
     $eid = $row['entreprise_id'] ?? 0;
-    $ename = $row['entreprise_nom'] ?? 'Sans entreprise';
+    $ename = $row['entreprise_nom'] ?? 'Sans ' . term('entreprise_min');
 
     if (!isset($grouped[$eid])) {
         $grouped[$eid] = [
@@ -133,7 +136,9 @@ if ($format === 'print') {
             echo '<td>' . date('d/m/Y', strtotime($pec['date_soins'])) . '</td>';
             echo '<td>' . e($pec['adherent_nom'] . ' ' . $pec['adherent_prenom']) . '</td>';
             echo '<td>' . e($pec['matricule']) . '</td>';
-            echo '<td>' . e($pec['type_acte']) . '</td>';
+            $acteText = TiersPayant::acteText($pec['acte_code'] ?? null, $pec['acte_libelle'] ?? null);
+            echo '<td>' . e(TiersPayant::typeLabel($pec['type_acte'])) . ($acteText !== '' ? '<br><span style="color:#666;">' . e($acteText) . '</span>' : '')
+                . (!empty($pec['ordonnance_numero']) ? '<br><span style="color:#666;">Ordonnance ' . e($pec['ordonnance_numero']) . '</span>' : '') . '</td>';
             echo '<td>' . e($pec['motif'] ?? '') . '</td>';
             echo '<td style="text-align:right;">' . number_format($pec['montant_total'], 0, ',', ' ') . ' F</td>';
             echo '<td style="text-align:right;font-weight:600;color:#2dd4a8;">' . number_format($pec['part_ipm'], 0, ',', ' ') . ' F</td>';
@@ -157,7 +162,7 @@ if ($format === 'print') {
         echo '<div class="header"><div><div class="logo">' . brand('nameHtml') . '</div><div class="org">' . e($orgName) . '</div></div>';
         echo '<div class="right"><strong>RECAPITULATIF</strong><br>' . e($prestaName) . '<br>' . $periodeLabel . '</div></div>';
 
-        echo '<table><thead><tr><th>Entreprise</th><th style="text-align:right;">Nb PEC</th><th style="text-align:right;">Montant Total</th><th style="text-align:right;">Part IPM (ch&egrave;que)</th></tr></thead><tbody>';
+        echo '<table><thead><tr><th>' . e(term('entreprise')) . '</th><th style="text-align:right;">Nb PEC</th><th style="text-align:right;">Montant Total</th><th style="text-align:right;">Part IPM (ch&egrave;que)</th></tr></thead><tbody>';
         foreach ($grouped as $g) {
             echo '<tr><td style="font-weight:600;">' . e($g['entreprise_nom']) . '</td>';
             echo '<td style="text-align:right;">' . $g['nb_pec'] . '</td>';

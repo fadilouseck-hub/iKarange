@@ -177,6 +177,7 @@ function route(string $uri, string $method): void
         'POST /api/tiers-payant/facture-submit' => 'api/tiers-payant/facture-submit.php',
         'GET /api/tiers-payant/facture-doc/{id}' => 'api/tiers-payant/facture-document.php',
         'GET /api/tiers-payant/factures'        => 'api/tiers-payant/factures.php',
+        'GET /api/tiers-payant/lookup'          => 'api/tiers-payant/lookup.php',
         'GET /api/tiers-payant/actes'           => 'api/tiers-payant/actes.php',
         'GET /api/tiers-payant/medicaments'     => 'api/tiers-payant/medicaments.php',
         'GET /api/tiers-payant/ordonnances'     => 'api/tiers-payant/ordonnances.php',

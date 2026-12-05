@@ -3,7 +3,12 @@
 /**
  * POST /api/pec
  * Create a new prise en charge.
+ * Optional acte_id: an act of the organization's nomenclature (active, of this type of care), stored as a snapshot
+ * (acte_id, acte_code, acte_libelle); an amount above its tariff follows TiersPayant::tariffPolicy() (default: flagged
+ * in the observations).
  */
+
+require_once basePath('src/core/TiersPayant.php');
 
 $user = requireAuth();
 
@@ -24,17 +29,19 @@ $taux_couverture = (float)($input['taux_couverture'] ?? 80);
 $motif           = trim($input['motif'] ?? '');
 $statut          = trim($input['statut'] ?? 'en_attente');
 $observations    = trim($input['observations'] ?? '');
+$acte_id         = (int)($input['acte_id'] ?? 0);
 
 // Sub-types exist only for maternité: any other is dropped, so the barème line and the ceiling's consumption key
 // always belong to the type of care.
-if (!($type_acte === 'maternite' && in_array($sous_type_acte, ['maternite_simple', 'maternite_multiple', 'maternite_chirurgicale', 'maternite_suivi'], true))) {
-    $sous_type_acte = '';
-}
+$sous_type_acte = TiersPayant::normaliseSousType($type_acte, $sous_type_acte);
 
 // Validation
 $errors = [];
 if (!$adherent_id)    $errors[] = "L'adhérent est requis";
 if (!$prestataire_id) $errors[] = 'Le prestataire est requis';
+if (!isset(TiersPayant::TYPES_ACTE[$type_acte])) $errors[] = "Type d'acte invalide";
+if ($date_soins !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date_soins)) $errors[] = 'Date des soins invalide (format AAAA-MM-JJ attendu)';
+elseif ($date_soins !== '' && !checkdate((int)substr($date_soins, 5, 2), (int)substr($date_soins, 8, 2), (int)substr($date_soins, 0, 4))) $errors[] = 'Date des soins invalide';
 
 if ($errors) {
     jsonResponse(['error' => implode(', ', $errors)], 422);
@@ -53,6 +60,17 @@ $stmt->execute([$prestataire_id, $oid]);
 if (!$stmt->fetch()) {
     jsonResponse(['error' => 'Prestataire introuvable'], 404);
 }
+
+// Act of the nomenclature (optional) and the tariff policy.
+try {
+    $acte = TiersPayant::acteForPec(db(), $oid, $acte_id, $type_acte, $sous_type_acte);
+} catch (InvalidArgumentException $e) {
+    jsonResponse(['error' => $e->getMessage()], 422);
+}
+$tariff = TiersPayant::tariffCheck($acte, $montant_total);
+if ($tariff['error'] !== null) jsonResponse(['error' => $tariff['error']], 422);
+$montant_total = $tariff['montant'];
+$observations = TiersPayant::withFlag($observations, $tariff['flag']);
 
 // Bareme lookup — override taux and enforce ceilings
 $bareme = lookupBareme($adherent_id, $oid, $type_acte, $sous_type_acte);
@@ -91,13 +109,14 @@ $numero = generateNumero('PEC');
 
 $stmt = db()->prepare('
     INSERT INTO prises_en_charge
-        (org_id, numero, adherent_id, prestataire_id, type_acte, sous_type_acte, date_soins,
+        (org_id, numero, adherent_id, prestataire_id, type_acte, sous_type_acte, acte_id, acte_code, acte_libelle, date_soins,
          montant_total, taux_couverture, part_ipm, part_adherent, motif, statut, observations)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ');
 $stmt->execute([
     $oid, $numero, $adherent_id, $prestataire_id, $type_acte,
-    $sous_type_acte ?: null, $date_soins ?: null, $montant_total, $taux_couverture,
+    $sous_type_acte ?: null, $acte['id'] ?? null, $acte['code'] ?? null, $acte['libelle'] ?? null,
+    $date_soins ?: null, $montant_total, $taux_couverture,
     $part_ipm, $part_adherent, $motif, $statut, $observations,
 ]);
 

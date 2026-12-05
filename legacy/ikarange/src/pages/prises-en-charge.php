@@ -1,4 +1,5 @@
 <?php
+require_once basePath('src/core/TiersPayant.php');
 $user = requireAuth();
 $pageTitle = 'Prises en charge';
 $activeTab = 'pec';
@@ -68,7 +69,12 @@ require basePath('src/views/layout.php');
                   <div class="row-sub" x-text="item.entreprise_nom || ''"></div>
                 </td>
                 <td x-text="item.prestataire_nom || '—'"></td>
-                <td x-text="formatTypeActe(item.type_acte)"></td>
+                <td>
+                  <span x-text="formatTypeActe(item.type_acte)"></span>
+                  <template x-if="acteText(item)"><div class="row-sub" x-text="acteText(item)"></div></template>
+                  <template x-if="item.ordonnance_numero"><div class="row-sub" x-text="'Ordonnance ' + item.ordonnance_numero"></div></template>
+                  <template x-if="item.teleconsultation_numero"><div class="row-sub" x-text="'Téléconsultation ' + item.teleconsultation_numero"></div></template>
+                </td>
                 <td>
                   <div style="font-weight:600;" x-text="fmtMoney(item.montant_total)"></div>
                   <div class="row-sub" x-text="'IPM: ' + fmtMoney(item.part_ipm)"></div>
@@ -143,7 +149,7 @@ require basePath('src/views/layout.php');
               </div>
               <div class="col-md-4" x-show="form.type_acte === 'maternite'" x-cloak>
                 <label class="form-label">Sous-type</label>
-                <select class="form-select" x-model="form.sous_type_acte" @change="onActTypeChange()">
+                <select class="form-select" x-model="form.sous_type_acte" @change="onSousTypeChange()">
                   <option value="maternite_simple">Accouchement simple</option>
                   <option value="maternite_multiple">Accouchement multiple</option>
                   <option value="maternite_chirurgicale">Accouchement chirurgical</option>
@@ -153,6 +159,25 @@ require basePath('src/views/layout.php');
               <div :class="form.type_acte === 'maternite' ? 'col-md-4' : 'col-md-6'">
                 <label class="form-label">Date des soins</label>
                 <input type="date" class="form-control" x-model="form.date_soins" @change="lookupBareme()">
+              </div>
+            </div>
+
+            <!-- Acte (nomenclature of the organization; free choice when the act is not listed) -->
+            <div class="mb-3">
+              <label class="form-label">Acte</label>
+              <input type="text" class="form-control form-control-sm mb-1" placeholder="Filtrer les actes (code ou libell&eacute;)..."
+                     x-model="acteFilter" x-show="actes.length > 15" x-cloak>
+              <select class="form-select" x-model="form.acte_id" @change="onActeChange()">
+                <option value="">Autre (hors nomenclature)</option>
+                <template x-for="a in actesVisibles" :key="a.id">
+                  <option :value="String(a.id)" x-text="acteOption(a)" :selected="String(a.id) === String(form.acte_id)"></option>
+                </template>
+              </select>
+              <div class="row-sub" style="margin-top:0.25rem;" x-show="!actesLoading && actes.length === 0" x-cloak>
+                Aucun acte de ce type dans la nomenclature : saisissez le montant librement.
+              </div>
+              <div style="margin-top:0.35rem;font-size:0.78rem;color:#9a5b00;" x-show="tarifDepasse" x-cloak>
+                <i class="bx bx-error-circle"></i> <span x-text="tarifMessage"></span>
               </div>
             </div>
 
@@ -200,6 +225,8 @@ require basePath('src/views/layout.php');
                 <label class="form-label">Montant total F CFA</label>
                 <input type="number" class="form-control" x-model.number="form.montant_total" min="0"
                        @input="calcParts()">
+                <div class="row-sub" x-show="acteChoisi && acteChoisi.montant > 0" x-cloak
+                     x-text="acteChoisi ? 'Tarif de la nomenclature : ' + fmtMoney(acteChoisi.montant) : ''"></div>
               </div>
               <div class="col-md-6">
                 <label class="form-label">Taux de couverture %</label>
@@ -273,12 +300,19 @@ function pecPage() {
     search: '',
     filterStatut: '',
     baremeInfo: null,
+    // Acts of the nomenclature for the chosen type of care (GET /api/actes?usage=pec), cached per type.
+    actes: [],
+    actesCache: {},
+    actesLoading: false,
+    acteFilter: '',
+    tariffPolicy: <?= json_encode(TiersPayant::tariffPolicy(), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>,
 
     form: {
       adherent_id: '',
       prestataire_id: '',
       type_acte: 'consultation',
       sous_type_acte: '',
+      acte_id: '',
       date_soins: '',
       montant_total: 0,
       taux_couverture: 80,
@@ -330,7 +364,78 @@ function pecPage() {
       } else if (!this.form.sous_type_acte) {
         this.form.sous_type_acte = 'maternite_simple';
       }
+      this.form.acte_id = '';
+      this.acteFilter = '';
+      this.loadActes();
       await this.lookupBareme();
+    },
+
+    async onSousTypeChange() {
+      const a = this.acteChoisi;
+      if (a && a.sous_type_acte && a.sous_type_acte !== this.form.sous_type_acte) this.form.acte_id = '';
+      await this.lookupBareme();
+    },
+
+    async loadActes() {
+      const type = this.form.type_acte;
+      if (this.actesCache[type]) { this.actes = this.actesCache[type]; return; }
+      this.actes = [];
+      this.actesLoading = true;
+      try {
+        const res = await api('/api/actes?usage=pec&type_acte=' + encodeURIComponent(type));
+        this.actesCache[type] = res.data || [];
+        if (this.form.type_acte === type) this.actes = this.actesCache[type];
+      } catch (e) {
+        this.actes = [];
+      }
+      this.actesLoading = false;
+    },
+
+    get actesVisibles() {
+      const st = this.form.type_acte === 'maternite' ? this.form.sous_type_acte : '';
+      const f = (this.acteFilter || '').trim().toLowerCase();
+      return this.actes.filter(a => (!st || !a.sous_type_acte || a.sous_type_acte === st)
+        && (!f || (a.code + ' ' + a.libelle).toLowerCase().includes(f) || String(a.id) === String(this.form.acte_id)));
+    },
+
+    get acteChoisi() {
+      return this.actes.find(a => String(a.id) === String(this.form.acte_id)) || null;
+    },
+
+    get tarifDepasse() {
+      const a = this.acteChoisi;
+      return !!(a && a.montant > 0 && (this.form.montant_total || 0) > a.montant);
+    },
+
+    get tarifMessage() {
+      const a = this.acteChoisi;
+      if (!a) return '';
+      const base = 'Montant supérieur au tarif de la nomenclature (' + fmtMoney(a.montant) + ')';
+      if (this.tariffPolicy === 'refuser') return base + ' : la prise en charge sera refusée.';
+      if (this.tariffPolicy === 'plafonner') return base + ' : il sera ramené au tarif.';
+      return base + ' : la prise en charge sera signalée dans les observations.';
+    },
+
+    acteOption(a) {
+      return a.code + ' — ' + a.libelle + (a.montant > 0 ? ' — ' + fmtMoney(a.montant) : '');
+    },
+
+    acteText(p) {
+      const code = (p.acte_code || '').trim(), lib = (p.acte_libelle || '').trim();
+      return code && lib ? code + ' — ' + lib : (code || lib);
+    },
+
+    onActeChange() {
+      const a = this.acteChoisi;
+      if (!a) return;
+      if (a.sous_type_acte && this.form.type_acte === 'maternite' && a.sous_type_acte !== this.form.sous_type_acte) {
+        this.form.sous_type_acte = a.sous_type_acte;
+        this.lookupBareme();
+      }
+      if (a.montant > 0) {
+        this.form.montant_total = a.montant;
+        this.calcParts();
+      }
     },
 
     async lookupBareme() {
@@ -360,6 +465,7 @@ function pecPage() {
         prestataire_id: '',
         type_acte: 'consultation',
         sous_type_acte: '',
+        acte_id: '',
         date_soins: '',
         montant_total: 0,
         taux_couverture: 80,
@@ -369,7 +475,10 @@ function pecPage() {
         statut: 'en_attente',
         observations: '',
       };
+      this.acteFilter = '';
+      this.actesCache = {};
       this.loadRefs();
+      this.loadActes();
       this.showModal = true;
     },
 
@@ -381,6 +490,7 @@ function pecPage() {
           prestataire_id: this.form.prestataire_id,
           type_acte: this.form.type_acte,
           sous_type_acte: this.form.sous_type_acte || '',
+          acte_id: this.form.acte_id ? Number(this.form.acte_id) : 0,
           date_soins: this.form.date_soins,
           montant_total: this.form.montant_total,
           taux_couverture: this.form.taux_couverture,
@@ -410,18 +520,7 @@ function pecPage() {
     },
 
     formatTypeActe(t) {
-      const map = {
-        consultation: 'Consultation',
-        analyse: 'Analyse',
-        pharmacie: 'Pharmacie',
-        hospitalisation: 'Hospitalisation',
-        imagerie: 'Imagerie',
-        chirurgie: 'Chirurgie',
-        dentaire: 'Dentaire',
-        optique: 'Optique',
-        maternite: 'Maternite',
-        autre: 'Autre',
-      };
+      const map = <?= json_encode(TiersPayant::TYPES_ACTE, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
       return map[t] || t;
     },
   };

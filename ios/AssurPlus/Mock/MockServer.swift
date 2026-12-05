@@ -968,12 +968,6 @@ actor MockServer: HTTPTransport {
     // MARK: Payments
 
     private func createPayment(_ userId: String, _ create: PaymentCreateRequest) throws -> Payment {
-        guard let method = catalog.paymentMethods.first(where: { $0.code == create.method }) else {
-            throw Failure(status: 422, code: "invalid_method", message: "Moyen de paiement indisponible.")
-        }
-        if method.requiresPhone, create.phone.flatMap(PhoneNumber.e164) == nil {
-            throw Failure(status: 422, code: "invalid_phone", message: "Numéro de téléphone invalide.", fields: ["phone": "Numéro invalide."])
-        }
         let amount: Int
         let policyNumber: String?
         var held = false
@@ -993,6 +987,13 @@ actor MockServer: HTTPTransport {
             policyNumber = policy.summary.number
         } else {
             throw notFound
+        }
+        // As the server: the contract, then the amount due (409 already_paid), then the method and the phone.
+        guard let method = catalog.paymentMethods.first(where: { $0.code == create.method }) else {
+            throw Failure(status: 422, code: "invalid_method", message: "Moyen de paiement indisponible.")
+        }
+        if method.requiresPhone, create.phone.flatMap(PhoneNumber.e164) == nil {
+            throw Failure(status: 422, code: "invalid_phone", message: "Numéro de téléphone invalide.", fields: ["phone": "Numéro invalide."])
         }
         let id = nextId("pay")
         let payment = Payment(

@@ -43,16 +43,27 @@ private struct PrescriptionsContent: View {
 /// Number to show at the pharmacy, prescriber, medicines with dosage and what is left to collect. No prices.
 private struct PrescriptionCard: View {
     let prescription: Prescription
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.m) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                     Text("N° à présenter à la pharmacie").font(.caption).foregroundStyle(DS.Palette.textSecondary)
-                    Text(verbatim: prescription.number)
-                        .font(.system(.title3, design: .monospaced).weight(.bold))
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("prescription.number.\(prescription.id)")
+                    HStack(spacing: DS.Spacing.s) {
+                        Text(verbatim: prescription.number)
+                            .font(.system(.title3, design: .monospaced).weight(.bold))
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("prescription.number.\(prescription.id)")
+                        Button(action: copyNumber) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(copied ? DS.Palette.success : DS.Palette.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? Text("Numéro copié") : Text("Copier le numéro"))
+                        .accessibilityIdentifier("prescription.copy.\(prescription.id)")
+                    }
                 }
                 Spacer()
                 StatusBadge(prescription.status)
@@ -97,6 +108,16 @@ private struct PrescriptionCard: View {
             }
         }
         .card()
+    }
+
+    /// The pharmacy needs the number: copy it (the text is also selectable).
+    private func copyNumber() {
+        UIPasteboard.general.string = prescription.number
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
     }
 
     private func dispensingText(_ d: Prescription.Dispensing) -> String {

@@ -634,10 +634,10 @@ struct SubscriptionTests {
         #expect(application.state == .submitted)
         #expect(application.payment?.held?.amount == total && application.payment?.canPayNow == false)
         #expect(try await env.api.payments().first?.purposeLabel == "Souscription — paiement mis en attente")
-        // A second payment while one is held: the server refuses (409) with its message.
+        // A second payment while one is held: the server refuses (409) with its message, before checking the phone.
         let policyId = try #require(application.payment?.policyId)
         await #expect(throws: APIError.server(status: 409, code: "already_paid", message: "Ce contrat est déjà payé.", fields: [:])) {
-            _ = try await env.api.createPayment(PaymentCreateRequest(policyId: policyId, method: "wave", phone: "+221781112233", purpose: "subscription", returnURL: "assurplus://payment"))
+            _ = try await env.api.createPayment(PaymentCreateRequest(policyId: policyId, method: "wave", phone: nil, purpose: "subscription", returnURL: "assurplus://payment"))
         }
         // Reopened: the status screen, not the payment.
         #expect(await loadedModel(env).step == .submitted)
@@ -673,6 +673,24 @@ struct SubscriptionTests {
         await flow.paymentSucceeded()
         #expect(flow.step == .paid)
         #expect(try await env.api.application()?.status.code == "active")
+    }
+
+    @Test func lowerApprovalActivatesAndHomeShowsTheRefund() async throws {
+        let server = MockServer(latency: .zero)
+        let (env, model, total) = try await heldPayment(server)
+        let number = try #require(model.application?.number)
+        try await server.staffApprove(applicationNumber: number, total: total - 10_000)
+        let active = try #require(try await env.api.application())
+        #expect(active.status.code == "active" && active.payment?.refund?.amount == 10_000)
+        // Home: the contract card, plus the refund still owed (the application card is gone once active).
+        await env.session.refreshUser()
+        let home = HomeModel(env: env)
+        await home.load()
+        #expect(!home.showsApplication && home.checksRefund)
+        #expect(home.activeApplicationWithRefund?.payment?.refund?.amount == 10_000)
+        try await server.staffMarkRefunded(applicationNumber: number)
+        await home.load()
+        #expect(home.activeApplicationWithRefund?.payment?.refund?.isDone == true)
     }
 
     @Test func refusalAfterAHeldPaymentOwesARefund() async throws {

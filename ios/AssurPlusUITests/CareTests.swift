@@ -9,7 +9,13 @@ final class CareTests: XCTestCase {
         app.descendants(matching: .any)["home.policyCard"].firstMatch.waitToExist()
         app.swipeUp()
         app.buttons["home.action.prescriptions"].waitToExist().tap()
-        app.staticTexts["prescription.number.ord_1"].waitToExist()
+        let number = app.staticTexts["prescription.number.ord_1"].waitToExist()
+        XCTAssertTrue(number.label.hasPrefix("ORD-"), number.label)
+        // The pharmacy needs the number: one tap copies it.
+        let copy = app.buttons["prescription.copy.ord_1"]
+        XCTAssertEqual(copy.label, L("Copier le numéro", "Copy the number"))
+        copy.tap()
+        waitUntil(5, { copy.label == L("Numéro copié", "Number copied") }, message: "number copied")
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'FCFA'")).firstMatch.exists, "no prices")
         screenshot(app, "30-prescriptions")
         app.navigationBars.buttons.element(boundBy: 0).tap()

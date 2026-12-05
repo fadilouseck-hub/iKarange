@@ -21,9 +21,23 @@ final class HomeModel {
         return policy.status.code == "pending_payment"
     }
 
+    /// Active contract of a principal member: the application is read only for a refund still owed (paid before the
+    /// decision, more than the accepted premium). Members who did not apply online get an error, never shown.
+    var checksRefund: Bool {
+        guard !showsApplication, session.user?.role == .principal else { return false }
+        return dashboard.value?.policy?.status.code == "active"
+    }
+
+    /// Refund owed on the application that created the active contract, shown under the contract card.
+    var activeApplicationWithRefund: Application? {
+        guard checksRefund, let application = application.value?.application, application.state == .active,
+              application.payment?.refund != nil else { return nil }
+        return application
+    }
+
     func load() async {
         await dashboard.load()
-        if showsApplication { await application.load() }
+        if showsApplication || checksRefund { await application.load() }
     }
 
     func refresh() async {
@@ -115,6 +129,9 @@ private struct DashboardSections: View {
                 }
             } else if let policy = data.policy {
                 PolicyCard(policy: policy, memberNumber: data.memberNumber)
+                if let application = model.activeApplicationWithRefund {
+                    ApplicationPaymentStatus(application: application) {}.card()
+                }
             }
 
             if let limits = data.limits { LimitsCard(limits: limits) }

@@ -44,10 +44,18 @@ internal fun DocumentsStep(model: SubscriptionViewModel) {
     var showPicker by remember { mutableStateOf(false) }
     Column(Modifier.testTag("documents.list"), verticalArrangement = Arrangement.spacedBy(DS.Spacing.l)) {
         Text(t("Pièces à fournir"), style = DS.Typography.title, color = DS.Palette.textPrimary)
-        Text(
-            t("Une photo par bénéficiaire, la pièce d'identité des adultes, l'extrait de naissance ou la CNI des mineurs. Le carnet de vaccination est facultatif."),
-            style = DS.Typography.callout, color = DS.Palette.textSecondary,
-        )
+        // What is asked, and whether it is required, comes from the server (staff settings).
+        model.questionnaire?.documents?.forEach { rule ->
+            val audience = when (rule.appliesTo) {
+                "adult" -> t("Adultes")
+                "minor" -> t("Mineurs")
+                else -> t("Tous les bénéficiaires")
+            }
+            Text(
+                "• ${rule.label} · ${if (rule.required) t("Obligatoire") else t("Facultatif")} (${audience.lowercase()})",
+                style = DS.Typography.callout, color = DS.Palette.textSecondary,
+            )
+        }
         model.members.forEach { member ->
             Column(Modifier.card(), verticalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
                 Text(member.fullName, style = DS.Typography.headline, color = DS.Palette.textPrimary)

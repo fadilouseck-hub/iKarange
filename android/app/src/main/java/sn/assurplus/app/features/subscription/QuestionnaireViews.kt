@@ -117,14 +117,22 @@ private fun QuestionAttachment(model: SubscriptionViewModel, ref: String, questi
             sym(if (document == null) "doc.badge.plus" else "checkmark.circle.fill"), null,
             tint = if (document == null) DS.Palette.textSecondary else DS.Palette.success, modifier = Modifier.size(24.dp),
         )
+        // A required attachment (server setting) blocks "Continuer" until a file is joined.
+        val requiredMissing = document == null && progress == null && question.required
         Text(
             when {
                 progress != null -> t("Envoi en cours…")
                 document != null -> document.fileName ?: t("Document reçu")
+                requiredMissing -> t("Obligatoire")
                 else -> t("Aucun fichier joint")
             },
-            style = DS.Typography.caption, color = if (document != null && progress == null) DS.Palette.success else DS.Palette.textSecondary,
-            modifier = Modifier.weight(1f),
+            style = if (requiredMissing) DS.Typography.caption.copy(fontWeight = FontWeight.SemiBold) else DS.Typography.caption,
+            color = when {
+                document != null && progress == null -> DS.Palette.success
+                requiredMissing -> DS.Palette.warning
+                else -> DS.Palette.textSecondary
+            },
+            modifier = Modifier.weight(1f).testTag("question.$ref.${question.id}.status"),
         )
         val focus = LocalFocusManager.current
         TextLink(if (document == null) t("Joindre") else t("Remplacer"), { focus.clearFocus(); picking = true }, enabled = progress == null, tag = "question.$ref.${question.id}.attach")

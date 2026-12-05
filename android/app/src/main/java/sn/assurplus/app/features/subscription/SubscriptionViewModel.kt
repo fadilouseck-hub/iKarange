@@ -398,7 +398,9 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
         val questionnaire = questionnaire ?: return emptyList()
         val member = members.getOrNull(page) ?: return SubscriptionRules.incompleteGeneral(questionnaire, answersOf(GENERAL))
         val age = member.age ?: return emptyList()
+        // An attachment question is answered by its uploaded file (required or not: the server's setting).
         return SubscriptionRules.incompleteQuestions(questionnaire, member.gender, age, answersOf(member.ref))
+            .filterNot { it.kind == QuestionKind.document && document(member.ref, it.documentKind ?: "other") != null }
     }
 
     private fun pageComplete(page: Int): Boolean =
@@ -412,8 +414,7 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
 
     /** Documents asked per beneficiary, as the server lists them (or derived from the questionnaire before the first save). */
     fun requiredDocuments(member: MemberDraft): List<RequiredDocument> {
-        // Attachments are optional in the app, even when an older server still marks them required.
-        val fromServer = application?.requiredDocuments.orEmpty().filter { it.memberRef == member.ref }.map { it.copy(required = false) }
+        val fromServer = application?.requiredDocuments.orEmpty().filter { it.memberRef == member.ref }
         if (fromServer.isNotEmpty()) return fromServer
         val questionnaire = questionnaire ?: return emptyList()
         val age = member.age ?: return emptyList()

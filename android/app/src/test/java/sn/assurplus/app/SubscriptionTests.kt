@@ -2,6 +2,9 @@ package sn.assurplus.app
 
 import android.content.SharedPreferences
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.decodeFromString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -56,6 +59,22 @@ import java.time.LocalDate
 private fun fixture(name: String): String = File("src/main/assets/mock/$name.json").readText()
 
 private val subscriptionFixture: MockSubscriptionFixture by lazy { JsonCoding.json.decodeFromString(fixture("mock-subscription")) }
+
+/** The subscription fixture with staff settings changed, e.g. `"documentRules" to """{"photo":{"required":true}}"""` (merged per key). */
+private fun subscriptionFixtureJson(vararg settings: Pair<String, String>): String {
+    val root = JsonCoding.json.parseToJsonElement(fixture("mock-subscription")).jsonObject
+    val current = root.getValue("settings").jsonObject
+    val edited = current.toMutableMap()
+    for ((key, json) in settings) {
+        val value = JsonCoding.json.parseToJsonElement(json)
+        val old = current[key]
+        edited[key] = if (value is JsonObject && old is JsonObject) JsonObject(old + value) else value
+    }
+    return JsonObject(root + ("settings" to JsonObject(edited))).toString()
+}
+
+private fun engineWith(vararg settings: Pair<String, String>) =
+    SubscriptionEngine(JsonCoding.json.decodeFromString<MockSubscriptionFixture>(subscriptionFixtureJson(*settings)))
 
 private fun yearsAgo(years: Long) = LocalDay.of(LocalDate.now().minusYears(years).minusDays(10))
 
@@ -257,6 +276,44 @@ class SubscriptionEngineTests {
         assertEquals(SubscriptionEngine.Decision.review, toDefine.decision)
     }
 
+    @Test fun medicalCaseActionsAreStaffSettings() {
+        // Case 2 set to a 10 % surcharge: myopia (level 2) now costs 10 %.
+        val case2 = engineWith("medicalCases" to """{"2":{"action":"surcharge","rate":10}}""")
+        val myopia = case2.estimate(serenite, listOf(member("m1", MemberRelation.principal, 30, Gender.male, yes("yeux", "myopie")))).members.single()
+        assertEquals(listOf("Questionnaire médical (cas 2)" to 10), myopia.surcharges.map { it.label to it.rate })
+        assertEquals(18_000L, myopia.surchargeAmount)
+        // Case 3 set to review: no surcharge, the file goes to the insurer.
+        val case3 = engineWith("medicalCases" to """{"3":{"action":"review"}}""")
+        val heart = case3.estimate(serenite, listOf(member("m1", MemberRelation.principal, 30, Gender.male, yes("coeur", "hypertension"))))
+        assertEquals(SubscriptionEngine.Decision.review, heart.decision)
+        assertTrue(heart.members.single().surcharges.isEmpty())
+        assertTrue(heart.members.single().messages.any { it.text == "Étude complémentaire par l'assureur." })
+        // Case 4 set to none: drépanocytose no longer refuses (kept as an exclusion).
+        val case4 = engineWith("medicalCases" to """{"4":{"action":"none"}}""")
+        val sickle = case4.estimate(serenite, listOf(member("m1", MemberRelation.principal, 30, Gender.male, yes("sang", "drepanocytose")))).members.single()
+        assertTrue(sickle.eligible)
+        assertEquals(listOf("Drépanocytose"), sickle.exclusions)
+    }
+
+    @Test fun biometricReviewThresholdsAreStaffSettings() {
+        val overweight = member("m1", MemberRelation.principal, 30, Gender.male, SubscriptionAnswer("weightKg", "80"), SubscriptionAnswer("heightCm", "170"))
+        assertEquals(SubscriptionEngine.Decision.standard, engine.estimate(serenite, listOf(overweight)).decision) // BMI 27.7 < 40
+        val stricter = engineWith("biometrics" to """{"bmi":{"underweight":18.5,"overweight":25,"obese":30,"review":27}}""")
+        assertEquals(SubscriptionEngine.Decision.review, stricter.estimate(serenite, listOf(overweight)).decision)
+        val pressure = member("m1", MemberRelation.principal, 30, Gender.male, SubscriptionAnswer("bloodPressure", "15/9"))
+        assertEquals(SubscriptionEngine.Decision.standard, engine.estimate(serenite, listOf(pressure)).decision)
+        val bp = engineWith("biometrics" to """{"bloodPressure":{"high":[140,90],"veryHigh":[160,100],"review":[150,95]}}""")
+        assertEquals(SubscriptionEngine.Decision.review, bp.estimate(serenite, listOf(pressure)).decision)
+    }
+
+    @Test fun documentRulesAndAdultAgeShapeTheQuestionnaire() {
+        assertTrue(engine.questionnaire.documents.none { it.required })
+        val strict = engineWith("documentRules" to """{"photo":{"required":true},"vaccins":{"required":true}}""", "adultAge" to "21")
+        assertEquals(listOf("photo"), strict.questionnaire.documents.filter { it.required }.map { it.kind })
+        assertTrue(strict.questionnaire.sections.flatMap { it.questions }.first { it.id == "vaccins" }.required)
+        assertEquals(21, strict.questionnaire.adultAge)
+    }
+
     @Test fun biometricAlertsAndMissingPricesGoToReview() {
         val obese = member("m1", MemberRelation.principal, 30, Gender.male, SubscriptionAnswer("weightKg", "130"), SubscriptionAnswer("heightCm", "170"))
         assertEquals(SubscriptionEngine.Decision.review, engine.estimate(serenite, listOf(obese)).decision)
@@ -333,8 +390,11 @@ private val testTenant = Tenant(
     colors = Tenant.Colors("003D2E", "0B5A45", "00C896", "007A5E"),
 )
 
-private fun mockEnvironment(transport: (HttpTransport) -> HttpTransport = { it }): AppEnvironment {
-    val server = MockServer({ fixture(it) }, latencyMs = 0)
+private fun mockEnvironment(
+    vararg settings: Pair<String, String>,
+    transport: (HttpTransport) -> HttpTransport = { it },
+): AppEnvironment {
+    val server = MockServer({ if (it == "mock-subscription" && settings.isNotEmpty()) subscriptionFixtureJson(*settings) else fixture(it) }, latencyMs = 0)
     val api = AssurApi(APIClient(MockServer.BASE_URL, transport(server), InMemoryTokenStore()))
     val prefs = MapPreferences()
     return AppEnvironment(
@@ -361,6 +421,7 @@ class SubscriptionFlowTests {
         val ref = member?.ref ?: SubscriptionViewModel.GENERAL
         val questions = if (member != null) sections(member).flatMap { it.questions } else questionnaire.general
         for (question in questions) {
+            if (question.kind == QuestionKind.document) continue // answered by its uploaded file
             val value = overrides[question.id] ?: when {
                 question.kind == QuestionKind.boolean || question.kind == QuestionKind.pathologies -> "false"
                 question.id == "heightCm" -> if ((member?.age ?: 30) >= 18) "168" else "110"
@@ -537,6 +598,56 @@ class SubscriptionFlowTests {
         val old = SubscriptionViewModel(withMaxSpouses(null), backgroundScope)
         old.load()
         assertEquals(SubscriptionViewModel.DEFAULT_MAX_SPOUSES, old.maxSpouses)
+    }
+
+    @Test fun requiredDocumentsBlockContinuerUntilProvided() = runTest {
+        val env = mockEnvironment("documentRules" to """{"photo":{"required":true},"vaccins":{"required":true}}""")
+        val model = SubscriptionViewModel(env, backgroundScope)
+        model.load()
+        model.fillAccount("strict@example.com")
+        model.next()
+        model.next() // formula
+        model.next() // the applicant alone
+        // The vaccination attachment is required: the page is complete only once the file is joined.
+        model.answerPage()
+        assertFalse(model.canContinue)
+        assertEquals(listOf("vaccins"), model.currentPageMissing.map { it.id })
+        model.uploadDocument("m1", "vaccination", photo)
+        assertNull(model.error)
+        assertTrue(model.canContinue)
+        model.next()
+        model.answerPage()
+        model.next()
+        assertEquals(Step.documents, model.step)
+        // The photo is required: Continuer is blocked and the hint lists it.
+        assertFalse(model.documentsComplete)
+        assertFalse(model.canContinue)
+        assertEquals(1, model.missingDocuments.size)
+        assertTrue(model.missingDocuments.single().startsWith("Photo"))
+        model.uploadDocument("m1", "photo", photo)
+        assertTrue(model.documentsComplete)
+        assertTrue(model.canContinue)
+    }
+
+    @Test fun caseSetToReviewWaitsForTheInsurer() = runTest {
+        val env = mockEnvironment("medicalCases" to """{"3":{"action":"review"}}""")
+        val model = SubscriptionViewModel(env, backgroundScope)
+        model.load()
+        model.fillAccount("case3@example.com")
+        model.next()
+        model.next()
+        model.next()
+        model.answerPage(overrides = mapOf("coeur" to "true"), items = mapOf("coeur" to "hypertension"))
+        model.next()
+        model.answerPage()
+        model.next()
+        model.next() // documents (optional)
+        assertEquals(SubscriptionEngine.Decision.review, model.application!!.estimate!!.decision)
+        model.next()
+        model.acceptedDeclaration = true
+        model.next()
+        assertEquals(Step.submitted, model.step) // not straight to payment
+        assertEquals(Application.Status.submitted, model.application?.status?.code)
     }
 
     @Test fun reviewDecisionIsNotAutoApproved() = runTest {

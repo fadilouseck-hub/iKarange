@@ -71,11 +71,37 @@ data class MockSubscriptionFixture(
         val ageRules: AgeRules,
         val memberNumberPrefix: String = "ASP",
         val maxSurchargedFamilies: Int = 2,
-        /** Medical questionnaire case 3: one flat surcharge (%) (server setting `medicalSurchargeRate`). */
-        val medicalSurchargeRate: Int = 25,
+        /** Spouses allowed per application (staff setting). */
+        val maxSpouses: Int = 4,
+        /** Age of majority: adult documents and questions (staff setting). */
+        val adultAge: Int = 18,
+        /** Action per medical case "1"…"4" (staff setting): none | surcharge (rate) | review | refuse. */
+        val medicalCases: Map<String, MedicalCase> = mapOf(
+            "1" to MedicalCase("none"), "2" to MedicalCase("none"), "3" to MedicalCase("surcharge", 25), "4" to MedicalCase("refuse"),
+        ),
+        /** Biometric thresholds (staff setting); only `review` levels change the decision. */
+        val biometrics: Biometrics = Biometrics(),
+        /** `required` per document kind, and per attachment question id (staff setting). */
+        val documentRules: Map<String, DocumentRule> = emptyMap(),
         /** An application that needs no medical review is approved at submission (server setting `autoApprove`). */
         val autoApprove: Boolean = true,
     )
+
+    @Serializable
+    data class MedicalCase(val action: String, val rate: Int? = null)
+
+    @Serializable
+    data class Biometrics(val bmi: Bmi = Bmi(), val bloodPressure: BloodPressure = BloodPressure())
+
+    @Serializable
+    data class Bmi(val underweight: Double = 18.5, val overweight: Double = 25.0, val obese: Double = 30.0, val review: Double = 40.0)
+
+    /** [systolic, diastolic] thresholds. */
+    @Serializable
+    data class BloodPressure(val high: List<Int> = listOf(140, 90), val veryHigh: List<Int> = listOf(160, 100), val review: List<Int> = listOf(180, 110))
+
+    @Serializable
+    data class DocumentRule(val required: Boolean = false)
 
     @Serializable
     data class AgeRules(
@@ -84,7 +110,6 @@ data class MockSubscriptionFixture(
         val surchargeFromAge: Int,
         val surchargeToAge: Int,
         val surchargeRate: Int,
-        val maxSpouses: Int = 4,
     )
 }
 
@@ -110,10 +135,28 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         "tabac" to "Tabac", "alcool" to "Alcool", "hospitalisation" to "Hospitalisation", "operation" to "Opération chirurgicale",
     )
 
-    val questionnaire: SubscriptionQuestionnaire get() = fixture.questionnaire
+    /**
+     * `GET subscription/questionnaire` as the server builds it: the staff settings fill in the age of majority, the
+     * spouse limit and whether each document / attachment question is required.
+     */
+    val questionnaire: SubscriptionQuestionnaire by lazy {
+        val settings = fixture.settings
+        val base = fixture.questionnaire
+        fun required(key: String?, current: Boolean) = key?.let { settings.documentRules[it]?.required } ?: current
+        base.copy(
+            adultAge = settings.adultAge,
+            rules = base.rules?.copy(maxSpouses = settings.maxSpouses),
+            sections = base.sections.map { section ->
+                section.copy(questions = section.questions.map { q ->
+                    if (q.kind == QuestionKind.document) q.copy(required = required(q.id, q.required)) else q
+                })
+            },
+            documents = base.documents.map { it.copy(required = required(it.kind, it.required)) },
+        )
+    }
 
-    /** Spouses allowed per application: the fixture's (staff) setting, as the server. */
-    val maxSpouses: Int get() = questionnaire.rules?.maxSpouses ?: fixture.settings.ageRules.maxSpouses
+    /** Spouses allowed per application: the staff setting, as the server. */
+    val maxSpouses: Int get() = fixture.settings.maxSpouses
 
     fun formula(id: String?): MockSubscriptionFixture.Formula? = fixture.formulas.firstOrNull { it.id == id }
 
@@ -160,8 +203,9 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         val applicable = SubscriptionRules.applicableSections(questionnaire, member.gender, age).flatMap { it.questions }
         val exclusions = mutableListOf<String>()
         var medicalReview = false
-        // Levels of the items declared "oui" (null = to assess); pathology family → (level ≤ 3, highest level-3 rate).
+        // Levels of the items declared "oui" (null = to assess) with their labels; pathology family → (level ≤ 3, highest level-3 rate).
         val levels = mutableListOf(1)
+        val labelsByLevel = mutableMapOf<Int, MutableList<String>>()
         val families = linkedMapOf<String, Pair<Int, Int>>()
 
         fun score(item: MockSubscriptionFixture.Matrix.Item?, label: String) {
@@ -172,7 +216,7 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
                 item.level3Rate != null -> 3
                 else -> null
             }
-            if (level == null) medicalReview = true else levels += level
+            if (level == null) medicalReview = true else { levels += level; labelsByLevel.getOrPut(level) { mutableListOf() } += label }
             if (level == 4) exclusions += label
             if (item == null || item.family in nonPathologyFamilies) return
             val current = families[item.family] ?: (1 to 0)
@@ -203,25 +247,32 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         val maxFamilies = matrix.rules.maxSurchargedFamilies
         if (families.count { it.value.first == 3 } > maxFamilies) review = true
 
-        // Insurer rule (server Engine.php): the medical case is the highest level declared. Cases 1 and 2 keep the
-        // premium, case 3 adds one flat surcharge, case 4 refuses the beneficiary.
+        // Insurer rule (staff setting `medicalCases`): the medical case is the highest level declared, and its action
+        // applies: none, one flat surcharge, review by the insurer, or refusal. (A refused beneficiary whom staff accept
+        // keeps the surcharge of the highest lower case set to surcharge: the mock has no staff decision.)
         val case = levels.max()
-        if (case == 4 && eligible) {
-            eligible = false
-            val listed = exclusions.distinct().takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { " : $it" }.orEmpty()
-            messages += Message(Message.Level.error, "Souscription refusée (questionnaire médical, cas 4)$listed.")
+        val medical = fixture.settings.medicalCases[case.toString()] ?: MockSubscriptionFixture.MedicalCase("none")
+        when (medical.action) {
+            "refuse" -> if (eligible) {
+                eligible = false
+                val listed = labelsByLevel[case].orEmpty().distinct().takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { " : $it" }.orEmpty()
+                messages += Message(Message.Level.error, "Souscription refusée (questionnaire médical, cas $case)$listed.")
+            }
+            "review" -> medicalReview = true // reason for staff: "Questionnaire médical (cas N)"
         }
 
-        // Biometrics (adults, informative flags; alert levels go to review).
+        // Biometrics (adults, informative flags; the staff `review` thresholds go to review).
+        val thresholds = fixture.settings.biometrics
         if (age >= questionnaire.adultAge) {
             val height = answers["heightCm"]?.value?.let(SubscriptionRules::number)
             val weight = answers["weightKg"]?.value?.let(SubscriptionRules::number)
             if (height != null && weight != null && height > 0) {
                 val bmi = weight / ((height / 100) * (height / 100))
-                if (bmi >= 40) medicalReview = true
+                if (bmi >= thresholds.bmi.review) medicalReview = true
             }
             answers["bloodPressure"]?.value?.let(SubscriptionRules::bloodPressure)?.let { (systolic, diastolic) ->
-                if (systolic >= 180 || diastolic >= 110) medicalReview = true
+                val (reviewSystolic, reviewDiastolic) = thresholds.bloodPressure.review
+                if (systolic >= reviewSystolic || diastolic >= reviewDiastolic) medicalReview = true
             }
         }
         // Consistency: electrophoresis SS without a declared sickle-cell disease.
@@ -231,7 +282,7 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         if (medicalReview) review = true
 
         val surcharges = mutableListOf<Estimate.Surcharge>()
-        if (3 in levels) surcharges += Estimate.Surcharge("Questionnaire médical (cas 3)", fixture.settings.medicalSurchargeRate)
+        if (medical.action == "surcharge" && (medical.rate ?: 0) > 0) surcharges += Estimate.Surcharge("Questionnaire médical (cas $case)", medical.rate!!)
         if (age in rules.surchargeFromAge..rules.surchargeToAge) {
             surcharges += Estimate.Surcharge("Âge (${rules.surchargeFromAge}–${rules.surchargeToAge} ans)", rules.surchargeRate)
         }
@@ -310,9 +361,9 @@ class SubscriptionEngine(val fixture: MockSubscriptionFixture) {
         for (member in members) {
             val age = SubscriptionRules.age(member.birthDate, today)
             val answers = member.answers.associateBy { it.questionId }
-            SubscriptionRules.incompleteQuestions(questionnaire, member.gender, age, answers).forEach {
-                missing += "Questionnaire de ${member.firstName} : ${it.label}"
-            }
+            SubscriptionRules.incompleteQuestions(questionnaire, member.gender, age, answers)
+                .filterNot { it.kind == QuestionKind.document && (member.ref to (it.documentKind ?: "other")) in providedDocuments }
+                .forEach { missing += "Questionnaire de ${member.firstName} : ${it.label}" }
         }
         SubscriptionRules.incompleteGeneral(questionnaire, general.associateBy { it.questionId }).forEach {
             missing += "Questions générales : ${it.label}"

@@ -596,7 +596,7 @@ function renderPortalContent(array $presta): void {
               <th>Date soins</th>
               <th>Type acte</th>
               <th>Montant</th>
-              <th>Part IPM</th>
+              <th><?= e(term('part_payeur')) ?></th>
               <th>Part Adh.</th>
               <th>Statut</th>
             </tr>
@@ -1442,7 +1442,7 @@ function renderPortalContent(array $presta): void {
             <div class="stat-value" x-text="fmtMoney(factData.grand_total)"></div>
           </div>
           <div class="stat-card" style="flex:1;min-width:140px;">
-            <div class="stat-label">Part IPM (ch&egrave;ques)</div>
+            <div class="stat-label"><?= e(term('part_payeur')) ?> (ch&egrave;ques)</div>
             <div class="stat-value" style="color:var(--primary-dark);" x-text="fmtMoney(factData.grand_total_ipm)"></div>
           </div>
         </div>
@@ -1457,7 +1457,7 @@ function renderPortalContent(array $presta): void {
             <table class="ik-table" style="margin:0;">
               <thead><tr>
                 <th>N&deg;</th><th>Date</th><th>Adh&eacute;rent</th><th>Acte</th>
-                <th style="text-align:right;">Montant</th><th style="text-align:right;">Part IPM</th>
+                <th style="text-align:right;">Montant</th><th style="text-align:right;"><?= e(term('part_payeur')) ?></th>
               </tr></thead>
               <tbody>
                 <template x-for="p in ent.pecs" :key="p.id">

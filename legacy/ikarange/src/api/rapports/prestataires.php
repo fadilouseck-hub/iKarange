@@ -53,7 +53,7 @@ if (($_GET['format'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="etat-prestataires-' . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
-    fputcsv($out, ['Nom', 'Type', 'Ville', 'Adresse', 'Telephone', 'Email', 'Specialites', 'Statut', 'Nb PEC', 'Total IPM'], ';');
+    fputcsv($out, ['Nom', 'Type', 'Ville', 'Adresse', 'Telephone', 'Email', 'Specialites', 'Statut', 'Nb PEC', term('total_payeur')], ';');
     foreach ($rows as $r) {
         fputcsv($out, [
             $r['nom'], $r['type'], $r['ville'], $r['adresse'],

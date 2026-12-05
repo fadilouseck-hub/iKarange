@@ -128,7 +128,7 @@ if ($format === 'print') {
 
         echo '<div class="ent-title">' . e($group['entreprise_nom']) . ' (' . $group['nb_pec'] . ' prestation(s))</div>';
 
-        echo '<table><thead><tr><th>N&deg;</th><th>Date</th><th>Adh&eacute;rent</th><th>Matricule</th><th>Acte</th><th>Motif</th><th style="text-align:right;">Montant</th><th style="text-align:right;">Part IPM</th></tr></thead><tbody>';
+        echo '<table><thead><tr><th>N&deg;</th><th>Date</th><th>Adh&eacute;rent</th><th>Matricule</th><th>Acte</th><th>Motif</th><th style="text-align:right;">Montant</th><th style="text-align:right;">' . e(term('part_payeur')) . '</th></tr></thead><tbody>';
 
         foreach ($group['pecs'] as $pec) {
             echo '<tr>';
@@ -149,7 +149,7 @@ if ($format === 'print') {
 
         echo '<div class="totals">';
         echo '<div>Total montant: <span class="amount">' . number_format($group['total_montant'], 0, ',', ' ') . ' F</span></div>';
-        echo '<div>Total Part IPM: <span class="amount ipm">' . number_format($group['total_ipm'], 0, ',', ' ') . ' F</span></div>';
+        echo '<div>Total ' . e(term('part_payeur')) . ': <span class="amount ipm">' . number_format($group['total_ipm'], 0, ',', ' ') . ' F</span></div>';
         echo '</div>';
 
         echo '<div class="footer">' . brand('nameHtml') . ' &mdash; ' . e($orgName) . ' | ' . e($prestaName) . ' | Document g&eacute;n&eacute;r&eacute; le ' . date('d/m/Y') . '</div>';
@@ -162,7 +162,7 @@ if ($format === 'print') {
         echo '<div class="header"><div><div class="logo">' . brand('nameHtml') . '</div><div class="org">' . e($orgName) . '</div></div>';
         echo '<div class="right"><strong>RECAPITULATIF</strong><br>' . e($prestaName) . '<br>' . $periodeLabel . '</div></div>';
 
-        echo '<table><thead><tr><th>' . e(term('entreprise')) . '</th><th style="text-align:right;">Nb PEC</th><th style="text-align:right;">Montant Total</th><th style="text-align:right;">Part IPM (ch&egrave;que)</th></tr></thead><tbody>';
+        echo '<table><thead><tr><th>' . e(term('entreprise')) . '</th><th style="text-align:right;">Nb PEC</th><th style="text-align:right;">Montant Total</th><th style="text-align:right;">' . e(term('part_payeur')) . ' (ch&egrave;que)</th></tr></thead><tbody>';
         foreach ($grouped as $g) {
             echo '<tr><td style="font-weight:600;">' . e($g['entreprise_nom']) . '</td>';
             echo '<td style="text-align:right;">' . $g['nb_pec'] . '</td>';

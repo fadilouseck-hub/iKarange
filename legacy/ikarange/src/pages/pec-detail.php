@@ -139,7 +139,7 @@ require basePath('src/views/layout.php');
           </div>
           <div class="col-sm-6 col-md-3">
             <div class="stat-card" style="text-align:center;">
-              <div class="stat-label">Part IPM</div>
+              <div class="stat-label"><?= e(term('part_payeur')) ?></div>
               <div class="stat-value" style="font-size:1.2rem;color:#2e7d32;" x-text="fmtMoney(pec.part_ipm)"></div>
             </div>
           </div>
@@ -216,7 +216,7 @@ require basePath('src/views/layout.php');
             <!-- Part IPM + Part adh&eacute;rent (readonly) -->
             <div class="row g-3 mb-3">
               <div class="col-md-6">
-                <label class="form-label">Part IPM</label>
+                <label class="form-label"><?= e(term('part_payeur')) ?></label>
                 <input type="text" class="form-control" :value="fmtMoney(form.part_ipm)" readonly
                        style="background:#f8f9fa;">
               </div>

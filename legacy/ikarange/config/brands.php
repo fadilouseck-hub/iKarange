@@ -63,6 +63,12 @@ return [
             'beneficiaires'          => 'Bénéficiaires',
             // Who pays the covered part (signature of printed statements)
             'payeur'                 => 'IPM',
+            // Covered part in tables, totals and reports
+            'part_payeur'            => 'Part IPM',
+            'parts_payeur'           => 'parts IPM',
+            'total_payeur'           => 'Total IPM',
+            'depenses_payeur'        => 'Dépenses IPM',
+            'total_depenses_payeur'  => 'Total dépenses IPM',
         ],
     ],
     'assurplus' => [
@@ -112,6 +118,11 @@ return [
             'cette_entreprise'       => 'ce souscripteur',
             'd_entreprises'          => 'de souscripteurs',
             'payeur'                 => 'Compagnie',
+            'part_payeur'            => 'Part compagnie',
+            'parts_payeur'           => 'parts compagnie',
+            'total_payeur'           => 'Total compagnie',
+            'depenses_payeur'        => 'Dépenses compagnie',
+            'total_depenses_payeur'  => 'Total dépenses compagnie',
         ],
     ],
 ];

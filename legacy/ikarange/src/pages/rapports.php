@@ -231,7 +231,7 @@ require basePath('src/views/layout.php');
               <div class="stat-value" x-text="fmtMoney(summary.montant_total)"></div>
             </div>
             <div class="stat-card" style="flex:1;min-width:140px;">
-              <div class="stat-label">Part IPM</div>
+              <div class="stat-label"><?= e(term('part_payeur')) ?></div>
               <div class="stat-value" style="color:var(--primary-dark);" x-text="fmtMoney(summary.total_ipm)"></div>
             </div>
             <div class="stat-card" style="flex:1;min-width:140px;">
@@ -325,7 +325,7 @@ require basePath('src/views/layout.php');
       <table class="ik-table">
         <thead><tr>
           <th>N&deg;</th><th>Date</th><th>Adh&eacute;rent</th><th>Prestataire</th>
-          <th>Acte</th><th>Montant</th><th>Part IPM</th><th>Statut</th>
+          <th>Acte</th><th>Montant</th><th><?= e(term('part_payeur')) ?></th><th>Statut</th>
         </tr></thead>
         <tbody>
           <template x-for="r in reportData.slice(0, 100)" :key="r.numero">
@@ -372,7 +372,7 @@ require basePath('src/views/layout.php');
       <table class="ik-table">
         <thead><tr>
           <th>Nom</th><th>Type</th><th>Ville</th><th>T&eacute;l&eacute;phone</th>
-          <th>Nb PEC</th><th>Total IPM</th><th>Statut</th>
+          <th>Nb PEC</th><th><?= e(term('total_payeur')) ?></th><th>Statut</th>
         </tr></thead>
         <tbody>
           <template x-for="r in reportData.slice(0, 100)" :key="r.nom">
@@ -491,13 +491,13 @@ function rapportsPage() {
         headers = ['Matricule', 'Nom', 'Prenom', 'Sexe', 'Categorie', <?= termJs('entreprise') ?>, 'Plafond', 'Statut'];
         rowsFn = r => [r.matricule, r.nom, r.prenom, r.sexe, r.categorie, r.entreprise, fmtMoney(r.plafond_annuel), r.statut];
       } else if (this.tab === 'prestations') {
-        headers = ['N\u00b0', 'Date', 'Adherent', 'Prestataire', 'Acte', 'Montant', 'Part IPM', 'Part Adh.', 'Statut'];
+        headers = ['N\u00b0', 'Date', 'Adherent', 'Prestataire', 'Acte', 'Montant', <?= termJs('part_payeur') ?>, 'Part Adh.', 'Statut'];
         rowsFn = r => [r.numero, fmtDate(r.date_soins), r.adherent_nom + ' ' + r.adherent_prenom, r.prestataire_nom, r.type_acte, fmtMoney(r.montant_total), fmtMoney(r.part_ipm), fmtMoney(r.part_adherent), r.statut];
       } else if (this.tab === 'remboursements') {
         headers = ['N\u00b0', 'Prestataire', 'Type', 'Date', 'Montant', 'Paye', 'Reste', 'Statut'];
         rowsFn = r => [r.numero, r.prestataire_nom, r.prestataire_type, fmtDate(r.date_facture), fmtMoney(r.montant_total), fmtMoney(r.montant_paye), fmtMoney(r.reste_a_payer), r.statut];
       } else if (this.tab === 'prestataires') {
-        headers = ['Nom', 'Type', 'Ville', 'Telephone', 'Specialites', 'Nb PEC', 'Total IPM', 'Statut'];
+        headers = ['Nom', 'Type', 'Ville', 'Telephone', 'Specialites', 'Nb PEC', <?= termJs('total_payeur') ?>, 'Statut'];
         rowsFn = r => [r.nom, r.type, r.ville || '', r.telephone || '', r.specialites || '', r.nb_pec, fmtMoney(r.total_ipm), r.statut];
       }
 

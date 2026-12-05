@@ -251,7 +251,7 @@ require basePath('src/views/layout.php');
             <!-- Info box -->
             <div style="background:#e3f2fd;border-radius:8px;padding:0.85rem 1rem;font-size:0.82rem;color:#1565c0;">
               <i class="bx bx-info-circle" style="margin-right:0.25rem;"></i>
-              Les factures seront g&eacute;n&eacute;r&eacute;es automatiquement &agrave; partir des prises en charge approuv&eacute;es dans la p&eacute;riode s&eacute;lectionn&eacute;e. Une facture par prestataire sera cr&eacute;&eacute;e avec le total des parts IPM.
+              Les factures seront g&eacute;n&eacute;r&eacute;es automatiquement &agrave; partir des prises en charge approuv&eacute;es dans la p&eacute;riode s&eacute;lectionn&eacute;e. Une facture par prestataire sera cr&eacute;&eacute;e avec le total des <?= e(term('parts_payeur')) ?>.
             </div>
 
           </div>

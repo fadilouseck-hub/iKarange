@@ -77,7 +77,7 @@ require basePath('src/views/layout.php');
                 </td>
                 <td>
                   <div style="font-weight:600;" x-text="fmtMoney(item.montant_total)"></div>
-                  <div class="row-sub" x-text="'IPM: ' + fmtMoney(item.part_ipm)"></div>
+                  <div class="row-sub" x-text="<?= e(termJs('payeur')) ?> + ' : ' + fmtMoney(item.part_ipm)"></div>
                 </td>
                 <td>
                   <span class="badge-status"
@@ -238,7 +238,7 @@ require basePath('src/views/layout.php');
             <!-- Part IPM + Part adh&eacute;rent (readonly) -->
             <div class="row g-3 mb-3">
               <div class="col-md-6">
-                <label class="form-label">Part IPM</label>
+                <label class="form-label"><?= e(term('part_payeur')) ?></label>
                 <input type="text" class="form-control" :value="fmtMoney(form.part_ipm)" readonly
                        style="background:#f8f9fa;">
               </div>

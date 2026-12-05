@@ -184,7 +184,7 @@ header('Content-Type: text/html; charset=utf-8');
         <th>Motif</th>
         <th style="text-align:right;">Montant total</th>
         <th style="text-align:right;">Taux</th>
-        <th style="text-align:right;">Part IPM</th>
+        <th style="text-align:right;"><?= e(term('part_payeur')) ?></th>
         <th style="text-align:right;">Part Adh&eacute;rent</th>
       </tr>
     </thead>

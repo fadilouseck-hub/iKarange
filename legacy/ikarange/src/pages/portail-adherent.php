@@ -274,7 +274,7 @@ document.addEventListener('alpine:init', () => {
                 <th>Acte</th>
                 <th>Prestataire</th>
                 <th>Montant</th>
-                <th>Part IPM</th>
+                <th><?= e(term('part_payeur')) ?></th>
                 <th>Part Adh.</th>
                 <th>Statut</th>
               </tr>
@@ -869,7 +869,7 @@ function adherentPortal() {
       const rows = this.pecList || [];
       if (!rows.length) { toast('Aucune prestation', 'info'); return; }
       const bom = '\uFEFF';
-      const header = 'Numero;Date;Acte;Libelle acte;Prestataire;Motif;Montant total;Taux;Part IPM;Part Adherent;Statut\n';
+      const header = 'Numero;Date;Acte;Libelle acte;Prestataire;Motif;Montant total;Taux;' + <?= termJs('part_payeur') ?> + ';Part Adherent;Statut\n';
       const csv = rows.map(r =>
         [r.numero, r.date_soins, r.type_acte, this._csvText(this.acteText(r)), r.prestataire_nom || '', r.motif || '',
          r.montant_total, r.taux_couverture, r.part_ipm, r.part_adherent, r.statut].join(';')
@@ -890,7 +890,7 @@ function adherentPortal() {
       ).join('');
       this._openPrintWindow('Historique des Prestations',
         '<p style="font-size:11px;"><strong>Adherent:</strong> ' + this._esc((p.prenom || '') + ' ' + (p.nom || '')) + ' | <strong>Matricule:</strong> ' + this._esc(p.matricule || '') + ' | <strong>' + this._esc(PA_ENTREPRISE) + ':</strong> ' + this._esc(p.entreprise_nom || '') + '</p>',
-        '<th>N\u00b0</th><th>Date</th><th>Acte</th><th>Prestataire</th><th>Montant</th><th>Part IPM</th><th>Part Adh.</th><th>Statut</th>',
+        '<th>N\u00b0</th><th>Date</th><th>Acte</th><th>Prestataire</th><th>Montant</th><th>' + <?= termJs('part_payeur') ?> + '</th><th>Part Adh.</th><th>Statut</th>',
         trs
       );
     },

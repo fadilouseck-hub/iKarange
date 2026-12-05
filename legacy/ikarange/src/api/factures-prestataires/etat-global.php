@@ -456,7 +456,7 @@ header('Content-Type: text/html; charset=utf-8');
           <th>Adh&eacute;rent</th>
           <th>Type acte</th>
           <th class="num">Montant</th>
-          <th class="num">Part IPM</th>
+          <th class="num"><?= e(term('part_payeur')) ?></th>
           <th class="num">Part Adh.</th>
         </tr>
       </thead>
@@ -497,7 +497,7 @@ header('Content-Type: text/html; charset=utf-8');
         <td class="amount"><?= fmtM($pg['totalMontant']) ?> FCFA</td>
       </tr>
       <tr>
-        <td>Part prise en charge (IPM):</td>
+        <td>Part prise en charge (<?= e(term('payeur')) ?>):</td>
         <td class="amount"><?= fmtM($pg['totalPartIpm']) ?> FCFA</td>
       </tr>
       <tr>

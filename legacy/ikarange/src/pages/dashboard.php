@@ -41,7 +41,7 @@ require basePath('src/views/layout.php');
     </div>
     <div class="col-sm-6 col-xl-3">
       <div class="stat-card">
-        <div class="stat-label">D&eacute;penses IPM</div>
+        <div class="stat-label"><?= e(term('depenses_payeur')) ?></div>
         <div class="stat-value" x-text="fmtMoney(data.depenses_ipm)"></div>
         <div class="stat-sub">Total des prises en charge</div>
         <div class="stat-icon" style="background:#f3e5f5;color:#7b1fa2;">

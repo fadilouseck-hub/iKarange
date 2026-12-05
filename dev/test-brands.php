@@ -394,6 +394,12 @@ try {
         check($st === 200 && str_contains($doc, "ÉTAT DE FACTURATION $upper") && str_contains($doc, "<h3>$upper</h3>")
             && str_contains($doc, 'Signature & cachet ' . $t['entreprise'] . ':') && str_contains($doc, 'Signature & cachet ' . $t['payeur'] . ':'),
             "$label company statement: \"ÉTAT DE FACTURATION $upper\", signatures \"{$t['entreprise']}\" and \"{$t['payeur']}\"");
+        check(str_contains($doc, $t['part_payeur']) && str_contains($doc, 'Part prise en charge (' . $t['payeur'] . '):')
+            && ($b === 'ik' || !str_contains($doc, 'IPM')), "$label company statement: \"{$t['part_payeur']}\", \"Part prise en charge ({$t['payeur']})\"" . ($b === 'ik' ? '' : ', no "IPM"'));
+        [$st, $html] = page("$url/", $jar);
+        $text = visibleText($html);
+        check($st === 200 && str_contains($text, $t['depenses_payeur']) && ($b === 'ik' || !str_contains($text, 'IPM')),
+            "$label dashboard: \"{$t['depenses_payeur']}\"" . ($b === 'ik' ? '' : ', no "IPM"'));
         [$st, $html] = page("$url/api/factures-entreprises/etat-global?ids=$invoiceId", $jar);
         $doc = html_entity_decode($html, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         check($st === 200 && str_contains($doc, '1 ' . $t['entreprise_min'] . '(s)') && str_contains($doc, "ÉTAT DE FACTURATION $upper"),

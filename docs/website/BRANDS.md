@@ -31,6 +31,8 @@ follows the noun: *Nouvelle entreprise* / *Nouveau souscripteur*, *Toutes* / *To
 | `factures_entreprises` | Factures entreprises | Factures souscripteurs |
 | `nouvelle_entreprise`, `entreprise_requise` | Nouvelle entreprise, L'entreprise est requise | Nouveau souscripteur, Le souscripteur est requis |
 | `payeur` (statement signature) | IPM | Compagnie |
+| `part_payeur` / `parts_payeur` (covered part in tables, statements, receipts, exports) | Part IPM / parts IPM | Part compagnie / parts compagnie |
+| `total_payeur`, `depenses_payeur`, `total_depenses_payeur` (reports, dashboard, statistics) | Total IPM, Dépenses IPM, Total dépenses IPM | Total compagnie, Dépenses compagnie, Total dépenses compagnie |
 
 Where it applies: the menu and the access profile editor (`accessModules()`), the policyholders page, the dashboard and
 statistics, members, premiums, company invoices and their printed statements, reports and their CSV exports, the provider

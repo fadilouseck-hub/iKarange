@@ -514,6 +514,16 @@ private fun SubmittedStep(model: SubscriptionViewModel, onDismiss: () -> Unit) {
             sym(if (model.justSubmitted) "paperplane" else "hourglass"), null, tint = DS.Palette.accent,
             modifier = Modifier.size(72.dp).semantics { hideFromAccessibility() },
         )
+        if (model.paymentHeld) {
+            // Paid before the decision: the server's message ("Paiement de X reçu et mis en attente…") when it sends one.
+            MessageBanner(
+                application.message ?: Message(
+                    Message.Level.success,
+                    t("Paiement reçu et mis en attente. Votre dossier est en cours d'étude : votre contrat sera activé dès la validation par l'assureur."),
+                ),
+                Modifier.testTag("subscription.paymentHeld"),
+            )
+        }
         Text(
             if (model.justSubmitted) t("Demande envoyée") else t("En cours d'étude"), style = DS.Typography.title,
             color = DS.Palette.textPrimary, textAlign = TextAlign.Center,
@@ -532,7 +542,12 @@ private fun SubmittedStep(model: SubscriptionViewModel, onDismiss: () -> Unit) {
             t("L'assureur étudie votre dossier. Vous recevrez sa décision par e-mail et dans l'application, avec le montant définitif de votre prime."),
             style = DS.Typography.callout, color = DS.Palette.textSecondary, textAlign = TextAlign.Center,
         )
-        PrimaryButton(t("Retour à l'accueil"), onDismiss, tag = "subscription.done")
+        ApplicationPaymentInfo(application, { model.payNow() }, "subscription")
+        if (application.canPayBeforeDecision) {
+            SecondaryButton(t("Retour à l'accueil"), onDismiss, tag = "subscription.done")
+        } else {
+            PrimaryButton(t("Retour à l'accueil"), onDismiss, tag = "subscription.done")
+        }
         if (application.status.code == Application.Status.submitted) {
             TextLink(
                 t("Annuler ma demande"), { confirmCancel = true }, enabled = !model.isWorking, color = DS.Palette.destructive,
@@ -558,8 +573,13 @@ private fun SubmittedStep(model: SubscriptionViewModel, onDismiss: () -> Unit) {
 @Composable
 private fun PaymentStep(model: SubscriptionViewModel) {
     val application = model.application
+    // Before the decision (`payBeforeReview`) the payment is held: the application is still under review.
+    val beforeDecision = application?.canPayBeforeDecision == true
     Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.l)) {
-        Text(t("Demande acceptée"), style = DS.Typography.title, color = DS.Palette.textPrimary)
+        Text(
+            if (beforeDecision) t("Paiement") else t("Demande acceptée"), style = DS.Typography.title, color = DS.Palette.textPrimary,
+            modifier = Modifier.testTag("subscription.payment.title"),
+        )
         application?.message?.let { MessageBanner(it) }
         application?.policy?.let { policy ->
             Column(Modifier.card(), verticalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
@@ -643,6 +663,7 @@ private fun ClosedStep(model: SubscriptionViewModel, onDismiss: () -> Unit) {
             application.message?.let {
                 MessageBanner(if (application.status.code == Application.Status.rejected) it.copy(level = Message.Level.error) else it)
             }
+            ApplicationPaymentInfo(application, {}, "subscription")
             if (application.status.code == Application.Status.cancelled) {
                 PrimaryButton(t("Nouvelle demande"), { model.startNewApplication() }, tag = "subscription.restart")
             }

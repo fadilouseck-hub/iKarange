@@ -155,6 +155,9 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
     /** True right after "Envoyer ma demande" (vs. reopening a submitted application). */
     var justSubmitted by mutableStateOf(false)
         private set
+    /** A payment made before the decision was received and is held (confirmation on the status screen). */
+    var paymentHeld by mutableStateOf(false)
+        private set
     var payment by mutableStateOf<PaymentViewModel?>(null)
         private set
 
@@ -181,6 +184,10 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
                 this@SubscriptionViewModel.questionnaire = questionnaire.await()
                 cgu = legal.await().firstOrNull { it.id == "cgu" }
                 if (user != null) restore(current.await()) else select(recommendedProduct)
+                if (env.router.subscriptionPayNow) {
+                    env.router.subscriptionPayNow = false
+                    payNow()
+                }
             }
             error = null
         } catch (e: CancellationException) {
@@ -587,8 +594,9 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
             val submitted = api.submitApplication(declaration.version)
             application = submitted
             justSubmitted = true
-            // Accepted at once (no medical review needed): straight to payment.
-            if (submitted.status.code == Application.Status.approved && submitted.policy != null) {
+            // Accepted at once (no medical review needed): straight to payment. Under review, with the insurer's
+            // `payBeforeReview`: straight to payment too, the payment being held until the decision.
+            if ((submitted.status.code == Application.Status.approved && submitted.policy != null) || submitted.canPayBeforeDecision) {
                 preparePayment()
                 step = Step.payment
             } else {
@@ -605,12 +613,29 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
         }
     }
 
-    // MARK: Payment (after approval)
+    // MARK: Payment (after approval, or before the decision with `payBeforeReview`)
+
+    /** What can be paid now: the premium / balance of the approved contract, or the provisional contract under review. */
+    private val payable: Pair<String, Long>?
+        get() {
+            val application = application ?: return null
+            application.policy?.let { return it.id to it.amountDue }
+            val payment = application.payment ?: return null
+            return if (application.canPayBeforeDecision) payment.policyId!! to payment.amountDue else null
+        }
+
+    val canPayNow: Boolean get() = payable != null
 
     private fun preparePayment() {
-        val policy = application?.policy ?: return
-        if (payment?.policyId == policy.id) return
-        payment = PaymentViewModel(env, policy.id, policy.amountDue, "subscription")
+        val (policyId, amount) = payable ?: return
+        if (payment?.policyId == policyId && payment?.amount == amount) return
+        payment = PaymentViewModel(env, policyId, amount, "subscription")
+    }
+
+    /** "Payer maintenant" (status screen, Home): the payment step. */
+    fun payNow() {
+        preparePayment()
+        if (payment != null) step = Step.payment
     }
 
     /**
@@ -625,7 +650,20 @@ class SubscriptionViewModel(private val env: AppEnvironment, private val scope: 
         } finally {
             isWorking = false
         }
-        step = Step.paid
+        val status = application?.status?.code
+        if (status == Application.Status.submitted || status == Application.Status.infoRequested) {
+            // Paid before the decision: held; the contract is activated when the insurer approves.
+            paymentHeld = true
+            justSubmitted = false
+            payment = null
+            step = Step.submitted
+        } else if (status == Application.Status.approved && application?.policy?.amountDue?.let { it > 0 } == true) {
+            payment = null
+            preparePayment()
+            step = Step.payment
+        } else {
+            step = Step.paid
+        }
     }
 
     /** Runs [paymentSucceeded] in the flow's scope (the payment screen leaves the composition when the step changes). */

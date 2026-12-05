@@ -132,6 +132,14 @@ class MockServer(
         var reviewPending: Boolean = false,
         var invoiceNumber: String? = null,
         var paidAt: LocalDay? = null,
+        /** `payBeforeReview`: provisional contract opened at a review submission (not in `GET policies`). */
+        var provisional: ApplicationPolicy? = null,
+        /** Payment received before the decision and held. */
+        var held: Long = 0,
+        var heldAt: Instant? = null,
+        /** Refund owed (refusal, cancellation, accepted premium lower than the held payment). */
+        var refund: Long = 0,
+        var refundedAt: Instant? = null,
     )
     private val applications = mutableListOf<ApplicationRecord>()
     private val uploadNames = mutableMapOf<String, String>()
@@ -313,7 +321,7 @@ class MockServer(
             "GET health-questionnaire" -> json(catalog.questionnaire)
             // Legacy instant subscription: an application must now be approved by staff before any contract.
             "POST quotes", "POST policies" -> throw Failure(410, "app_update_required", "Mettez à jour l'application pour souscrire.")
-            "GET subscription/application" -> json(ApplicationEnvelope(currentApplication(userId)?.let { reviewIfDue(it); applicationJson(it) }))
+            "GET subscription/application" -> json(ApplicationEnvelope((currentApplication(userId) ?: cancelledAwaitingRefund(userId))?.let { reviewIfDue(it); applicationJson(it) }))
             "PUT subscription/application" -> json(saveApplication(userId, body(request)))
             "POST subscription/application/documents" -> json(addApplicationDocument(userId, body(request)), 201)
             "DELETE subscription/application/documents/:id" -> {
@@ -648,6 +656,43 @@ class MockServer(
         return record
     }
 
+    /** The latest application when it was cancelled after a held payment still to refund (shown with `payment.refund`). */
+    private fun cancelledAwaitingRefund(userId: String): ApplicationRecord? =
+        applications.lastOrNull { it.userId == userId }?.takeIf { it.status == Application.Status.cancelled && it.refund > 0 && it.refundedAt == null }
+
+    private val underReview = setOf(Application.Status.submitted, Application.Status.infoRequested)
+
+    /** `Application.payment`, as the server's `paymentState()`. */
+    private fun paymentJson(record: ApplicationRecord): ApplicationPayment? {
+        if (record.status == Application.Status.draft) return null
+        val policy = record.policy
+        val pendingPolicy = policy?.takeIf { it.status.code == "pending_payment" }
+        val payBefore = record.status in underReview && record.provisional != null && record.held == 0L && engine.fixture.settings.payBeforeReview
+        val due = when {
+            payBefore -> record.provisional!!.amountDue
+            pendingPolicy != null && record.status == Application.Status.approved -> pendingPolicy.amountDue
+            else -> 0
+        }
+        val canPay = due > 0
+        val heldShown = record.held > 0 && (record.status in underReview || pendingPolicy != null)
+        return ApplicationPayment(
+            canPayNow = canPay,
+            policyId = when {
+                record.status in underReview -> record.provisional?.id
+                pendingPolicy != null -> pendingPolicy.id
+                else -> null
+            },
+            amountDue = if (canPay) due else 0,
+            held = if (heldShown) ApplicationPayment.Held(record.held, record.heldAt) else null,
+            topUpDue = if (pendingPolicy != null && record.held > 0) pendingPolicy.amountDue else 0,
+            refund = if (record.refund > 0) ApplicationPayment.Refund(
+                record.refund,
+                if (record.refundedAt != null) ServerStatus("refunded", "Remboursé") else ServerStatus("due", "Remboursement à venir"),
+                record.refundedAt,
+            ) else null,
+        )
+    }
+
     private fun providedDocuments(record: ApplicationRecord) = record.documents.map { it.memberRef to it.kind }.toSet()
 
     private fun applicationJson(record: ApplicationRecord): Application {
@@ -667,7 +712,7 @@ class MockServer(
             territoriality = record.territoriality, members = record.members, general = record.general,
             documents = record.documents.toList(), requiredDocuments = required, missing = missing, estimate = estimate,
             canEdit = canEdit, canSubmit = canEdit && missing.isEmpty(), message = record.message,
-            submittedAt = record.submittedAt, decidedAt = record.decidedAt, policy = record.policy,
+            submittedAt = record.submittedAt, decidedAt = record.decidedAt, policy = record.policy, payment = paymentJson(record),
         )
     }
 
@@ -747,6 +792,17 @@ class MockServer(
         )
         // Server (`autoApprove`): no medical review needed → accepted at submission, straight to payment.
         if (engine.fixture.settings.autoApprove) reviewIfDue(record)
+        // Under review with `payBeforeReview`: a provisional contract on the estimated total, payable at once (held).
+        if (record.status == Application.Status.submitted && engine.fixture.settings.payBeforeReview && record.provisional == null) {
+            val total = engine.formula(record.productId)?.let { engine.estimate(it, record.members).totalPremium } ?: 0
+            if (total > 0) {
+                val sequence = ++counter
+                record.provisional = ApplicationPolicy(
+                    id = "pol_$sequence", number = "ASP-%d-%06d".format(LocalDate.now().year, sequence), amountDue = total,
+                    status = ServerStatus("pending_review", "En attente de la décision"),
+                )
+            }
+        }
         return applicationJson(record)
     }
 
@@ -761,26 +817,71 @@ class MockServer(
         val formula = engine.formula(record.productId) ?: return
         val estimate = engine.estimate(formula, record.members)
         if (estimate.decision != SubscriptionEngine.Decision.standard && estimate.decision != SubscriptionEngine.Decision.surcharge) return
-        val final = engine.estimate(formula, record.members, final = true)
+        approve(record, engine.estimate(formula, record.members, final = true))
+    }
+
+    /**
+     * Approval (mock auto-approval, or [staffDecision]): contract `pending_payment` on the final premium. A payment held
+     * before the decision counts: equal → active at once; lower → balance to pay (top-up); higher → active and the
+     * difference is refunded.
+     */
+    private fun approve(record: ApplicationRecord, final: Estimate) {
         val account = account(record.userId)
-        val sequence = counter + 1
-        counter += 1
+        val total = final.totalPremium
+        val provisional = record.provisional
+        val sequence = if (provisional == null) ++counter else 0
         record.finalEstimate = final
         record.status = Application.Status.approved
         record.decidedAt = Instant.now()
-        record.message = Message(Message.Level.success, "Votre demande est acceptée. Réglez votre prime pour activer votre contrat.")
+        val balance = maxOf(0, total - record.held)
         record.policy = ApplicationPolicy(
-            id = "pol_$sequence", number = "ASP-%d-%06d".format(LocalDate.now().year, sequence), amountDue = final.totalPremium,
-            status = ServerStatus("pending_payment", "En attente de paiement"), paymentLinkSentTo = account.me.email?.let(::maskEmail),
+            id = provisional?.id ?: "pol_$sequence", number = provisional?.number ?: "ASP-%d-%06d".format(LocalDate.now().year, sequence),
+            amountDue = balance, status = ServerStatus("pending_payment", "En attente de paiement"),
+            paymentLinkSentTo = account.me.email?.let(::maskEmail),
         )
+        record.message = Message(
+            Message.Level.success,
+            if (record.held > 0) "Votre demande est acceptée. Réglez le complément de ${Money.format(balance)} pour activer votre contrat."
+            else "Votre demande est acceptée. Réglez votre prime pour activer votre contrat.",
+        )
+        if (record.held > 0 && balance == 0L) {
+            if (record.held > total) record.refund = record.held - total
+            activateApplication(record.policy!!.id)
+            return
+        }
         household(record.userId).notifications.add(
             0,
             AppNotification(
                 nextId("ntf"), "subscription", "Demande acceptée",
-                "Votre demande ${record.number} est acceptée. Prime : ${Money.format(final.totalPremium)}. Payez-la pour activer votre contrat.",
+                "Votre demande ${record.number} est acceptée. Réglez ${Money.format(balance)} pour activer votre contrat ${record.policy!!.number}.",
                 Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
             ),
         )
+    }
+
+    /**
+     * Stands in for the insurer's decision in the back office (mock flavor and tests): approve, with an optional
+     * accepted total (premium changed by staff), or reject.
+     */
+    fun staffDecision(applicationNumber: String, approve: Boolean, acceptedTotal: Long? = null) {
+        val record = applications.firstOrNull { it.number == applicationNumber } ?: return
+        if (record.status !in underReview) return
+        record.reviewPending = false
+        if (approve) {
+            val formula = engine.formula(record.productId) ?: return
+            val final = engine.estimate(formula, record.members, final = true)
+            approve(record, if (acceptedTotal != null) final.copy(totalPremium = acceptedTotal) else final)
+        } else {
+            record.status = Application.Status.rejected
+            record.decidedAt = Instant.now()
+            record.message = Message(Message.Level.error, "Votre demande n'a pas été retenue par l'assureur.")
+            if (record.held > 0) record.refund = record.held
+        }
+    }
+
+    /** Staff recorded the refund (made outside the platform). */
+    fun staffRefunded(applicationNumber: String) {
+        applications.firstOrNull { it.number == applicationNumber && it.refund > 0 }?.refundedAt = Instant.now()
     }
 
     private fun maskEmail(email: String): String {
@@ -795,6 +896,7 @@ class MockServer(
         }
         record.status = Application.Status.cancelled
         record.reviewPending = false
+        if (record.held > 0) record.refund = record.held
         return applicationJson(record)
     }
 
@@ -862,7 +964,7 @@ class MockServer(
         record.status = Application.Status.active
         record.paidAt = today
         record.invoiceNumber = "FAC-%d-%05d".format(today.year, applications.indexOf(record) + 1)
-        record.policy = due.copy(status = active)
+        record.policy = due.copy(status = active, amountDue = estimate.totalPremium)
         record.message = null
         household.notifications.add(
             0,
@@ -898,11 +1000,19 @@ class MockServer(
             throw Failure(422, "invalid_phone", "Numéro de téléphone invalide.", mapOf("phone" to "Numéro invalide."))
         }
         val application = applications.firstOrNull { it.userId == userId && it.policy?.id == create.policyId }
+        val beforeDecision = applications.firstOrNull { it.userId == userId && it.provisional?.id == create.policyId && it.status in underReview }
         val policy = household(userId).policy
         val (amount, policyNumber) = when {
+            beforeDecision != null -> {
+                if (!engine.fixture.settings.payBeforeReview) throw Failure(409, "not_payable", "Le paiement sera disponible dès l'acceptation de votre demande.")
+                if (beforeDecision.held > 0 || pendingPaymentPolicy.containsValue(create.policyId)) {
+                    throw Failure(409, "payment_held", "Un paiement est déjà en attente pour cette demande.")
+                }
+                beforeDecision.provisional!!.amountDue to beforeDecision.provisional!!.number
+            }
             application != null -> {
                 val due = application.policy!!
-                if (due.status.code != "pending_payment") throw Failure(409, "already_paid", "Ce contrat est déjà réglé.")
+                if (due.status.code != "pending_payment" || due.amountDue <= 0) throw Failure(409, "already_paid", "Ce contrat est déjà réglé.")
                 due.amountDue to due.number
             }
             policy != null && policy.summary.id == create.policyId -> 245_000L to policy.summary.number
@@ -911,13 +1021,47 @@ class MockServer(
         val id = nextId("pay")
         val payment = Payment(
             id, "TX-2026-%07d".format(counter), amount, method.label, ServerStatus("pending", "En attente de validation"), Instant.now(),
-            policyNumber, if (create.purpose == "subscription") "Souscription — première cotisation" else "Cotisation",
+            policyNumber,
+            when {
+                beforeDecision != null -> "Souscription — paiement mis en attente"
+                create.purpose == "subscription" -> "Souscription — première cotisation"
+                else -> "Cotisation"
+            },
             "https://checkout.mock.assurplus.local/$id", if (method.kind == PaymentMethod.Kind.wave) "wave://mock/$id" else null,
         )
         paymentPolls[id] = 0
         household(userId).payments.add(0, payment)
         pendingPaymentPolicy[id] = create.policyId
         return payment
+    }
+
+    /** Before the decision: held (application still under review). After approval: the contract is activated once fully paid. */
+    private fun paymentReceived(policyId: String, amount: Long) {
+        val held = applications.firstOrNull { it.provisional?.id == policyId && it.status in underReview }
+        if (held == null) {
+            val record = applications.firstOrNull { it.policy?.id == policyId }
+            val due = record?.policy
+            if (record != null && due != null && record.held > 0 && amount < due.amountDue) {
+                record.policy = due.copy(amountDue = due.amountDue - amount)
+                return
+            }
+            activateApplication(policyId)
+            return
+        }
+        held.held = amount
+        held.heldAt = Instant.now()
+        held.message = Message(
+            Message.Level.info,
+            "Paiement de ${Money.format(amount)} reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.",
+        )
+        household(held.userId).notifications.add(
+            0,
+            AppNotification(
+                nextId("ntf"), "subscription", "Paiement reçu",
+                "Paiement de ${Money.format(amount)} reçu et mis en attente : votre contrat sera activé dès la décision de l'assureur.",
+                Instant.now(), false, DeepLinkTarget(DeepLinkTarget.Kind.subscription),
+            ),
+        )
     }
 
     /** Pending → processing → succeeded after a few polls (simulates the provider webhook). */
@@ -930,7 +1074,7 @@ class MockServer(
         val status = if (polls >= 3) ServerStatus("succeeded", "Réussi") else ServerStatus("processing", "En cours de confirmation")
         val updated = payment.copy(status = status)
         household.payments = household.payments.map { if (it.id == id) updated else it }.toMutableList()
-        if (updated.isSuccessful) pendingPaymentPolicy.remove(id)?.let(::activateApplication)
+        if (updated.isSuccessful) pendingPaymentPolicy.remove(id)?.let { policyId -> paymentReceived(policyId, updated.amount) }
         return updated
     }
 

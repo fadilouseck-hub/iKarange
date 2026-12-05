@@ -85,6 +85,8 @@ data class MockSubscriptionFixture(
         val documentRules: Map<String, DocumentRule> = emptyMap(),
         /** An application that needs no medical review is approved at submission (server setting `autoApprove`). */
         val autoApprove: Boolean = true,
+        /** An application under review can be paid at once; the payment is held until the decision (staff setting). */
+        val payBeforeReview: Boolean = false,
     )
 
     @Serializable

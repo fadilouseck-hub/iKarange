@@ -104,6 +104,47 @@ class ApplicationStatusModel(private val env: AppEnvironment) {
     }
 }
 
+/**
+ * Payment lines of an application (insurer setting `payBeforeReview`): pay now before the decision, payment held,
+ * balance to pay after approval, refund owed or made. [onPay] opens the payment step.
+ */
+@Composable
+fun ApplicationPaymentInfo(application: Application, onPay: () -> Unit, tagPrefix: String) {
+    val payment = application.payment ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
+        payment.held?.let { held ->
+            MessageBanner(
+                Message(Message.Level.info, t("Paiement reçu (%@), en attente de validation", Money.format(held.amount))),
+                Modifier.testTag("$tagPrefix.held"),
+            )
+        }
+        if (payment.topUpDue > 0) {
+            Text(
+                t("Complément à payer : %@", Money.format(payment.topUpDue)),
+                style = DS.Typography.callout.copy(fontWeight = FontWeight.SemiBold), color = DS.Palette.textPrimary,
+                modifier = Modifier.testTag("$tagPrefix.topUp"),
+            )
+            if (payment.canPayNow) PrimaryButton(t("Payer %@", Money.format(payment.amountDue)), onPay, symbol = "creditcard", tag = "$tagPrefix.payTopUp")
+        }
+        if (application.canPayBeforeDecision) {
+            PrimaryButton(
+                "${t("Payer maintenant")} · ${Money.format(payment.amountDue)}", onPay, symbol = "creditcard", tag = "$tagPrefix.payNow",
+            )
+        }
+        payment.refund?.let { refund ->
+            val text = if (refund.isRefunded) {
+                refund.refundedAt?.let { t("Remboursé le %@", DateText.day(it)) } ?: refund.status.label
+            } else {
+                t("Remboursement à venir : %@", Money.format(refund.amount))
+            }
+            MessageBanner(
+                Message(if (refund.isRefunded) Message.Level.success else Message.Level.info, text),
+                Modifier.testTag("$tagPrefix.refund"),
+            )
+        }
+    }
+}
+
 /** Status card: draft, submitted, information requested (staff message), approved ("Payer ma prime"), rejected. */
 @Composable
 fun ApplicationStatusCard(model: ApplicationStatusModel, application: Application) {
@@ -121,6 +162,10 @@ fun ApplicationStatusCard(model: ApplicationStatusModel, application: Applicatio
         else -> "doc.text" to application.status.label
     }
     val openFlow = { env.router.presentedSheet = Sheet.subscription }
+    val payNow = {
+        env.router.subscriptionPayNow = true
+        env.router.presentedSheet = Sheet.subscription
+    }
 
     Column(Modifier.card().testTag("home.application"), verticalArrangement = Arrangement.spacedBy(DS.Spacing.m)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DS.Spacing.s)) {
@@ -144,10 +189,12 @@ fun ApplicationStatusCard(model: ApplicationStatusModel, application: Applicatio
                     t("L'assureur étudie votre dossier. Vous serez informé de sa décision par e-mail et dans l'application."),
                     style = DS.Typography.callout, color = DS.Palette.textSecondary,
                 )
+                ApplicationPaymentInfo(application, payNow, "home.application")
             }
             Application.Status.infoRequested -> {
                 application.message?.let { MessageBanner(it.copy(level = Message.Level.warning)) }
                 PrimaryButton(t("Compléter mon dossier"), openFlow, tag = "home.application.complete")
+                ApplicationPaymentInfo(application, payNow, "home.application")
             }
             Application.Status.approved -> {
                 application.message?.let { MessageBanner(it) }
@@ -167,12 +214,20 @@ fun ApplicationStatusCard(model: ApplicationStatusModel, application: Applicatio
                 application.policy?.paymentLinkSentTo?.let {
                     Text(t("Un lien de paiement a aussi été envoyé à %@.", it), style = DS.Typography.footnote, color = DS.Palette.textSecondary)
                 }
-                PrimaryButton(t("Payer ma prime"), openFlow, symbol = "creditcard", tag = "home.application.pay")
+                if ((application.payment?.topUpDue ?: 0) > 0) {
+                    ApplicationPaymentInfo(application, payNow, "home.application")
+                } else {
+                    PrimaryButton(t("Payer ma prime"), openFlow, symbol = "creditcard", tag = "home.application.pay")
+                }
             }
-            Application.Status.rejected -> application.message?.let {
-                MessageBanner(it.copy(level = Message.Level.error), Modifier.testTag("home.application.reason"))
+            Application.Status.rejected -> {
+                application.message?.let { MessageBanner(it.copy(level = Message.Level.error), Modifier.testTag("home.application.reason")) }
+                ApplicationPaymentInfo(application, payNow, "home.application")
             }
-            Application.Status.cancelled -> PrimaryButton(t("Nouvelle demande"), openFlow, tag = "home.application.new")
+            Application.Status.cancelled -> {
+                ApplicationPaymentInfo(application, payNow, "home.application")
+                PrimaryButton(t("Nouvelle demande"), openFlow, tag = "home.application.new")
+            }
             else -> application.message?.let { MessageBanner(it) }
         }
         model.error?.let { MessageBanner(Message(Message.Level.error, it.userMessage)) }
@@ -208,6 +263,8 @@ fun ActivatedApplicationCard(model: ApplicationStatusModel, application: Applica
         Text(t("Votre adhésion"), style = DS.Typography.headline, color = DS.Palette.textPrimary)
         memberNumber?.let { InfoRow(t("N° d'adhérent"), it, emphasized = true) }
         InfoRow(t("N° de contrat"), policy.number)
+        // Accepted premium lower than the payment held before the decision: the difference is refunded.
+        ApplicationPaymentInfo(application, {}, "home.application")
         model.invoice.error?.let { MessageBanner(Message(Message.Level.error, it.userMessage)) }
         if (env.session.can(Permission.cardView)) {
             PrimaryButton(t("Voir ma carte"), { env.router.selectedTab = AppTab.card }, symbol = "qrcode", tag = "home.application.card")

@@ -331,6 +331,32 @@ data class ApplicationPolicy(
     val paymentLinkSentTo: String? = null,
 )
 
+/**
+ * `Application.payment`: with `payBeforeReview` an application under review can be paid at once; the payment is
+ * held until the decision, then completed by a top-up or partly / fully refunded.
+ */
+@Serializable
+data class ApplicationPayment(
+    val canPayNow: Boolean = false,
+    /** `policyId` for `POST payments` (a provisional contract before the decision). */
+    val policyId: String? = null,
+    /** Charged now by `POST payments` (0 when nothing can be paid). */
+    val amountDue: Long = 0,
+    val held: Held? = null,
+    /** Still to pay after approval when the accepted premium exceeds the held payment. */
+    val topUpDue: Long = 0,
+    val refund: Refund? = null,
+) {
+    @Serializable
+    data class Held(val amount: Long, val paidAt: Timestamp? = null)
+
+    /** `status.code`: `due` or `refunded`. */
+    @Serializable
+    data class Refund(val amount: Long, val status: ServerStatus, val refundedAt: Timestamp? = null) {
+        val isRefunded: Boolean get() = status.code == "refunded"
+    }
+}
+
 @Serializable
 data class Application(
     val id: String,
@@ -354,7 +380,13 @@ data class Application(
     val submittedAt: Timestamp? = null,
     val decidedAt: Timestamp? = null,
     val policy: ApplicationPolicy? = null,
+    /** Payment state (insurer setting `payBeforeReview`); absent on older servers. */
+    val payment: ApplicationPayment? = null,
 ) {
+    /** Not paid yet and payable before the insurer's decision (provisional contract). */
+    val canPayBeforeDecision: Boolean
+        get() = status.code in setOf(Status.submitted, Status.infoRequested) && payment?.canPayNow == true && payment.policyId != null
+
     object Status {
         const val draft = "draft"
         const val submitted = "submitted"

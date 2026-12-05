@@ -5,6 +5,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.decodeFromString
+import kotlinx.coroutines.test.TestScope
+import sn.assurplus.app.features.payment.PaymentViewModel
+import sn.assurplus.app.core.model.PaymentCreateRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -390,11 +393,15 @@ private val testTenant = Tenant(
     colors = Tenant.Colors("003D2E", "0B5A45", "00C896", "007A5E"),
 )
 
+/** The mock backend of the last [mockEnvironment] (stands in for the insurer's back office in tests). */
+private lateinit var lastMockServer: MockServer
+
 private fun mockEnvironment(
     vararg settings: Pair<String, String>,
     transport: (HttpTransport) -> HttpTransport = { it },
 ): AppEnvironment {
     val server = MockServer({ if (it == "mock-subscription" && settings.isNotEmpty()) subscriptionFixtureJson(*settings) else fixture(it) }, latencyMs = 0)
+    lastMockServer = server
     val api = AssurApi(APIClient(MockServer.BASE_URL, transport(server), InMemoryTokenStore()))
     val prefs = MapPreferences()
     return AppEnvironment(
@@ -630,7 +637,7 @@ class SubscriptionFlowTests {
     }
 
     @Test fun caseSetToReviewWaitsForTheInsurer() = runTest {
-        val env = mockEnvironment("medicalCases" to """{"3":{"action":"review"}}""")
+        val env = mockEnvironment("medicalCases" to """{"3":{"action":"review"}}""", "payBeforeReview" to "false")
         val model = SubscriptionViewModel(env, backgroundScope)
         model.load()
         model.fillAccount("case3@example.com")
@@ -650,8 +657,131 @@ class SubscriptionFlowTests {
         assertEquals(Application.Status.submitted, model.application?.status?.code)
     }
 
+    /** A review submission (an affection outside the matrix) up to "Envoyer", with the insurer's `payBeforeReview`. */
+    private suspend fun TestScope.submitForReview(email: String, vararg settings: Pair<String, String>): Pair<AppEnvironment, SubscriptionViewModel> {
+        val env = mockEnvironment(*settings)
+        val model = SubscriptionViewModel(env, backgroundScope)
+        model.load()
+        model.fillAccount(email)
+        model.next()
+        model.next()
+        model.next()
+        model.answerPage(overrides = mapOf("autres" to "true"), items = mapOf("autres" to "maladie_non_listee"))
+        model.next()
+        model.answerPage()
+        model.next()
+        model.next() // documents
+        assertEquals(SubscriptionEngine.Decision.review, model.application!!.estimate!!.decision)
+        model.next()
+        model.acceptedDeclaration = true
+        model.next()
+        return env to model
+    }
+
+    private suspend fun PaymentViewModel.payWithWave() {
+        pollIntervalMillis = 1
+        loadMethods()
+        selectedMethod = "wave"
+        pay()
+        assertTrue(succeeded)
+    }
+
+    @Test fun reviewSubmissionIsPaidAtOnceAndHeld() = runTest {
+        val (env, model) = submitForReview("held@example.com")
+        // Straight to payment on the provisional contract (the policy stays null until the decision).
+        assertEquals(Step.payment, model.step)
+        val application = model.application!!
+        assertEquals(Application.Status.submitted, application.status.code)
+        assertNull(application.policy)
+        val total = application.estimate!!.totalPremium
+        val payment = model.payment!!
+        assertEquals(application.payment!!.policyId, payment.policyId)
+        assertEquals(total, payment.amount)
+        payment.payWithWave()
+        model.paymentSucceeded()
+        // Held: still under review, the confirmation and the held amount are shown.
+        assertEquals(Step.submitted, model.step)
+        assertTrue(model.paymentHeld)
+        val held = model.application!!
+        assertEquals(Application.Status.submitted, held.status.code)
+        assertEquals(total, held.payment!!.held!!.amount)
+        assertFalse(held.payment!!.canPayNow)
+        assertFalse(held.canPayBeforeDecision)
+        assertTrue(held.message!!.text.startsWith("Paiement de "))
+        assertEquals("Souscription — paiement mis en attente", env.api.payments().first().purposeLabel)
+        // A second payment while one is held: 409 with the server's message.
+        try {
+            env.api.createPayment(PaymentCreateRequest(policyId = application.payment!!.policyId!!, method = "wave", phone = "+221781112233", purpose = "subscription", returnURL = "x"))
+            fail("expected 409")
+        } catch (e: APIError) {
+            assertEquals(409, (e as APIError.Server).status)
+            assertEquals("Un paiement est déjà en attente pour cette demande.", e.userMessage)
+        }
+
+        // The insurer approves the same total: the contract is active at once.
+        lastMockServer.staffDecision(held.number!!, approve = true)
+        val active = env.api.currentApplication()!!
+        assertEquals(Application.Status.active, active.status.code)
+        assertNull(active.payment!!.held)
+        assertNull(active.payment!!.refund)
+        assertTrue(env.api.me().hasActivePolicy)
+    }
+
+    @Test fun higherAcceptedPremiumLeavesATopUp() = runTest {
+        val (env, model) = submitForReview("topup@example.com")
+        val total = model.application!!.estimate!!.totalPremium
+        model.payment!!.payWithWave()
+        model.paymentSucceeded()
+        lastMockServer.staffDecision(model.application!!.number!!, approve = true, acceptedTotal = total + 30_000)
+
+        val resumed = SubscriptionViewModel(env, backgroundScope)
+        resumed.load()
+        val approved = resumed.application!!
+        assertEquals(Application.Status.approved, approved.status.code)
+        assertEquals(30_000L, approved.payment!!.topUpDue)
+        assertEquals(total, approved.payment!!.held!!.amount)
+        assertTrue(approved.payment!!.canPayNow)
+        assertEquals(30_000L, approved.policy!!.amountDue)
+        assertEquals(Step.payment, resumed.step)
+        assertEquals(30_000L, resumed.payment!!.amount)
+        resumed.payment!!.payWithWave()
+        resumed.paymentSucceeded()
+        assertEquals(Step.paid, resumed.step)
+        assertEquals(Application.Status.active, resumed.application?.status?.code)
+    }
+
+    @Test fun refusalOrCancellationAfterPayingOwesARefund() = runTest {
+        val (env, model) = submitForReview("refund@example.com")
+        val total = model.application!!.estimate!!.totalPremium
+        model.payment!!.payWithWave()
+        model.paymentSucceeded()
+        lastMockServer.staffDecision(model.application!!.number!!, approve = false)
+        val rejected = env.api.currentApplication()!!
+        assertEquals(Application.Status.rejected, rejected.status.code)
+        assertEquals(total, rejected.payment!!.refund!!.amount)
+        assertEquals("due", rejected.payment!!.refund!!.status.code)
+        lastMockServer.staffRefunded(rejected.number!!)
+        val refunded = env.api.currentApplication()!!.payment!!.refund!!
+        assertTrue(refunded.isRefunded)
+        assertNotNull(refunded.refundedAt)
+
+        // Cancelled by the applicant after paying: the cancelled application is still returned with the refund owed.
+        val (env2, model2) = submitForReview("cancel@example.com")
+        model2.payment!!.payWithWave()
+        model2.paymentSucceeded()
+        model2.cancelApplication()
+        val cancelled = env2.api.currentApplication()!!
+        assertEquals(Application.Status.cancelled, cancelled.status.code)
+        assertEquals("due", cancelled.payment!!.refund!!.status.code)
+        // Home shows it (the refund line) rather than hiding the application.
+        val home = ApplicationStatusModel(env2)
+        home.load()
+        assertEquals(Application.Status.cancelled, home.application?.status?.code)
+    }
+
     @Test fun reviewDecisionIsNotAutoApproved() = runTest {
-        val env = mockEnvironment()
+        // Without the insurer's `payBeforeReview`: "Demande envoyée", nothing to pay before the decision.
+        val env = mockEnvironment("payBeforeReview" to "false")
         val model = SubscriptionViewModel(env, backgroundScope)
         model.load()
         model.fillAccount("review@example.com")
@@ -677,6 +807,8 @@ class SubscriptionFlowTests {
         assertEquals(Step.submitted, resumed.step)
         assertEquals(Application.Status.submitted, resumed.application?.status?.code)
         assertNull(resumed.application?.policy)
+        assertFalse(resumed.application!!.payment!!.canPayNow)
+        assertFalse(resumed.canPayNow)
     }
 
     @Test fun draftResumesWhereLeftAndCanBeCancelledThenRestarted() = runTest {

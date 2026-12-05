@@ -183,6 +183,8 @@ class Router {
     val claimsPath: SnapshotStateList<Route> = mutableStateListOf()
     val profilePath: SnapshotStateList<Route> = mutableStateListOf()
     var presentedSheet by mutableStateOf<Sheet?>(null)
+    /** "Payer maintenant" on Home: the subscription flow opens on its payment step. */
+    var subscriptionPayNow by mutableStateOf(false)
 
     /** The stack of the selected tab (card and network have none). */
     fun path(tab: AppTab = selectedTab): SnapshotStateList<Route>? = when (tab) {

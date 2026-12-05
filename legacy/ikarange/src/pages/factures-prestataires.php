@@ -95,6 +95,9 @@ require basePath('src/views/layout.php');
                   <template x-if="item.statut === 'payee' && item.date_paiement">
                     <div class="row-sub" x-text="'R&eacute;gl&eacute;e le ' + fmtDate(item.date_paiement)"></div>
                   </template>
+                  <template x-if="item.statut === 'rejetee' && item.motif_rejet">
+                    <div class="row-sub" style="color:#c62828;white-space:normal;max-width:18rem;" x-text="'Motif : ' + item.motif_rejet"></div>
+                  </template>
                 </td>
                 <td>
                   <button class="action-btn download" title="État de remboursement" @click="openEtat(item)">
@@ -155,7 +158,7 @@ require basePath('src/views/layout.php');
               </div>
               <div class="col-md-6">
                 <label class="form-label">Montant pay&eacute;</label>
-                <input type="number" class="form-control" x-model.number="form.montant_paye" min="0"
+                <input type="number" class="form-control" x-model.number="form.montant_paye" min="0" :disabled="form.statut === 'rejetee'"
                        :max="form.montant_total || null" @change="onPaidChange()">
               </div>
             </div>
@@ -175,18 +178,31 @@ require basePath('src/views/layout.php');
             <!-- Statut -->
             <div class="mb-3">
               <label class="form-label">Statut</label>
-              <select class="form-select" x-model="form.statut" @change="onStatutChange()">
+              <select class="form-select" x-model="form.statut" @change="onStatutChange()" :disabled="statutBefore === 'rejetee'">
                 <option value="en_attente">En attente</option>
                 <option value="validee">Valid&eacute;e</option>
                 <option value="partiel">Partiel</option>
                 <option value="payee">Pay&eacute;e</option>
+                <option value="rejetee" x-show="editing && ['en_attente', 'validee', 'rejetee'].includes(statutBefore)">Rejet&eacute;e</option>
               </select>
+              <div class="form-text" x-show="form.statut === 'rejetee' && statutBefore !== 'rejetee'" style="color:#c62828;">
+                Le motif est affich&eacute; au prestataire (Mes factures). La facture ne pourra plus changer de statut et ses prises en charge
+                redeviennent &agrave; facturer : le prestataire soumet une facture corrig&eacute;e.
+              </div>
+              <div class="form-text" x-show="statutBefore === 'rejetee'">Facture rejet&eacute;e : statut d&eacute;finitif.</div>
               <div class="form-text" x-show="form.statut === 'payee'">
                 Facture pay&eacute;e : le montant pay&eacute; est &eacute;gal au montant total.
               </div>
               <div class="form-text" x-show="form.statut === 'partiel' && !(form.montant_paye > 0)" style="color:#e65100;">
                 Indiquez le montant d&eacute;j&agrave; pay&eacute;.
               </div>
+            </div>
+
+            <!-- Motif du rejet (facture rejetée), shown to the provider -->
+            <div class="mb-3" x-show="form.statut === 'rejetee'">
+              <label class="form-label" for="fp-motif-rejet">Motif du rejet <span style="color:#dc3545;">*</span></label>
+              <textarea id="fp-motif-rejet" class="form-control" rows="2" maxlength="500" x-model="form.motif_rejet"
+                        placeholder="Ex. : pi&egrave;ces justificatives manquantes, montant non conforme&hellip;"></textarea>
             </div>
 
             <!-- Date de paiement (facture payée) -->
@@ -333,7 +349,7 @@ function facturesPrestPage() {
       montant_paye: 0,
       date_facture: '',
       date_echeance: '',
-      statut: 'en_attente',
+      statut: 'en_attente', motif_rejet: '',
       date_paiement: '',
       observations: '',
     },
@@ -355,7 +371,7 @@ function facturesPrestPage() {
         montant_paye: 0,
         date_facture: '',
         date_echeance: '',
-        statut: 'en_attente',
+        statut: 'en_attente', motif_rejet: '',
         date_paiement: '',
         observations: '',
       };
@@ -406,6 +422,7 @@ function facturesPrestPage() {
         date_echeance: item.date_echeance || '',
         statut: item.statut || 'en_attente',
         date_paiement: item.date_paiement || '',
+        motif_rejet: item.motif_rejet || '',
         observations: item.observations || '',
       };
       this.statutBefore = this.form.statut;
@@ -433,6 +450,15 @@ function facturesPrestPage() {
           date_paiement: this.form.statut === 'payee' ? this.form.date_paiement : '',
           observations: this.form.observations,
         };
+        if (this.form.statut === 'rejetee') {
+          if ((this.form.motif_rejet || '').trim().length < 3) {
+            toast('Indiquez le motif du rejet', 'error');
+            this.saving = false;
+            return;
+          }
+          body.motif_rejet = this.form.motif_rejet;
+          body.montant_paye = 0;
+        }
 
         let res;
         if (this.editing) {
@@ -444,6 +470,9 @@ function facturesPrestPage() {
         }
         if (res && res.statut && res.statut !== body.statut) {
           toast('Statut enregistré : ' + this.formatStatut(res.statut), 'info');
+        }
+        if (res && res.pec_liberees > 0) {
+          toast(res.pec_liberees + ' prise(s) en charge redevenue(s) à facturer', 'info');
         }
         this.showModal = false;
         await this.load();
@@ -520,7 +549,9 @@ function facturesPrestPage() {
     onStatutChange() {
       const total = Number(this.form.montant_total) || 0;
       const paid = Number(this.form.montant_paye) || 0;
-      if (this.form.statut === 'payee') {
+      if (this.form.statut === 'rejetee') {
+        this.form.montant_paye = 0;
+      } else if (this.form.statut === 'payee') {
         this.form.montant_paye = total;
         if (!this.form.date_paiement) this.form.date_paiement = this.today();
       } else if (total > 0 && paid >= total) {
@@ -551,6 +582,7 @@ function facturesPrestPage() {
         validee: 'Validée',
         partiel: 'Partiel',
         payee: 'Payée',
+        rejetee: 'Rejetée',
       };
       return map[s] || s;
     },

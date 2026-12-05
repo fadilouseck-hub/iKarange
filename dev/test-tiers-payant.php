@@ -1037,7 +1037,7 @@ try {
     ok($r['status'] === 200 && $sorted(array_keys($rows)) === $dbFactIds($oa, $pc) && !isset($rows[$idOther]) && !isset($rows[$idOtherOrg]) && !isset($rows[$idCross]),
         "only its own invoices: not another provider's, not another organization's (even one carrying its provider id)");
     $expect = ['montant_total' => 0, 'montant_paye' => 0, 'reste' => 0];
-    $par = array_fill_keys(['en_attente', 'validee', 'partiel', 'payee'], 0);
+    $par = array_fill_keys(['en_attente', 'validee', 'partiel', 'payee', 'rejetee'], 0);
     foreach ($rows as $f) {
         foreach ($expect as $k => $v) $expect[$k] = $v + (int)$f[$k];
         $par[$f['statut']]++;
@@ -1047,6 +1047,49 @@ try {
         && ($sum['par_statut'] ?? null) == $par && ($r['json']['total'] ?? 0) === count($rows) && $par['payee'] >= 2 && $par['partiel'] >= 1 && $par['validee'] >= 1,
         'summary = the rows (amounts, count per status)', json_encode($sum));
     ok(!str_contains($r['body'], 'Note interne du gestionnaire') && !str_contains($r['body'], 'chemin'), 'still no staff notes nor storage paths');
+
+    // "Rejetée" with a reason (Daouda #2): staff reject a portal invoice, the provider sees the reason, its prises en
+    // charge become invoiceable again and the provider submits a corrected invoice.
+    $windowR = ["$y2-02-01", "$y2-02-28"];
+    $pecR = [];
+    foreach (['R1' => ["$y2-02-03", 6000, 4800], 'R2' => ["$y2-02-17", 4000, 3200]] as $n => [$d, $total, $ipm]) {
+        $pecIns->execute([$oa, "PEC-TP-TEST-$n-$stamp", $m2, $pc, $d, $total, $ipm, $total - $ipm]);
+        $pecR[] = (int)$pdo->lastInsertId();
+    }
+    $pecStatus = function () use ($pdo, $pecR): array {
+        return array_map('strval', $pdo->query('SELECT statut FROM prises_en_charge WHERE id IN (' . implode(',', $pecR) . ') ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+    };
+    $r = $s['clinique']->upload('/api/tiers-payant/facture-submit', ['date_debut' => $windowR[0], 'date_fin' => $windowR[1], 'entreprises[0]' => (string)$e1]);
+    $idR = (int)($r['json']['factures'][0]['id'] ?? 0);
+    ok($r['status'] === 201 && $idR > 0 && $pecStatus() === ['facturee', 'facturee'], 'a third portal invoice (2 prises en charge, now "facturee")', why($r));
+    $r = $s['admin']->post("/api/factures-prestataires/$idR", ['statut' => 'rejetee']);
+    $r2 = $s['admin']->post("/api/factures-prestataires/$idR", ['statut' => 'rejetee', 'motif_rejet' => '  ']);
+    $r3 = $s['admin']->post("/api/factures-prestataires/$idR", ['statut' => 'rejetee', 'motif_rejet' => 'Pièces manquantes', 'montant_paye' => 1000]);
+    ok($r['status'] === 422 && ($r['json']['error'] ?? '') === 'Indiquez le motif du rejet' && $r2['status'] === 422 && $r3['status'] === 422 && $pecStatus() === ['facturee', 'facturee'],
+        'reject without a reason, with a blank reason, or with an amount paid → 422, nothing changed', why($r) . ' ' . why($r2) . ' ' . why($r3));
+    $motif = "Ordonnance manquante pour l'acte du " . date('d/m', strtotime($windowR[0]) + 2 * 86400) . ' (fictif)';
+    $r = $s['admin']->post("/api/factures-prestataires/$idR", ['statut' => 'rejetee', 'motif_rejet' => $motif]);
+    $dbR = $pdo->query("SELECT statut, motif_rejet, montant_paye FROM factures_prestataires WHERE id = $idR")->fetch(PDO::FETCH_ASSOC);
+    ok($r['status'] === 200 && ($r['json']['statut'] ?? '') === 'rejetee' && ($r['json']['pec_liberees'] ?? null) === 2 && ($r['json']['motif_rejet'] ?? '') === $motif
+        && $dbR['statut'] === 'rejetee' && $dbR['motif_rejet'] === $motif && (int)$dbR['montant_paye'] === 0 && $pecStatus() === ['approuvee', 'approuvee'],
+        'staff reject it with a reason: saved, its 2 prises en charge back to "approuvee" (to invoice)', why($r));
+    [$r, $rowsR] = $factList($s['clinique']);
+    $fr = $rowsR[$idR] ?? [];
+    ok(($fr['statut'] ?? '') === 'rejetee' && ($fr['statut_label'] ?? '') === 'Rejetée' && ($fr['motif_rejet'] ?? '') === $motif && ($fr['reste'] ?? null) === 0
+        && ($r['json']['summary']['par_statut']['rejetee'] ?? 0) >= 1 && array_key_exists('motif_rejet', $rowsR[$id2] ?? []) && $rowsR[$id2]['motif_rejet'] === null,
+        'the provider sees "Rejetée" with the reason, nothing left to collect on it (other invoices: motif_rejet null)', json_encode($fr, JSON_UNESCAPED_UNICODE));
+    [$r] = $factList($s['clinique'], '?statut=rejetee');
+    ok($r['status'] === 200 && array_column($r['json']['data'] ?? [], 'id') === [$idR], '?statut=rejetee: the rejected invoice only', why($r));
+    $r = $s['admin']->post("/api/factures-prestataires/$idR", ['statut' => 'validee']);
+    $r2 = $s['admin']->post("/api/factures-prestataires/$id1", ['statut' => 'rejetee', 'motif_rejet' => 'Trop tard (fictif)']);
+    $r3 = $s['admin']->post("/api/factures-prestataires/$id2", ['statut' => 'rejetee', 'motif_rejet' => 'Trop tard (fictif)', 'montant_paye' => 0]);
+    ok($r['status'] === 422 && $r2['status'] === 422 && $r3['status'] === 422,
+        'a rejected invoice keeps its status; a paid or partly paid invoice cannot be rejected (422)', why($r) . ' ' . why($r2) . ' ' . why($r3));
+    $r = $s['clinique']->upload('/api/tiers-payant/facture-submit', ['date_debut' => $windowR[0], 'date_fin' => $windowR[1], 'entreprises[0]' => (string)$e1]);
+    $idR2 = (int)($r['json']['factures'][0]['id'] ?? 0);
+    $amountR2 = (int)$pdo->query("SELECT montant_total FROM factures_prestataires WHERE id = $idR2")->fetchColumn();
+    ok($r['status'] === 201 && $idR2 > 0 && $idR2 !== $idR && $amountR2 === 8000 && $pecStatus() === ['facturee', 'facturee'],
+        'the provider submits the corrected invoice for the same prises en charge (8 000)', why($r));
     [$r, $paid] = $factList($s['clinique'], '?statut=payee');
     ok($r['status'] === 200 && $sorted(array_keys($paid)) === $dbFactIds($oa, $pc, 'payee') && isset($paid[$id1], $paid[$idLegacy]), '?statut=payee: the paid invoices only', why($r));
     [$r] = $factList($s['clinique'], '?statut=reglee');
@@ -1077,8 +1120,9 @@ try {
     $section = $factSection($r['body']);
     ok($r['status'] === 200 && str_contains($r['body'], 'data-tp-tab="factures"') && $section !== '' && str_contains($section, '<th>Entreprise</th>')
         && str_contains($section, "'/api/tiers-payant/facture-doc/'") && str_contains($r['body'], "'/api/tiers-payant/factures'")
-        && str_contains($r['body'], '"factureStatuts":{"en_attente":"En attente","validee":"Validée","partiel":"Partiellement payée","payee":"Payée"}'),
-        'portal page: "Mes factures" tab and table (column "Entreprise" on I\'KARANGE), document links, status labels from the server', 'HTTP ' . $r['status']);
+        && str_contains($r['body'], '"factureStatuts":{"en_attente":"En attente","validee":"Validée","partiel":"Partiellement payée","payee":"Payée","rejetee":"Rejetée"}')
+        && str_contains($section, 'data-tp="motif"'),
+        'portal page: "Mes factures" tab and table (column "Entreprise" on I\'KARANGE), document links, status labels from the server, reason of a rejected invoice', 'HTTP ' . $r['status']);
     $node = trim((string)shell_exec('command -v node 2>/dev/null'));
     if ($node !== '') {
         preg_match_all('#<script>(.*?)</script>#s', $r['body'], $scripts);

@@ -1893,6 +1893,22 @@ function invoiceStep(PDO $pdo, Staff $admin, int $orgId, string $stamp, array $e
             try { Invoices::paymentFields($in, [], $t); } catch (InvalidArgumentException) { $threw++; }
         }
         ok($threw === 5, 'Invoices::paymentFields refuses an amount above the total, a non-number, an unknown status, a future payment date, a non-ISO date');
+        $refused = function (array $in, array $existing = [], bool $allow = true) use ($t): bool {
+            try { Invoices::paymentFields($in, $existing, $t, $allow); return false; } catch (InvalidArgumentException) { return true; }
+        };
+        $base = ['montant_total' => 1000, 'montant_paye' => 0, 'statut' => 'en_attente'];
+        $rej = Invoices::paymentFields(['statut' => 'rejetee', 'motif_rejet' => "  Pièce\n manquante "], $base, $t, true);
+        ok($rej['statut'] === 'rejetee' && $rej['motif_rejet'] === 'Pièce manquante' && $rej['montant_paye'] === 0 && $rej['date_paiement'] === null
+            && Invoices::paymentFields(['statut' => 'validee'], $base, $t, true)['motif_rejet'] === null
+            && Invoices::remaining(['statut' => 'rejetee', 'montant_total' => 1000, 'montant_paye' => 0]) === 0,
+            'Invoices: "Rejetée" with its reason (spaces folded), nothing paid, nothing left to pay; other statuses have no reason');
+        ok($refused(['statut' => 'rejetee', 'motif_rejet' => 'Pièce manquante'], $base, false) && $refused(['statut' => 'rejetee'], $base)
+            && $refused(['statut' => 'rejetee', 'motif_rejet' => str_repeat('x', 501)], $base)
+            && $refused(['statut' => 'rejetee', 'motif_rejet' => 'Pièce manquante'], ['statut' => 'partiel', 'montant_total' => 1000, 'montant_paye' => 300])
+            && $refused(['statut' => 'rejetee', 'motif_rejet' => 'Pièce manquante'], ['statut' => 'payee', 'montant_total' => 1000, 'montant_paye' => 1000])
+            && $refused(['statut' => 'rejetee', 'motif_rejet' => 'Pièce manquante', 'montant_paye' => 10], $base)
+            && $refused(['statut' => 'en_attente'], ['statut' => 'rejetee', 'motif_rejet' => 'x x x', 'montant_total' => 1000, 'montant_paye' => 0]),
+            'Invoices: "Rejetée" refused for company invoices, without a reason or with one too long, once paid in part or in full, with an amount paid; final once rejected');
 
         $today = date('Y-m-d');
         $day = fn(int $offset): string => date('Y-m-d', strtotime(sprintf('%s %+d days', $today, $offset)));
@@ -2092,7 +2108,7 @@ function invoiceStep(PDO $pdo, Staff $admin, int $orgId, string $stamp, array $e
             'unpaid invoice: "En attente", nothing paid, balance = total', json_encode($ag));
         $summary = $r['json']['summary'] ?? [];
         ok(($summary['montant_total'] ?? null) === 50000 + 40000 + 12345 + 4000 && ($summary['montant_paye'] ?? null) === 50000 + 40000 + 12345 && ($summary['reste'] ?? null) === 4000
-            && ($summary['par_statut'] ?? null) === ['en_attente' => 1, 'validee' => 0, 'partiel' => 0, 'payee' => 3], 'summary: totals and count per status', json_encode($summary));
+            && ($summary['par_statut'] ?? null) === ['en_attente' => 1, 'validee' => 0, 'partiel' => 0, 'payee' => 3, 'rejetee' => 0], 'summary: totals and count per status', json_encode($summary));
         $r = $provA->get('/api/tiers-payant/factures?statut=en_attente');
         ok($r['status'] === 200 && array_column($r['json']['data'] ?? [], 'id') === [$g], 'status filter', why($r));
         $r = $provA->get('/api/tiers-payant/factures?statut=remboursee');

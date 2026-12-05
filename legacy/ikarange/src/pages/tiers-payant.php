@@ -1638,6 +1638,8 @@ function renderPortalContent(array $presta): void {
                       <td data-label="Statut">
                         <span class="badge-status" :class="'badge-' + f.statut" x-text="f.statut_label || formatFactureStatut(f.statut)"></span>
                         <div class="row-sub" x-show="f.date_paiement" x-text="'Réglée le ' + fmtDay(f.date_paiement)"></div>
+                        <div class="row-sub tp-fact-motif" data-tp="motif" x-show="f.statut === 'rejetee' && f.motif_rejet" style="color:#c62828;white-space:normal;max-width:22rem;"
+                             x-text="'Motif : ' + (f.motif_rejet || '')"></div>
                       </td>
                       <td data-label="Documents">
                         <template x-if="f.nb_docs > 0">
@@ -2833,7 +2835,7 @@ function tiersPayantPortal() {
     get facturesTotaux() {
       return this.facturesVisibles.reduce((t, f) => ({
         nb: t.nb + 1,
-        montant: t.montant + (Number(f.montant_total) || 0),
+        montant: t.montant + (f.statut === 'rejetee' ? 0 : (Number(f.montant_total) || 0)), // a rejected invoice is not owed
         paye: t.paye + (Number(f.montant_paye) || 0),
         reste: t.reste + (Number(f.reste) || 0)
       }), { nb: 0, montant: 0, paye: 0, reste: 0 });

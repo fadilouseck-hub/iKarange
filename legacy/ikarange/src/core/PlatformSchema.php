@@ -5,7 +5,8 @@
  * teleconsultations, invoice payment date). The new tables themselves are in database/012_platform_extensions.sql.
  *
  * Idempotent: SHOW COLUMNS … LIKE, then ALTER TABLE … ADD COLUMN for what is missing (MySQL and MariaDB).
- * Run by database/install_mobile_api.php and database/upgrade_platform.php. Never drops or changes a column.
+ * Run by database/install_mobile_api.php and database/upgrade_platform.php. Never drops a column; the only change of an
+ * existing column is adding a value to an ENUM (ENUM_VALUES: invoice status 'rejetee').
  */
 final class PlatformSchema
 {
@@ -21,10 +22,16 @@ final class PlatformSchema
         ],
         'factures_prestataires' => [
             'date_paiement' => "date DEFAULT NULL COMMENT 'date the invoice was fully paid' AFTER `montant_paye`",
+            'motif_rejet' => "varchar(500) DEFAULT NULL COMMENT 'reason given to the provider when statut = rejetee' AFTER `statut`",
         ],
         'factures_entreprises' => [
             'date_paiement' => "date DEFAULT NULL COMMENT 'date the invoice was fully paid' AFTER `montant_paye`",
         ],
+    ];
+
+    /** ENUM columns that must offer a value: table => [column, value, full new definition]. */
+    private const ENUM_VALUES = [
+        'factures_prestataires' => ['statut', 'rejetee', "ENUM('en_attente','validee','partiel','payee','rejetee') NOT NULL DEFAULT 'en_attente'"],
     ];
 
     /** Creates the 012 tables (CREATE TABLE IF NOT EXISTS only). @return list<string> statements run */
@@ -59,6 +66,16 @@ final class PlatformSchema
                 $pdo->exec("ALTER TABLE `$table` ADD COLUMN `$column` $definition");
                 $added[] = "$table.$column";
             }
+        }
+        foreach (self::ENUM_VALUES as $table => [$column, $value, $definition]) {
+            try {
+                $row = $pdo->query("SHOW COLUMNS FROM `$table` LIKE " . $pdo->quote($column))->fetch(PDO::FETCH_ASSOC);
+            } catch (PDOException) {
+                continue;
+            }
+            if (!$row || str_contains((string)$row['Type'], "'$value'")) continue;
+            $pdo->exec("ALTER TABLE `$table` MODIFY COLUMN `$column` $definition");
+            $added[] = "$table.$column ('$value')";
         }
         return $added;
     }

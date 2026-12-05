@@ -38,6 +38,11 @@ Administrators see every module. **Existing access profiles do not get the four 
   invoice's own period and company.
 - Providers see their invoices, status, paid amount, balance and payment date in **Mes factures**
   (`GET /api/tiers-payant/factures`, their own invoices only).
+- A provider invoice can be **Rejetée** (Factures prestataires): reason required (`motif_rejet`, shown in **Mes
+  factures**), only from En attente / Validée with nothing paid, final. Its prises en charge (provider, period and
+  company of the invoice) go back to *approuvée* so the provider submits a corrected invoice
+  (`Invoices::releasePecs()`). Schema: `factures_prestataires.statut` gains `rejetee`, new column `motif_rejet`
+  (`PlatformSchema`, run by `upgrade_platform.php`).
 
 ## Acts nomenclature and the "Acte" field
 

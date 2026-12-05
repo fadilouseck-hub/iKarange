@@ -10,6 +10,9 @@
  *  - 0 < paid < total while 'en_attente' or 'validee' → statut 'partiel';
  *  - paid stays within [0, total] (the APIs refuse a larger amount before calling this);
  *  - date_paiement: the date the invoice became 'payee' (kept while it stays 'payee'), cleared when it is not 'payee'.
+ * 'rejetee' (provider invoices only, paymentFields(..., allowRejection: true)): reason required (motif_rejet), nothing
+ * paid, only from 'en_attente' or 'validee', and final (the provider submits a corrected invoice); nothing is left to
+ * pay on it. releasePecs() puts its prises en charge back to "to invoice".
  * Rows saved before these rules (statut 'payee' with paid 0) are read through effectivePaid() / paidSql(): every
  * display shows them as fully paid without a data fix.
  *
@@ -17,7 +20,14 @@
  */
 final class Invoices
 {
-    public const STATUTS = ['en_attente', 'validee', 'partiel', 'payee'];
+    public const STATUTS = ['en_attente', 'validee', 'partiel', 'payee', 'rejetee'];
+
+    /** Statuses an invoice can be rejected from (nothing paid yet). */
+    public const REJECTABLE_FROM = ['en_attente', 'validee'];
+
+    /** Length bounds of the rejection reason. */
+    public const MOTIF_MIN = 3;
+    public const MOTIF_MAX = 500;
 
     /** Labels shown to providers (portal "Mes factures"). The back office keeps its own short labels. */
     public const STATUT_LABELS = [
@@ -25,6 +35,7 @@ final class Invoices
         'validee'    => 'Validée',
         'partiel'    => 'Partiellement payée',
         'payee'      => 'Payée',
+        'rejetee'    => 'Rejetée',
     ];
 
     /** Statuses of the prises en charge listed on a statement. */
@@ -63,6 +74,9 @@ final class Invoices
         }
         $total = max(0, $total);
         $paid = min(max(0, $paid), $total);
+        if ($statut === 'rejetee') {
+            return [0, 'rejetee', null];
+        }
 
         if ($statut === 'payee') {
             $paid = $total;
@@ -87,19 +101,44 @@ final class Invoices
      * else today when it becomes paid. An invoice already 'payee' before payment dates were recorded keeps an unknown
      * date (null) rather than getting today's.
      *
+     * 'rejetee' only with $allowRejection (provider invoices): see the class comment; motif_rejet from the body, else
+     * the stored one. motif_rejet is null for every other status.
+     *
      * @return array{montant_total:int, montant_paye:int, statut:string, date_paiement:?string, date_facture:?string,
-     *               date_echeance:?string}
+     *               date_echeance:?string, motif_rejet:?string}
      * @throws InvalidArgumentException French message, for a 422 answer
      */
-    public static function paymentFields(array $input, array $existing = [], ?string $today = null): array
+    public static function paymentFields(array $input, array $existing = [], ?string $today = null, bool $allowRejection = false): array
     {
         $today = self::validDate($today) ?? date('Y-m-d');
         $total = self::amount($input, $existing, 'montant_total', 'Le montant total');
         $paid = self::amount($input, $existing, 'montant_paye', 'Le montant payé');
         $statut = $input['statut'] ?? $existing['statut'] ?? 'en_attente';
         $statut = is_string($statut) ? trim($statut) : '';
-        if (!self::isStatut($statut)) {
+        if (!self::isStatut($statut) || ($statut === 'rejetee' && !$allowRejection)) {
             throw new InvalidArgumentException('Statut de facture invalide');
+        }
+        $before = $existing['statut'] ?? null;
+        if ($before === 'rejetee' && $statut !== 'rejetee') {
+            throw new InvalidArgumentException('Facture rejetée : elle ne peut plus changer de statut. Le prestataire soumet une nouvelle facture.');
+        }
+        $motif = null;
+        if ($statut === 'rejetee') {
+            if ($before !== null && $before !== 'rejetee' && !in_array($before, self::REJECTABLE_FROM, true)) {
+                throw new InvalidArgumentException('Une facture déjà payée en tout ou partie ne peut pas être rejetée');
+            }
+            if ($paid > 0 && $before !== 'rejetee') {
+                throw new InvalidArgumentException('Une facture rejetée ne peut pas avoir de montant payé');
+            }
+            $paid = 0;
+            $motif = $input['motif_rejet'] ?? $existing['motif_rejet'] ?? '';
+            $motif = is_string($motif) ? trim(preg_replace('/\s+/u', ' ', $motif) ?? '') : '';
+            if (mb_strlen($motif) < self::MOTIF_MIN) {
+                throw new InvalidArgumentException('Indiquez le motif du rejet');
+            }
+            if (mb_strlen($motif) > self::MOTIF_MAX) {
+                throw new InvalidArgumentException('Le motif du rejet ne peut pas dépasser ' . self::MOTIF_MAX . ' caractères');
+            }
         }
         if ($paid > $total) {
             throw new InvalidArgumentException('Le montant payé (' . self::money($paid) . ') dépasse le montant total (' . self::money($total) . ')');
@@ -138,7 +177,33 @@ final class Invoices
             'date_paiement' => $datePaiement,
             'date_facture'  => $dates['date_facture'],
             'date_echeance' => $dates['date_echeance'],
+            'motif_rejet'   => $motif,
         ];
+    }
+
+    /**
+     * Puts the prises en charge of a rejected provider invoice back to "to invoice" ('facturee' → 'approuvee'), so the
+     * provider can submit a corrected invoice: the provider's prises en charge of the invoice's period (and company,
+     * when it has one), like statement(). Only for an invoice with a period (portal or generated invoices): without
+     * one, nothing is changed. Returns the number of prises en charge released.
+     */
+    public static function releasePecs(PDO $pdo, array $facture): int
+    {
+        $start = self::validDate($facture['periode_debut'] ?? null);
+        $end = self::validDate($facture['periode_fin'] ?? null);
+        if ($start === null && $end === null) return 0;
+        [$start, $end] = self::statementPeriod($facture);
+        $where = ["pec.org_id = ?", "pec.prestataire_id = ?", "pec.statut = 'facturee'"];
+        $params = [(int)$facture['org_id'], (int)$facture['prestataire_id']];
+        if (!empty($facture['entreprise_id'])) {
+            $where[] = 'pec.adherent_id IN (SELECT a.id FROM adherents a WHERE a.entreprise_id = ? AND a.org_id = pec.org_id)';
+            $params[] = (int)$facture['entreprise_id'];
+        }
+        if ($start !== null) { $where[] = 'pec.date_soins >= ?'; $params[] = $start; }
+        if ($end !== null) { $where[] = 'pec.date_soins <= ?'; $params[] = $end; }
+        $stmt = $pdo->prepare("UPDATE prises_en_charge pec SET pec.statut = 'approuvee' WHERE " . implode(' AND ', $where));
+        $stmt->execute($params);
+        return $stmt->rowCount();
     }
 
     /** Amount actually settled: a 'payee' invoice counts as fully paid even when its stored amount is lower. */
@@ -152,7 +217,7 @@ final class Invoices
     /** What is left to pay on the invoice amount: 0 when 'payee'. */
     public static function remaining(array $row): int
     {
-        if (($row['statut'] ?? '') === 'payee') return 0;
+        if (in_array($row['statut'] ?? '', ['payee', 'rejetee'], true)) return 0;
         return max(0, (int)($row['montant_total'] ?? 0) - self::effectivePaid($row));
     }
 
@@ -167,7 +232,7 @@ final class Invoices
     public static function remainingSql(string $alias): string
     {
         $a = self::alias($alias);
-        return "(CASE WHEN $a.statut = 'payee' THEN 0 ELSE GREATEST($a.montant_total - $a.montant_paye, 0) END)";
+        return "(CASE WHEN $a.statut IN ('payee', 'rejetee') THEN 0 ELSE GREATEST($a.montant_total - $a.montant_paye, 0) END)";
     }
 
     /**
@@ -264,7 +329,7 @@ final class Invoices
             'totalPartIpm'      => $totalPartIpm,
             'totalPartAdherent' => $totalPartAdherent,
             'montantPaye'       => $paid,
-            'netAPayer'         => $isPaid ? 0 : max(0, $totalPartIpm - $paid),
+            'netAPayer'         => $isPaid || ($facture['statut'] ?? '') === 'rejetee' ? 0 : max(0, $totalPartIpm - $paid),
             'datePaiement'      => $isPaid ? self::validDate($facture['date_paiement'] ?? null) : null,
             'nbPrestations'     => count($prestations),
             'nbAdherents'       => count(array_unique(array_column($prestations, 'adherent_nom'))),
